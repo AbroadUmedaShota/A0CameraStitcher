@@ -667,7 +667,21 @@ void Tamper(const Rig& rig,const Settings& other_profile){
     // written; that it is not this profile's is the profile's to tell, and an edge further out than the report holds is refused.
     {
         const std::string region="\"regionUm\":{\"left\":560000,\"top\":10000,\"right\":740000,\"bottom\":60000}";
-        CHECK(loads(changed(region,"\"regionUm\":{\"left\":560000,\"top\":-20000,\"right\":740000,\"bottom\":30000}")));
+        // The centre of the scale decision is written against the region's corner (the reader checks the two against each other): a report
+        // whose region is 30 mm higher says its centre 30 mm higher too, with the pixels that the writer's arithmetic gives from them.
+        auto above=changed(region,"\"regionUm\":{\"left\":560000,\"top\":-20000,\"right\":740000,\"bottom\":30000}");
+        {
+            const auto from=above.find("\"center\":{\"mm\":"),to=above.find(",\"usedTiles\":",from);
+            CHECK(from!=std::string::npos && to!=std::string::npos && above.find("\"center\":{\"mm\":",from+1)==std::string::npos);
+            if(from!=std::string::npos && to!=std::string::npos){
+                const double pitch=25.4/254,x=k.center_mm.x,y=k.center_mm.y-30.0;
+                char centre[256];
+                std::snprintf(centre,sizeof centre,"\"center\":{\"mm\":{\"x\":%.17g,\"y\":%.17g},\"outputPixels\":{\"x\":%.17g,\"y\":%.17g}}",
+                    x,y,(x-560.0)/pitch-0.5,(y-(-20.0))/pitch-0.5);
+                above.replace(from,to-from,centre);
+            }
+        }
+        CHECK(loads(above));
         try{
             const auto record=LoadSavedStillReview(report);
             CHECK(record.fixed_composite_lens && record.fixed_composite_lens->raster.region_um.top==-20000 && record.fixed_composite_lens->raster.region_um.bottom==30000);

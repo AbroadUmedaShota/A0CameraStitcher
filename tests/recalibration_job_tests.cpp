@@ -1452,7 +1452,8 @@ void MatPairFirst(const Pair& pair) {
     }
     {   // A candidate of the mat path that its own check passed (ready) is offered as it stands, and one whose paper's shift could not be measured is offered with the
         // finding that says so. A candidate whose check could not be made for want of marks alone is offered as unchecked, as the proposal gave it (not rebuilt from a pose), when the paper's shift was measured.
-        // Every other way not to pass leaves no candidate, and so does a check that was not made when the paper's shift was not measured either.
+        // A check that was not made when the paper's shift was not measured either is offered too (#470: a calibration is not stopped for want of marks on the paper),
+        // with the finding that says that nothing on the paper confirmed the numbering. A proposal that carries no candidate is not offered.
         const auto make = [](const rc::Inputs& in) {
             const auto parent = RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
             auto p = rc::ProposeFromPose(in, PoseForShift(parent.camera_b, 30.0), rc::ProfileFit{0.1, 0.3, 50}, kRecord);
@@ -1472,8 +1473,8 @@ void MatPairFirst(const Pair& pair) {
                 p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-not-verified"}}},
             {"not checked and shift not measured", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"}; p.verification.evidence = StoppedFirstNothingCounted();
-                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
-                {{FindingClass::rejected, "mat-refused"}}},
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, true,
+                {{FindingClass::unverified, "reestimate-not-verified"}, {FindingClass::unverified, "paper-shift-not-measured"}, {FindingClass::unverified, "numbering-not-confirmed"}}},
             {"refused for want of any check", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::mat_refused}; p.refusal_reason[rc::Refusal::mat_refused] = "mat-paper-shift-not-measured";
                 p.candidate.reset(); p.verification.performed = true; p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"};
                 p.verification.evidence = StoppedFirstNothingCounted(); p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
@@ -1481,6 +1482,26 @@ void MatPairFirst(const Pair& pair) {
             {"doubt", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.candidate.reset(); p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted(); },
                 false, {{FindingClass::rejected, "reestimate-doubtful"}}},
+            // #470: a check that looked wrong keeps its candidate, and the job offers it with the finding (its policy for a finding of that kind).
+            {"doubt, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-doubtful"}}},
+            // #470: the check found the pose out of range on a candidate that the path kept: it has its own code (not the one of a check that could not be made),
+            // and with the paper's shift left out, nothing on the paper confirms the numbering either.
+            {"out of range, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"};
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-out-of-range"}}},
+            {"out of range, shift left out", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"};
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->paper_shift_left_out = rc::mat::Refusal::paper_shift_over_line; }, true,
+                {{FindingClass::unverified, "reestimate-out-of-range"}, {FindingClass::unverified, "paper-shift-left-out"}, {FindingClass::unverified, "numbering-not-confirmed"}}},
+            {"out of range, no candidate", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.candidate.reset(); p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"}; }, false,
+                {{FindingClass::rejected, "reestimate-not-verified"}}},
+            // #470: the numbering was moved by whole cells on the paper's word: offered, and never as confirmed.
+            {"numbering moved", [&](rc::Proposal& p) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->numbering_moved_cells = std::array<int, 2>{-1, 5}; }, true,
+                {{FindingClass::unverified, "numbering-moved"}}},
             {"seam still moves", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_displacement}; p.candidate.reset(); p.verification.performed = true; }, false,
                 {{FindingClass::rejected, "reestimate-displacement"}}},
             // #468: a candidate that the computation kept is offered with the finding, for the person to decide.
@@ -1504,12 +1525,28 @@ void MatPairFirst(const Pair& pair) {
                 // The mat path's own findings come first; whatever the sample of a flat pair adds comes after (gate, estimate), so only the ones of the path are compared.
                 std::vector<std::pair<FindingClass, std::string>> own;
                 for (const auto& f : o.findings)
-                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "right-edge-not-confirmed" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
+                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "right-edge-not-confirmed" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run" ||
+                        f.code == "numbering-not-confirmed" || f.code == "reestimate-out-of-range" || f.code == "paper-shift-left-out" || f.code == "numbering-moved")
                         own.emplace_back(f.klass, f.code);
                 if (own != c.findings) std::cerr << "case: " << c.name << std::endl;
                 CHECK(own == c.findings);
-                if (std::string(c.name) == "not checked and shift not measured" || std::string(c.name) == "refused for want of any check")
+                if (std::string(c.name) == "refused for want of any check")
                     CHECK(o.findings.front().reason == "mat-paper-shift-not-measured" && !o.ready && o.verdict == RecalibrationVerdict::unusable);
+                if (std::string(c.name) == "not checked and shift not measured" || std::string(c.name) == "doubt, candidate kept" || std::string(c.name) == "numbering moved" ||
+                    std::string(c.name) == "out of range, candidate kept" || std::string(c.name) == "out of range, shift left out")
+                    CHECK(o.verdict != RecalibrationVerdict::usable);   // offered, and never as confirmed
+                // The reason of a numbering that nothing confirms: empty for a want of marks, "not-agreed" when the check was made and did not hold.
+                for (const auto& f : o.findings) {
+                    if (f.code == "numbering-not-confirmed")
+                        CHECK(f.reason == (std::string(c.name) == "out of range, shift left out" ? "not-agreed" : ""));
+                    if (f.code == "numbering-moved") {
+                        CHECK(f.reason == "5");
+                        CHECK(std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_mat_numbering_moved cells=-1,5", 0) == 0; }));
+                        const auto tree = Tree(ReadAll(r.staging_folder / "recalibration-report.json"));
+                        const auto& moved = At(At(At(tree, "matPath"), "paperShift"), "numberingMovedCells");
+                        CHECK(moved.kind == json::JsonKind::array && moved.array.size() == 2);
+                    }
+                }
                 CHECK(o.candidate.has_value() == c.candidate);
                 CHECK(!HasCode(o, "mat-check-not-run") && !HasCode(o, "profile-invalid"));
                 if (!c.candidate) CHECK(!o.ready && o.verdict == RecalibrationVerdict::unusable && Snapshot(r.staging_folder).size() == 1);
@@ -1522,6 +1559,31 @@ void MatPairFirst(const Pair& pair) {
                     At(At(report, "matPath"), "numbering").kind == json::JsonKind::object && At(At(At(report, "matPath"), "lines"), "tilt").array.size() == 2);
                 CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
             }
+        }
+        // The policy for a finding that says "checked and it looked wrong" (#470). `offer_with_warning` (the product's constant) offers the candidate that
+        // the computation kept and says so in the log; `reject` leaves no candidate, as it was before.
+        CHECK(kRecalibrationFoundWrongPolicy == FoundWrongPolicy::offer_with_warning);
+        for (const auto policy : {FoundWrongPolicy::offer_with_warning, FoundWrongPolicy::reject}) {
+            GridCalls calls;
+            calls.make_answer = [&](const rc::Inputs& in) {
+                auto p = make(in);
+                p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                return p;
+            };
+            auto r = MatRequest(settings, pair, mat, std::string("staging-mat-found-wrong-") + (policy == FoundWrongPolicy::reject ? "reject" : "offer"), GridComputation(Fake::ready, calls));
+            r.found_wrong_policy = policy;
+            const auto o = RunRecalibrationJob(r);
+            const auto doubt = std::find_if(o.findings.begin(), o.findings.end(), [](const RecalibrationFinding& f) { return f.code == "reestimate-doubtful"; });
+            CHECK(doubt != o.findings.end());
+            if (doubt == o.findings.end()) continue;
+            const bool said = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_offered_with_warning codes=", 0) == 0 && line.find("reestimate-doubtful") != std::string::npos; });
+            if (policy == FoundWrongPolicy::offer_with_warning)
+                CHECK(o.candidate.has_value() && doubt->klass == FindingClass::unverified && o.verdict == RecalibrationVerdict::usable_unverified && said);
+            else
+                CHECK(!o.candidate.has_value() && doubt->klass == FindingClass::rejected && o.verdict == RecalibrationVerdict::unusable && !said && !o.ready);
+            CHECK(Snapshot(settings) == before);
         }
     }
     {   // Mistakes of the caller are exceptions, as for the pair with the drawing.

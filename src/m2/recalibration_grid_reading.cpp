@@ -37,9 +37,11 @@ MatGridReading ReadMatGridWith(const render::BgrImage& picture, std::string_view
 
 MatGridReading ReadMatGrid(const render::BgrImage& picture, std::string_view camera, const render::CameraProjection& projection) {
     // The calibration is not stopped for the three ways of getting the tilt differing by more than the tilt display's line: the spread goes on as
-    // the tilt's uncertainty (the stop line of the tilt reads it), and the job says so above kMatGridMethodSpreadUsualDeg.
+    // the tilt's uncertainty (the stop line of the tilt reads it), and the job says so above kMatGridMethodSpreadUsualDeg. Nor is it stopped for
+    // points that lie a little further from the fitted lattice than the tilt display takes: the job says so above kMatGridFitRmsUsualPx.
     auto settings = grid_sheet_tilt::WorkingDraftSettings();
     settings.acceptance.max_method_spread_deg = kMatGridMethodSpreadLimitDeg;
+    settings.acceptance.max_residual_rms_px = kMatGridFitRmsLimitPx;
     return ReadMatGridWith(picture, camera, projection, settings);
 }
 

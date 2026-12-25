@@ -234,6 +234,8 @@ struct RecalibrationResultFacts {
     a0::m2::experimental::recalibration::Display display;
     RecalibrationGateFacts gate;
     bool creation_checked{};
+    // The share of the registration's ranges that the range and the creation check were made over, in whole percent (100: the ranges whole).
+    int alignment_range_percent{100};
     // The run took the path of the mat (a pair on the mat alone, and a pair with the drawing). The sentences of the range then do not name
     // one camera as the cause. `mat_grid_refused` says which camera's grid was not read (0 = left, 1 = right).
     bool mat_path{};
@@ -437,12 +439,30 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
     if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
-    if(c=="numbering-not-confirmed")
-        return RecalibrationSentence{"図面の写真に目印が足りず、2 台の位置合わせを図面で確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分ずれているかもしれません",
-            "見本の継ぎ目を見て、使うかどうかを決めてください。確かめるには、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください"};
+    if(c=="paper-shift-left-out"){
+        // The paper's shift was past its line or doubtful: it was left out, and the calibration is the one of the mat alone. `reason` is the mat stage's code.
+        const std::string next="見本の継ぎ目を見て、使うかどうかを決めてください。厚い原稿を置いた時や、2 回の撮影の間にカメラかマットが動いた時に起きます。確かめるには、カメラとマットに触らずに、図面を外して、マットだけの撮影（1/2）からやり直してください";
+        if(finding.reason=="mat-paper-shift-doubtful")
+            return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを確かに決められませんでした。この分は校正に入れていません",next};
+        return RecalibrationSentence{"図面を置いて撮った写真では、右のカメラの位置が、マットだけで撮った時と合いませんでした（ずれが大きめです）。この分は校正に入れていません",next};
+    }
+    if(c=="numbering-not-confirmed"){
+        const std::string next="見本の継ぎ目を見て、使うかどうかを決めてください。確かめるには、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください";
+        // Not a want of marks: the paper's shift confirms nothing and the check of the new profile did not come out verified.
+        if(finding.reason=="not-agreed")
+            return RecalibrationSentence{"図面の写真では、2 台の位置合わせが合っていることを確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分かそれ以上ずれているかもしれません",next};
+        return RecalibrationSentence{"図面の写真に目印が足りず、2 台の位置合わせを図面で確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分かそれ以上ずれているかもしれません",next};
+    }
+    if(c=="numbering-moved")
+        // The numbering of the grid was moved by whole cells on the word of the paper's content. `reason` is the larger move, in cells.
+        return RecalibrationSentence{"図面を置いて撮った写真に合わせて、2 台の位置合わせを、マットの方眼のマス目の単位で動かしました（約 "+finding.reason+" マス分）",
+            "見本の継ぎ目を見て、使うかどうかを決めてください。合っていない時は、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください"};
     if(c=="mat-grid-methods-differ")
         return RecalibrationSentence{"マットの方眼の傾きを測る 3 通りの方法の差が、ふだんより大きめでした（約 "+finding.reason+"°）",
             "見本を見て、使うかどうかを決めてください"};
+    if(c=="mat-grid-fit-loose")
+        return RecalibrationSentence{"マットの方眼の線の読み取りが、ふだんより粗めでした（線からの離れ 約 "+finding.reason+" 画素）",
+            "見本を見て、使うかどうかを決めてください。マットが浮いていたり波打っていたりしたら、平らに置き直して、マットだけの撮影（1/2）からやり直してください"};
     if(c=="alignment-range-narrowed"){
         // The covers of the two cameras overlap by little: the calibration is offered with the registration's ranges held to a share (the reason, in percent).
         return RecalibrationSentence{"2 台のカメラの重なりが狭いので、撮るたびの自動の合わせ込みは、ずれが小さい時にだけ効きます（ふだんの幅の約 "+finding.reason+" %）",
@@ -467,6 +487,10 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     const RecalibrationResultFacts* facts=nullptr,int grid_camera=-1){
     const auto& c=finding.code;
     const auto& r=finding.reason;
+    // A finding that says "checked and it looked wrong" on a candidate that is offered all the same (the job turned its class to unverified, #470):
+    // what the person does next is to decide on the sample, and what cures the finding comes after that.
+    const bool offered=finding.klass==FindingClass::unverified;
+    const auto next=[&](std::string remedy){return offered?"見本の継ぎ目を見て、使うかどうかを決めてください。気になる時は、"+remedy:remedy;};
     const std::array<std::string_view,2> notes=facts?std::array<std::string_view,2>{facts->side_notes[0],facts->side_notes[1]}:
         std::array<std::string_view,2>{};
     if(const auto mat=RecalibrationMatSentence(finding,facts?&facts->display:nullptr,grid_camera,notes))return *mat;
@@ -537,15 +561,20 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         if(finding.klass==FindingClass::unverified)return {"新しい校正での確かめが、確かな値になりませんでした","紙を替えて撮り直すと確かめられます"};
         return {"新しい校正で確かめたところ、位置が範囲の外になりました","撮り直してください"};
     }
-    // The check on the new profile found a sign that the placement does not fit (not only too few marks): the calibration is not offered.
+    // The check on the new profile found the place of the right camera outside the range of the automatic alignment, on a candidate that the path of
+    // the mat kept: what was measured, not a check that could not be made.
+    if(c=="reestimate-out-of-range")
+        return {"新しい校正を図面の写真で確かめたところ、右のカメラの位置が、自動の合わせ込みの範囲の外に大きく外れていました",
+            next("カメラとマットに触らずに、図面を外して、マットだけの撮影（1/2）からやり直してください")};
+    // The check on the new profile found a sign that the placement does not fit (not only too few marks).
     if(c=="reestimate-doubtful"){
         const auto s=RecalibrationDoubtfulReasonSentence(r);
-        return {"新しい校正で確かめたところ、合っていない疑いが見つかりました（"+s.reason+"）",s.remedy};
+        return {"新しい校正で確かめたところ、合っていない疑いが見つかりました（"+s.reason+"）",next(s.remedy)};
     }
     if(c=="stopped")return {"中止しました","何も書いていません。前の校正のままです"};
     // The sample and its gate. The first group is "too little to measure": nothing was found wrong. The second is a sign that it does not fit.
     // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. It is not offered.
-    if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました","技術担当へ知らせてください"};
+    if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました",next("技術担当へ知らせてください")};
     if(c=="gate-nothing-measured")return {"継ぎ目の上に測れる所が無く、継ぎ目のずれを確かめられませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-content-unmeasured")return {"継ぎ目の上の文字や線の多くを測れず、継ぎ目のずれを確かめきれませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-dx-unmeasured")return {"継ぎ目の左右のずれを測れる線（縦線）が無く、確かめきれませんでした","縦線や文字がある紙で撮り直すと確かめられます"};
@@ -553,10 +582,10 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     // The check did not work (the reason is the time budget's or the stage's): it is not offered. A time-out is cured by taking the pictures again
     // (the "撮り直す" button of the result screen); when it keeps happening, the cause is on the machine's side.
     if(c=="gate-not-run"){
-        if(r=="time-budget")return {"継ぎ目のずれの確かめが時間内に終わりませんでした","「撮り直す」を押して、もう一度撮ってください。続けて起きる時は技術担当へ知らせてください"};
-        return {"継ぎ目のずれの確かめの処理が止まりました","技術担当へ知らせてください"};
+        if(r=="time-budget")return {"継ぎ目のずれの確かめが時間内に終わりませんでした",next("「撮り直す」を押して、もう一度撮ってください。続けて起きる時は技術担当へ知らせてください")};
+        return {"継ぎ目のずれの確かめの処理が止まりました",next("技術担当へ知らせてください")};
     }
-    if(c=="gate-fail")return {"継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    if(c=="gate-fail")return {"継ぎ目のずれが基準を超えました",next("紙を替えて撮り直してください")};
     // The seam is over the line of the gate, and the estimates that decide where the cameras are held (both were verified). Nothing is claimed
     // about the line being met: the sentence gives the line and the largest value that was measured, and leaves the decision to the person.
     if(c==kGateLineNotMetCode){
@@ -574,17 +603,18 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
             "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください"};
     }
     // The same finding when the position's checks do not both hold: it is not offered.
-    if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした","撮り直してください"};
-    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）","撮り直してください"};
-    if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です","技術担当へ知らせてください"};
-    if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました","技術担当へ知らせてください"};
+    if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした",next("撮り直してください")};
+    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）",next("撮り直してください")};
+    if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です",next("技術担当へ知らせてください")};
+    if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました",next("技術担当へ知らせてください")};
     if(c=="sample-estimate-undetermined")return {"見本の合成で、位置の推定が確かになりませんでした","紙を替えて撮り直すと確かめられます"};
     if(c=="sample-estimate-doubtful"){
         const auto s=RecalibrationDoubtfulReasonSentence(r);
         // The gate may have passed: the line of the seam says "within the line" beside this sentence, so it says that this does not save it.
+        if(offered)return {"見本の合成で、位置の推定に食い違いの印が見つかりました（"+s.reason+"）。継ぎ目のずれが基準内でも、位置が合っていないかもしれません",next(s.remedy)};
         return {"見本の合成で、位置の推定に食い違いの印が見つかりました（"+s.reason+"）。継ぎ目のずれが基準内でも、この校正は使えません",s.remedy};
     }
-    if(c=="sample-estimate-out-of-envelope")return {"見本の合成で、位置が範囲の外になりました","撮り直してください"};
+    if(c=="sample-estimate-out-of-envelope")return {"見本の合成で、位置が範囲の外になりました",next("撮り直してください")};
     if(c=="sample-skipped")return {"見本を合成できませんでした（今の条件に合いません）","撮り直してください。続く時は技術担当へ知らせてください"};
     if(c=="sample-failed")return {"見本の合成に失敗しました（時間かメモリが足りなかった可能性があります）","撮り直してください"};
     return {"理由を特定できませんでした","撮り直してください"};
@@ -727,7 +757,11 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
         add("継ぎ目から写真の端まで: A は幅の "+Q(d.edge_share_a*100.0,Unit::percent)+"、B は幅の "+Q(d.edge_share_b*100.0,Unit::percent)+
             "（端に近いほど、レンズの校正が確かでない所です）");
     add(GateLine(facts.gate));
-    if(facts.creation_checked)add("範囲の検査: 通りました（撮るたびの自動の合わせ込みが、今の範囲で効きます）");
+    if(facts.creation_checked){
+        if(facts.alignment_range_percent<100)
+            add("範囲の検査: 幅を狭めて通りました（撮るたびの自動の合わせ込みは、ふだんの幅の約 "+std::to_string(facts.alignment_range_percent)+" % の中で効きます）");
+        else add("範囲の検査: 通りました（撮るたびの自動の合わせ込みが、今の範囲で効きます）");
+    }
     return lines;
 }
 

@@ -3222,7 +3222,7 @@ void MatPaperJudgements(){
 }
 
 // The paper's shift in the mat path: without it the path is what it was, to the byte; with it, camera B's matrix is the stage's moved by its translations, the range
-// and the profile read that matrix, and a shift that is over its line, or doubtful, is refused.
+// and the profile read that matrix, and a shift that is over its line, or doubtful, is left out and reported (the candidate is the one of the mat alone).
 void MatPaperShiftInThePath(){
     const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
     const MatRig rig("mat: the paper's shift",false,RigText(false),raster);
@@ -3260,22 +3260,28 @@ void MatPaperShiftInThePath(){
     // The right edge is measured on the shifted matrices: a camera B that is moved by 0.7 mm to the right by the shift has its right side, and so the range, move with it.
     const long long expected=WidthAfterRightSideMoved(rig.before[1],p.mat->stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
     Check(std::llabs(static_cast<long long>(p.candidate->condition.raster.width_pixels)-expected)<=1,"mat shift: the range follows the shifted matrix");
-    // Over its line (0.3 of a cell), doubtful: refused, with the stage's own code, and no candidate.
+    // Over its line (0.3 of a cell), doubtful: the calibration is not stopped (#470). The shift is left out, so the candidate is the one of the mat alone
+    // (the same as with no shift), and the report says which of the two it was, with the stage's own code.
+    Check(!p.mat->paper_shift_left_out.has_value() && !not_measured.mat->paper_shift_left_out.has_value(),"mat shift: a shift inside its line, or not measured, is not left out");
     for(const auto& c:std::vector<std::pair<rc::PaperShift,const char*>>{
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.3*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.2*kMatCellMm;s.pose.ty_mm=0.2*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::doubtful;s.reason="residual-shape";return s;}(),"mat-paper-shift-doubtful"}}){
-        auto refused=mi;
-        refused.paper_shift=c.first;
-        const auto q=ProposeMat(rig,refused);
-        Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)==c.second,(std::string("mat shift: refused as ")+c.second).c_str());
+        auto left_out=mi;
+        left_out.paper_shift=c.first;
+        const auto q=ProposeMat(rig,left_out);
+        Check(q.candidate.has_value() && q.refusals.empty() && q.mat.has_value() && q.mat->paper_shift_left_out.has_value() &&
+            std::string(mat::RefusalCode(*q.mat->paper_shift_left_out))==c.second,(std::string("mat shift: left out as ")+c.second).c_str());
+        if(!q.candidate || !q.mat)continue;
+        Check(q.candidate->text==plain.candidate->text && q.candidate->profile_bytes==plain.candidate->profile_bytes,(std::string("mat shift: the candidate is the one of the mat alone, ")+c.second).c_str());
+        Check(q.mat->paper_shift.has_value() && q.mat->paper_shift->state==c.first.state,(std::string("mat shift: the report holds the shift that was given, ")+c.second).c_str());
     }
 }
 
 // What the check of the new profile does to a candidate of the mat path, by the state of the paper's shift. The scene: the numbering that R1's pose gave is one cell
-// off (the integer shift 11 where the true one is 10), a fraction of a cell that every judgement of the stage lets through. Where the paper's shift was not measured and
-// the check could not be made for want of marks, nothing on the paper says that the numbering is wrong, and the candidate is not offered; with the shift measured, or the
-// check verified, it is as it was.
+// off (the integer shift 11 where the true one is 10), a fraction of a cell that every judgement of the stage lets through. A calibration is not stopped here (#470): a
+// check that did not pass keeps the candidate with the refusal that says what the check found, whatever the state of the paper's shift, and whether the candidate is
+// offered is the job's decision (its finding numbering-not-confirmed, its policy for a check that looked wrong).
 void MatCheckDecision(){
     const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
     const MatRig rig("mat: the decision on the check",false,RigText(false),raster);
@@ -3301,21 +3307,23 @@ void MatCheckDecision(){
         }
         return v;
     };
-    struct Row{rc::PaperShiftState shift;CheckKind check;bool ready;bool candidate;std::vector<rc::Refusal> refusals;const char* mat_reason;};
+    // `kept`: the candidate is one that the rule before #470 dropped (Proposal::kept_despite_check); the whole path takes a candidate without the mark
+    // from a later run before one with it.
+    struct Row{rc::PaperShiftState shift;CheckKind check;bool ready;bool candidate;std::vector<rc::Refusal> refusals;const char* mat_reason;bool kept;};
     using S=rc::PaperShiftState;
     using R=rc::Refusal;
     const std::vector<Row> rows{
-        {S::measured,CheckKind::verified,true,true,{},""},
-        {S::not_measured,CheckKind::verified,true,true,{},""},
-        {S::measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::no_marks,false,false,{R::mat_refused},"mat-paper-shift-not-measured"},
-        {S::measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
-        {S::measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
+        {S::measured,CheckKind::verified,true,true,{},"",false},
+        {S::not_measured,CheckKind::verified,true,true,{},"",false},
+        {S::measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},"",false},
+        {S::not_measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},"",true},
+        {S::measured,CheckKind::doubt,false,true,{R::reestimate_not_verified},"",true},
+        {S::not_measured,CheckKind::doubt,false,true,{R::reestimate_not_verified},"",true},
+        {S::measured,CheckKind::out_of_range,false,true,{R::reestimate_not_verified},"",true},
+        {S::not_measured,CheckKind::out_of_range,false,true,{R::reestimate_not_verified},"",true},
         // #468: a check that held and found a displacement over its line keeps the candidate (the job offers it with the number).
-        {S::measured,CheckKind::over_line,false,true,{R::reestimate_displacement},""},
-        {S::not_measured,CheckKind::over_line,false,true,{R::reestimate_displacement},""},
+        {S::measured,CheckKind::over_line,false,true,{R::reestimate_displacement},"",false},
+        {S::not_measured,CheckKind::over_line,false,true,{R::reestimate_displacement},"",false},
     };
     int index=0;
     for(const auto& row:rows){
@@ -3326,12 +3334,97 @@ void MatCheckDecision(){
         Check(p.ready==row.ready,(name+": ready").c_str());
         Check(p.candidate.has_value()==row.candidate,(name+": candidate").c_str());
         Check(p.refusals==row.refusals,(name+": refusals").c_str());
+        Check(p.kept_despite_check==row.kept,(name+": the mark of a candidate that used to be dropped").c_str());
         Check(rc::RefusalReasonOf(p,R::mat_refused)==row.mat_reason,(name+": the mat path's reason").c_str());
         if(row.candidate && !row.ready)Check(p.candidate->text==base.candidate->text && p.candidate->profile_bytes==base.candidate->profile_bytes,(name+": the candidate is the one that was made").c_str());
         if(std::string(row.mat_reason).size())Check(p.mat.has_value() && !p.mat->findings.empty() && p.mat->findings.back().refusal==mat::Refusal::paper_shift_not_measured,(name+": the report holds the finding").c_str());
     }
+    // A shift that was measured and left out (past its line) confirms the numbering no more than one that was not measured.
+    {
+        auto p=base;
+        p.mat->paper_shift_left_out=mat::Refusal::paper_shift_over_line;
+        p.verification=verification_of(CheckKind::no_marks);
+        rc::JudgeMatCheck(p,shift_of(S::measured),limits);
+        Check(p.candidate.has_value() && p.kept_despite_check,"mat check: with the shift left out, a check not made for want of marks is marked");
+    }
     // The code is the mat stage's own, and is not the code of another refusal.
     Check(std::string(mat::RefusalCode(mat::Refusal::paper_shift_not_measured))=="mat-paper-shift-not-measured","mat check: the code of a shift that was not measured");
+}
+
+// #470: the numbering that the paper's content agrees with. The scene of MatCheckDecision: the numbering is whole cells off the true one. The paper's shift
+// is told by a measurement that is exact here (where camera B's true matrix puts a point of the drawing, against where the stage's matrix puts it), so that
+// only the search is under test: it moves the numbering by the whole cells of the shift, each way round, and takes the one that the shift agrees with.
+void MatNumberingByPaper(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the numbering by the paper",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    const mat::NumberChoice right{1,10,-19};
+    const auto in=MakeInputs(rig.active,nullptr,nullptr);
+    const render::Point at{650.0,435.0};
+    int measured=0;
+    // The paper's shift of camera B against `matrices`: how far from `at` the stage's matrix puts what camera B truly sees there.
+    const auto exact=[&](const mat::NumberChoice&,const std::array<Mat,2>& matrices){
+        ++measured;
+        const auto seen=Project(render::Invert(Normalised3(matrices[1])),Project(Normalised3(truth[1]),at));
+        rc::PaperShift s;
+        s.state=rc::PaperShiftState::measured;s.pose.tx_mm=seen.x-at.x;s.pose.ty_mm=seen.y-at.y;
+        return s;
+    };
+    const auto shift_of=[&](const rc::MatCandidateInputs& mi){
+        const auto plain=ProposeMat(rig,mi);
+        if(!plain.mat || !plain.mat->stage.matrices)throw std::runtime_error("the stage of the scene was not built");
+        return std::pair<rc::PaperShift,double>{exact(*mi.stage.choice,plain.mat->stage.matrices->document_to_image),plain.mat->stage.frame.cell_mm};
+    };
+    // The true numbering: the shift is far under half a cell, and nothing is moved.
+    {
+        const auto mi=MatInputsOf(rig,truth,right);
+        const auto [shift,cell]=shift_of(mi);
+        measured=0;
+        const auto found=rc::FindNumberingByPaper(in,mi,shift,cell,exact);
+        std::cerr<<"mat numbering: the true numbering, shift "<<shift.pose.tx_mm<<" "<<shift.pose.ty_mm<<" mm, cell "<<cell<<" mm\n";
+        Check(std::hypot(shift.pose.tx_mm,shift.pose.ty_mm)<0.25*cell,"mat numbering: the true numbering has a shift inside its line");
+        Check(!found.has_value() && measured==0,"mat numbering: a shift under half a cell moves nothing and measures nothing");
+    }
+    // Whole cells off on one axis, on the other, and on both: the search comes back to the true numbering.
+    for(const auto& off:std::vector<std::array<int,2>>{{1,0},{0,-2},{-1,5},{3,3}}){
+        const mat::NumberChoice wrong{right.turns,right.shift_x+off[0],right.shift_y+off[1]};
+        const auto mi=MatInputsOf(rig,truth,wrong);
+        const auto [shift,cell]=shift_of(mi);
+        const std::string name="mat numbering: off by ("+std::to_string(off[0])+","+std::to_string(off[1])+")";
+        std::cerr<<name<<", shift "<<shift.pose.tx_mm<<" "<<shift.pose.ty_mm<<" mm, cell "<<cell<<" mm\n";
+        Check(std::hypot(shift.pose.tx_mm,shift.pose.ty_mm)>0.5*cell,(name+": the shift is whole cells").c_str());
+        measured=0;
+        const auto found=rc::FindNumberingByPaper(in,mi,shift,cell,exact);
+        Check(found.has_value(),(name+": a numbering is found").c_str());
+        if(!found)continue;
+        Check(found->choice.turns==right.turns && found->choice.shift_x==right.shift_x && found->choice.shift_y==right.shift_y,(name+": it is the true numbering").c_str());
+        Check(found->moved_cells[0]==-off[0] && found->moved_cells[1]==-off[1],(name+": the cells that it was moved by").c_str());
+        Check(found->shift.state==rc::PaperShiftState::measured && std::hypot(found->shift.pose.tx_mm,found->shift.pose.ty_mm)<0.25*cell,(name+": its shift is inside the line").c_str());
+        Check(measured>=1 && measured<=8,(name+": at most the eight ways round are measured").c_str());
+    }
+    // Nothing to go by: a shift that was not measured or is doubtful, a shift past the most cells, and a measurement that never agrees.
+    {
+        const mat::NumberChoice wrong{right.turns,right.shift_x+1,right.shift_y};
+        const auto mi=MatInputsOf(rig,truth,wrong);
+        const auto [shift,cell]=shift_of(mi);
+        for(const auto state:{rc::PaperShiftState::not_measured,rc::PaperShiftState::doubtful}){
+            auto other=shift;other.state=state;
+            Check(!rc::FindNumberingByPaper(in,mi,other,cell,exact).has_value(),"mat numbering: a shift that was not measured moves nothing");
+        }
+        auto far=shift;far.pose.tx_mm=(rc::kMatNumberingMoveMostCells+1)*cell;
+        Check(!rc::FindNumberingByPaper(in,mi,far,cell,exact).has_value(),"mat numbering: a shift past the most cells moves nothing");
+        const auto never=[&](const mat::NumberChoice&,const std::array<Mat,2>&){rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.9*cell;return s;};
+        Check(!rc::FindNumberingByPaper(in,mi,shift,cell,never).has_value(),"mat numbering: no numbering is taken when none agrees");
+        const auto unmeasured=[&](const mat::NumberChoice&,const std::array<Mat,2>&){return rc::PaperShift{};};
+        Check(!rc::FindNumberingByPaper(in,mi,shift,cell,unmeasured).has_value(),"mat numbering: no numbering is taken when the shift cannot be measured again");
+        // A stop that is asked for during the search ends it with nothing.
+        auto stopped=MakeInputs(rig.active,nullptr,nullptr);
+        bool stop=false;
+        stopped.control.stop=[&]{return stop;};
+        const auto stopping=[&](const mat::NumberChoice& c,const std::array<Mat,2>& m){stop=true;return exact(c,m);};
+        Check(!rc::FindNumberingByPaper(stopped,mi,shift,cell,stopping).has_value(),"mat numbering: a stop ends the search with nothing");
+    }
 }
 
 // The grid readings of two cameras whose true document-to-image matrices are `truth`, over a mat whose cell and turn are the scenes' (the camera's own numbering is
@@ -3353,6 +3446,10 @@ std::array<rc::MatGridReading,2> ReadingsOfTruth(const MatRig& rig,const std::ar
     }
     return readings;
 }
+
+// How far camera B is moved apart in the scene of MatNarrowedRange: far enough for the seam not to hold over the ranges whole, near enough for it to
+// hold over a share of them.
+constexpr double kNarrowOverlapShiftMm=60.0;
 
 // The whole of the mat path on rendered pictures: the paper is a texture seen by both cameras, camera B has moved 30 mm, and the mat's grid is read exactly. The path finds
 // the true numbering from the paper, makes a candidate that puts camera B where it is, and checks it.
@@ -3412,6 +3509,84 @@ void MatWholePath(){
     // range, 1800 x 1600 pixels at 254 dpi, is over its limit.)
 }
 
+// #470: two cameras whose covers overlap by little. Over the registration's whole ranges the seam cannot stay inside the overlap, and the path used to end
+// there with no candidate. Now the range and the creation check are made again with the ranges held to a share of themselves, and the candidate of
+// that share is given with the share it was made at. Its record keeps the ranges whole.
+void MatNarrowedRange(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    const MatRig rig("mat: a narrow overlap",false,RigText(false),raster,0.5);
+    double shift_mm=kNarrowOverlapShiftMm;
+    {   // (exploration only) another shift from the environment
+        char* value=nullptr;size_t length=0;
+        if(_dupenv_s(&value,&length,"A0_RECAL_NARROW_SHIFT")==0 && value!=nullptr){shift_mm=std::atof(value);std::free(value);}
+    }
+    const Case c{"mat-narrow-overlap",shift_mm,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    const auto say=[&](const char* name,const rc::Proposal& p){
+        std::cerr<<"mat narrowed ("<<shift_mm<<" mm) "<<name<<": candidate="<<p.candidate.has_value()<<" share="<<p.alignment_range_share<<" fallback=["<<p.range_anew_fallback<<"] refusals";
+        for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+        if(p.candidate)std::cerr<<" width "<<p.candidate->condition.raster.width_pixels<<" height "<<p.candidate->condition.raster.height_pixels;
+        std::cerr<<" detail: "<<p.detail<<'\n';
+    };
+    // The ranges all but whole (a share given by the caller is the only one tried): the path ends on the range or the creation check, with no candidate.
+    auto nearly=MakeInputs(rig.active,&image_a,&image_b);
+    nearly.alignment_range_share=0.999999;
+    const auto whole=rc::ProposeRecalibrationFromMat(nearly,readings,mat_sha,raster.region_um.bottom);
+    say("ranges whole",whole);
+    const bool on_the_range=!whole.refusals.empty() && (whole.refusals.front()==rc::Refusal::creation_check_failed || whole.refusals.front()==rc::Refusal::band_uncovered ||
+        whole.refusals.front()==rc::Refusal::range_collapsed);
+    Check(!whole.candidate.has_value() && on_the_range,"mat narrowed: over the ranges whole the path ends on the range or the creation check");
+    // As the job calls it: the shares are tried in turn, and the candidate says which one it was made at.
+    auto in=MakeInputs(rig.active,&image_a,&image_b);
+    int fits=0;
+    in.progress=[&](rc::Stage s){if(s==rc::Stage::fine_fit)++fits;};
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,raster.region_um.bottom);
+    say("shares tried",p);
+    Check(p.candidate.has_value(),"mat narrowed: a candidate is made at a share of the ranges");
+    Check(p.alignment_range_share<1.0 && std::find(rc::kNarrowedAlignmentShares.begin(),rc::kNarrowedAlignmentShares.end(),p.alignment_range_share)!=rc::kNarrowedAlignmentShares.end(),
+        "mat narrowed: the share is one of the list");
+    Check(fits>=2,"mat narrowed: the path ran again for the share");
+    if(p.candidate){
+        const auto& made=p.candidate->condition.registration;
+        const auto& active=rig.active.condition.registration;
+        Check(made.envelope.position_mm==active.envelope.position_mm && made.envelope.rotation_deg==active.envelope.rotation_deg && made.envelope.tilt_deg==active.envelope.tilt_deg &&
+            made.envelope.height_percent==active.envelope.height_percent,"mat narrowed: the candidate's record keeps the pose ranges whole");
+        Check(made.surface_envelope.has_value()==active.surface_envelope.has_value() && (!made.surface_envelope || (made.surface_envelope->height_mm==active.surface_envelope->height_mm &&
+            made.surface_envelope->tilt_deg==active.surface_envelope->tilt_deg)),"mat narrowed: the candidate's record keeps the paper's ranges whole");
+        // The candidate is of the narrowed kind: the creation check over the ranges whole does not hold for it.
+        bool refused=false;
+        try{MakeFixedCompositeCreationCheckV3(nullptr,CreationCheckOptionsV3{in.layer_two})(p.candidate->condition,p.candidate->binding);}
+        catch(const std::invalid_argument&){refused=true;}
+        Check(refused,"mat narrowed: over the ranges whole the candidate's creation check does not hold");
+        // Read back from its text, it is the same revision.
+        const auto read=ParseFixedCompositeConditionV3(p.candidate->text);
+        Check(FormatFixedCompositeConditionV3(read)+"\n"==p.candidate->text,"mat narrowed: the candidate reads back from its text");
+    }
+    // A share that is not in (0, 1] is a mistake of the caller.
+    for(const double bad:{0.0,-0.5,1.5,std::numeric_limits<double>::quiet_NaN()}){
+        auto wrong=MakeInputs(rig.active,&image_a,&image_b);
+        wrong.alignment_range_share=bad;
+        bool threw=false;
+        try{(void)rc::ProposeRecalibrationFromMat(wrong,readings,mat_sha,raster.region_um.bottom);}catch(const std::invalid_argument&){threw=true;}
+        Check(threw,"mat narrowed: a share outside (0, 1] is refused as a mistake");
+    }
+    // A stop that is asked for while the shares are tried ends the run as stopped, with no candidate.
+    {
+        auto stopped=MakeInputs(rig.active,&image_a,&image_b);
+        int seen=0;bool stop=false;
+        stopped.progress=[&](rc::Stage s){if(s==rc::Stage::fine_fit && ++seen>=2)stop=true;};
+        stopped.control.stop=[&]{return stop;};
+        const auto q=rc::ProposeRecalibrationFromMat(stopped,readings,mat_sha,raster.region_um.bottom);
+        say("stopped",q);
+        Check(!q.candidate.has_value() && std::find(q.refusals.begin(),q.refusals.end(),rc::Refusal::stopped)!=q.refusals.end(),"mat narrowed: a stop while the shares are tried ends as stopped");
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -3463,6 +3638,8 @@ int main(int argc,char** argv){
         run("mat-readings",MatPaperShiftInThePath,"the paper's shift in the mat path");
         run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
+        run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
+        run("mat-numbering",MatNumberingByPaper,"the numbering of the mat that the paper's content agrees with");
         run("mat",MatPath,"the path of the mat");
         run("photo-correction",PhotoCorrectionCarried,"the photo-correction member carried to a new revision");
     }catch(const std::exception& e){

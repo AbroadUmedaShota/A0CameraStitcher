@@ -847,6 +847,64 @@ void MatPath() {
         const auto edge_unmeasured = RecalibrationFindingSentence({FindingClass::unverified, "right-edge-not-confirmed", "mat-right-edge-unmeasurable"}, nullptr, &facts);
         CHECK(Has(edge_unmeasured.reason, "測れませんでした") && Has(edge_unmeasured.remedy, "使うかどうかを決めてください"));
         for (const auto& s : {edge_short, edge_unmeasured}) CHECK(!Has(s.reason + s.remedy, "使えません") && !Has(s.reason + s.remedy, "前の校正のまま"));
+        // #470: what a calibration is offered with instead of being stopped. Each sentence says what was not confirmed and leaves the decision to the
+        // person on the sample; none says that the calibration cannot be used, and the number that the finding carries is in the sentence.
+        {
+            const auto numbering = RecalibrationFindingSentence({FindingClass::unverified, "numbering-not-confirmed", {}}, nullptr, &facts);
+            const auto spread = RecalibrationFindingSentence({FindingClass::unverified, "mat-grid-methods-differ", "0.42"}, nullptr, &facts);
+            const auto loose = RecalibrationFindingSentence({FindingClass::unverified, "mat-grid-fit-loose", "0.95"}, nullptr, &facts);
+            const auto narrowed = RecalibrationFindingSentence({FindingClass::unverified, "alignment-range-narrowed", "35"}, nullptr, &facts);
+            const auto over = RecalibrationFindingSentence({FindingClass::unverified, "paper-shift-left-out", "mat-paper-shift-over-line"}, nullptr, &facts);
+            const auto doubtful = RecalibrationFindingSentence({FindingClass::unverified, "paper-shift-left-out", "mat-paper-shift-doubtful"}, nullptr, &facts);
+            // The numbering that nothing confirms: for a want of marks, and when the check was made and did not hold (it does not blame the marks then).
+            const auto not_agreed = RecalibrationFindingSentence({FindingClass::unverified, "numbering-not-confirmed", "not-agreed"}, nullptr, &facts);
+            // The numbering moved by whole cells on the paper's word, with the number of cells.
+            const auto moved_cells = RecalibrationFindingSentence({FindingClass::unverified, "numbering-moved", "5"}, nullptr, &facts);
+            // The check that found the place of the right camera out of range, on a candidate that is offered: what was measured, not "could not be checked".
+            const auto out_of_range = RecalibrationFindingSentence({FindingClass::unverified, "reestimate-out-of-range", "pose-out-of-range"}, nullptr, &facts);
+            CHECK(Has(numbering.reason, "1 マス分かそれ以上ずれているかもしれません") && Has(numbering.reason, "目印が足りず") && Has(spread.reason, "0.42°") && Has(loose.reason, "0.95 画素") &&
+                Has(narrowed.reason, "35 %"));
+            CHECK(Has(not_agreed.reason, "1 マス分かそれ以上ずれているかもしれません") && !Has(not_agreed.reason, "目印が足りず") && not_agreed.reason != numbering.reason);
+            CHECK(Has(moved_cells.reason, "約 5 マス分") && Has(moved_cells.reason, "動かしました"));
+            CHECK(Has(out_of_range.reason, "外れていました") && !Has(out_of_range.reason, "確かな値になりませんでした") && !Has(out_of_range.remedy, "紙を替えて"));
+            CHECK(Has(over.reason, "校正に入れていません") && Has(doubtful.reason, "校正に入れていません") && over.reason != doubtful.reason);
+            std::set<std::string> said;
+            for (const auto& s : {numbering, not_agreed, moved_cells, out_of_range, spread, loose, narrowed, over, doubtful}) {
+                CHECK(!s.reason.empty() && Has(s.remedy, "使うかどうかを決めてください") && MatFree(s.reason) && MatFree(s.remedy));
+                CHECK(!Has(s.reason + s.remedy, "使えません") && !Has(s.reason + s.remedy, "前の校正のまま") && !Has(s.reason + s.remedy, "前回"));
+                said.insert(s.reason);
+            }
+            CHECK(said.size() == 9);
+            // The same finding on a candidate that is not offered (the earlier policy) says what to do without the decision on the sample.
+            const auto out_refused = RecalibrationFindingSentence({FindingClass::rejected, "reestimate-out-of-range", "pose-out-of-range"}, nullptr, &facts);
+            CHECK(out_refused.reason == out_of_range.reason && !Has(out_refused.remedy, "使うかどうかを決めてください"));
+        }
+        // #470: a finding that says "checked and it looked wrong" on a candidate that is offered all the same (its class is unverified): the reason is the
+        // one it always had, what to do next is to decide on the sample, and no sentence says that the calibration cannot be used. With its own class
+        // (the earlier policy) every sentence is as it was.
+        for (const auto& code : {std::pair<const char*, const char*>{"reestimate-doubtful", "residual-shape"}, {"sample-estimate-doubtful", "residual-shape"},
+                 {"sample-estimate-out-of-envelope", ""}, {"gate-not-run", "time-budget"}, {"gate-not-run", ""}, {"gate-fail", ""}, {"gate-undetermined", ""},
+                 {"gate-unconfirmed-content", ""}, {"gate-one-sided-content", ""}, {"gate-transition-outside-band", ""}, {"gate-unknown", ""}}) {
+            const auto offered = RecalibrationFindingSentence({FindingClass::unverified, code.first, code.second}, nullptr, &facts);
+            const auto refused = RecalibrationFindingSentence({FindingClass::rejected, code.first, code.second}, nullptr, &facts);
+            if (!Has(offered.remedy, "使うかどうかを決めてください")) std::cerr << "offered sentence: " << code.first << std::endl;
+            CHECK(Has(offered.remedy, "使うかどうかを決めてください") && Has(offered.remedy, refused.remedy) && !Has(refused.remedy, "使うかどうかを決めてください"));
+            CHECK(!Has(offered.reason + offered.remedy, "使えません") && !Has(offered.reason + offered.remedy, "前の校正のまま"));
+            if (std::string(code.first) != "sample-estimate-doubtful") CHECK(offered.reason == refused.reason);
+            else CHECK(Has(refused.reason, "この校正は使えません") && Has(offered.reason, "位置が合っていないかもしれません"));
+        }
+        // The line of the range check says the share when the ranges were held to one, and is as it was when they were whole.
+        {
+            auto checked = facts;
+            checked.creation_checked = true;
+            const auto has = [](const std::vector<std::string>& lines, const char* part) {
+                return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(part) != std::string::npos; });
+            };
+            CHECK(has(RecalibrationResultLines(checked), "範囲の検査: 通りました（撮るたびの自動の合わせ込みが、今の範囲で効きます）"));
+            checked.alignment_range_percent = 35;
+            CHECK(has(RecalibrationResultLines(checked), "範囲の検査: 幅を狭めて通りました") && has(RecalibrationResultLines(checked), "約 35 %") &&
+                !has(RecalibrationResultLines(checked), "今の範囲で効きます"));
+        }
         // A verified check that left a displacement at the seam: offered with the number on the path of the mat, refused without one on the path of one pair.
         const auto moved_kept = RecalibrationFindingSentence({FindingClass::unverified, "reestimate-displacement", "4.7"}, nullptr, &facts);
         CHECK(Has(moved_kept.reason, "4.7 px") && Has(moved_kept.reason, "ずれが残っています") && Has(moved_kept.remedy, "使うかどうかを決めてください"));
@@ -879,6 +937,13 @@ void MatPath() {
             reasons.insert(mat.reason);
         }
         CHECK(reasons.size() == 6);
+        // #470: the sentences of the path of the mat say what the two cameras see and what to do. They do not say that a camera moved from where
+        // it was at the last calibration: a calibration is what a person runs after moving one.
+        for (const char* code : {"band-uncovered", "range-collapsed", "creation-check-failed"})
+            for (const char* r : {"bottom", "top", "top-and-bottom", "all-rows", "no-common-column", "left-edge-uncovered", ""}) {
+                const auto s = RecalibrationFindingSentence({FindingClass::no_candidate, code, r}, nullptr, &facts);
+                for (const char* blame : {"前回", "元に近づけ", "位置が大きく変わり", "位置が上下に変わり", "位置の変化が大きく"}) CHECK(!Has(s.reason + s.remedy, blame));
+            }
         CHECK(RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}).reason == "A に対する B の位置が上下にずれて、合成の範囲の下の端を B が写していません");
         const auto collapsed = RecalibrationFindingSentence({FindingClass::no_candidate, "range-collapsed", "no-width"}, nullptr, &facts);
         CHECK(MatFree(collapsed.reason) && MatFree(collapsed.remedy) && !Has(collapsed.reason, "A に対する B"));

@@ -104,7 +104,7 @@ enum class LineNotMetPolicy {reject,allow_with_warning};
 // the mat stage (the tilt, the bottom cut, the right edge) are not among them.
 enum class FoundWrongPolicy {reject,offer_with_warning};
 [[nodiscard]] inline bool OfferedWhenFoundWrong(std::string_view code){
-    for(const char* offered:{"reestimate-not-verified","reestimate-doubtful","sample-estimate-doubtful","sample-estimate-out-of-envelope","gate-not-run",
+    for(const char* offered:{"reestimate-not-verified","reestimate-out-of-range","reestimate-doubtful","sample-estimate-doubtful","sample-estimate-out-of-envelope","gate-not-run",
             "gate-fail","gate-undetermined","gate-unconfirmed-content","gate-one-sided-content","gate-transition-outside-band","gate-unknown"})
         if(code==offered)return true;
     return false;
@@ -133,6 +133,17 @@ inline constexpr std::string_view kAlignmentRangeNarrowedCode="alignment-range-n
 inline constexpr std::string_view kNumberingNotConfirmedCode="numbering-not-confirmed";
 // The grid of the mat was read with the three ways of getting the tilt further apart than usual. The reason is the spread in degrees.
 inline constexpr std::string_view kMatGridMethodsDifferCode="mat-grid-methods-differ";
+// The grid of the mat was read with its points further from the fitted lattice than usual. The reason is the rms distance in pixels.
+inline constexpr std::string_view kMatGridFitLooseCode="mat-grid-fit-loose";
+// The paper's shift of the right camera was past its line or doubtful, and was left out of the calibration (MatReport::paper_shift_left_out). The
+// reason is the mat stage's own code of it.
+inline constexpr std::string_view kPaperShiftLeftOutCode="paper-shift-left-out";
+// The numbering of the grid was moved by whole cells on the word of the paper's content (MatReport::numbering_moved_cells). The reason is the larger
+// of the two moves, in cells.
+inline constexpr std::string_view kNumberingMovedCode="numbering-moved";
+// Reason of a numbering-not-confirmed finding when it is not a want of marks: the paper's shift confirms nothing (not measured, or left out) and the
+// check of the new profile did not come out verified.
+inline constexpr std::string_view kNumberingNotAgreedReason="not-agreed";
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -141,7 +152,9 @@ inline constexpr std::string_view kMatGridMethodsDifferCode="mat-grid-methods-di
 //                 `unverified`, so none of these can be confirmed, with a warning or without
 //   rejected      tilt-exceeded, height-exceeded, creation-check-failed, raster-too-large, raster-outside-sheet, profile-invalid,
 //                 reestimate-displacement; mat-refused (the path of the mat stopped; `reason` is the code of the mat stage's refusal, "mat-...");
-//                 reestimate-not-verified when the estimator on the new profile found the pose out of range;
+//                 reestimate-not-verified when the estimator on the new profile found the pose out of range (reestimate-out-of-range
+//                 when the proposal kept its candidate, the path of the mat: the job then offers it with that warning, and the sentence
+//                 must not be the one of a check that could not be made);
 //                 reestimate-doubtful (it replaces the code reestimate-not-verified) when that estimator was undetermined for a reason
 //                 that is not "too few marks"
 //   unverified    reestimate-not-verified when that estimator was undetermined and every one of its reasons is "too few marks"
@@ -202,7 +215,10 @@ inline constexpr std::string_view kMatGridMethodsDifferCode="mat-grid-methods-di
                 const auto assessed=cr::AssessEvidenceShortage(check.reasons,check.evidence,limits);
                 if(assessed.shortage_only){finding.klass=FindingClass::unverified;finding.reason=check.reasons.front();}
                 else{finding.code="reestimate-doubtful";finding.reason=assessed.doubt;}
-            }else if(!check.reasons.empty())finding.reason=check.reasons.front();
+            }else{
+                if(proposal.candidate)finding.code="reestimate-out-of-range";
+                if(!check.reasons.empty())finding.reason=check.reasons.front();
+            }
             break;
         }
         default:
@@ -749,7 +765,9 @@ inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display
     if(m.paper_shift){
         const auto& p=*m.paper_shift;
         s<<"{\"state\":"<<Esc(p.state==rc::PaperShiftState::measured?"measured":p.state==rc::PaperShiftState::not_measured?"not-measured":"doubtful")
-         <<",\"txMm\":"<<Num(p.pose.tx_mm)<<",\"tyMm\":"<<Num(p.pose.ty_mm)<<",\"rzDeg\":"<<Num(p.pose.rz_deg)<<",\"reason\":"<<Esc(p.reason)<<"}";
+         <<",\"txMm\":"<<Num(p.pose.tx_mm)<<",\"tyMm\":"<<Num(p.pose.ty_mm)<<",\"rzDeg\":"<<Num(p.pose.rz_deg)<<",\"reason\":"<<Esc(p.reason)
+         <<",\"leftOut\":"<<(m.paper_shift_left_out?Esc(std::string(rc::mat::RefusalCode(*m.paper_shift_left_out))):std::string("null"))
+         <<",\"numberingMovedCells\":"<<(m.numbering_moved_cells?"["+std::to_string((*m.numbering_moved_cells)[0])+","+std::to_string((*m.numbering_moved_cells)[1])+"]":std::string("null"))<<"}";
     }else s<<"null";
     s<<",\"range\":{\"looked\":"<<Bool(m.range_looked)<<",\"rowsGivenUpTop\":"<<m.given_up_top<<",\"rowsGivenUpBottom\":"<<m.given_up_bottom<<"}"
      <<",\"bottomCut\":{\"looked\":"<<Bool(m.bottom_cut_looked)<<",\"mm\":"<<Num(m.bottom_cut_mm)<<",\"rootBottomUm\":"<<m.root_bottom_um<<"}"
@@ -1252,9 +1270,9 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 (!anew?"-":proposal.mat->range_anew_base==rc::AnewBase::cameras?"cameras":"right-in-sheet"));
             if(anew && proposal.mat->range_anew_seen && proposal.candidate){
                 const auto& region=proposal.candidate->condition.raster.region_um;
-                log_line("recalibration_mat_range_rows seen_top_mm="+std::to_string(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+
-                    std::to_string(proposal.mat->range_anew_seen->bottom_mm)+" top_mm="+std::to_string(static_cast<double>(region.top)/1000.0)+
-                    " bottom_mm="+std::to_string(static_cast<double>(region.bottom)/1000.0));
+                log_line("recalibration_mat_range_rows seen_top_mm="+Num(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+
+                    Num(proposal.mat->range_anew_seen->bottom_mm)+" top_mm="+Num(static_cast<double>(region.top)/1000.0)+
+                    " bottom_mm="+Num(static_cast<double>(region.bottom)/1000.0));
             }
         }
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
@@ -1274,12 +1292,18 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             record_mat_report=proposal.mat;
             // The paper's shift not measured and the check not made: nothing confirms the numbering, so the candidate is not offered (the computation does not give one; a
             // proposal that still carries one is refused here with the same code).
-            const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured;
+            // A shift that was left out (past its line, or doubtful) confirms the numbering no more than one that was not measured.
+            const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && (proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured ||
+                proposal.mat->paper_shift_left_out.has_value());
             const bool check_only_unmade=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
             // It is offered all the same, with the warning that says so (kNumberingNotConfirmedCode, below): a calibration is not stopped for want of
             // marks on the paper.
-            const bool numbering_unconfirmed=check_only_unmade && shift_not_measured;
+            // The same when the check was made and did not come out verified (doubtful, or out of range): with the paper's shift confirming nothing,
+            // a numbering that is whole cells off is what such a check would look like.
+            const bool check_not_verified=!proposal.ready && proposal.candidate &&
+                std::find(proposal.refusals.begin(),proposal.refusals.end(),rc::Refusal::reestimate_not_verified)!=proposal.refusals.end();
+            const bool numbering_unconfirmed=check_not_verified && shift_not_measured;
             // The check held and found a displacement over its line: the candidate that the computation kept is offered with that one finding (#468).
             const bool displacement_kept=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
@@ -1290,11 +1314,21 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
             if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
                 find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
+            // A shift of the paper that was past its line or doubtful was left out of the matrices: the candidate is offered, and says so (#470).
+            if(candidate && proposal.mat && proposal.mat->paper_shift_left_out)
+                find(FindingClass::unverified,kPaperShiftLeftOutCode.data(),std::string(rc::mat::RefusalCode(*proposal.mat->paper_shift_left_out)));
             // The right edge of the range that the grid of the mat could not measure: the candidate is offered, and says so (#468).
             // The reason is the mat stage's own code of the first finding.
             if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.findings.empty())
                 find(FindingClass::unverified,kRightEdgeNotConfirmedCode.data(),std::string(rc::mat::RefusalCode(proposal.mat->right_edge.findings.front().refusal)));
-            if(candidate && numbering_unconfirmed)find(FindingClass::unverified,kNumberingNotConfirmedCode.data());
+            if(candidate && numbering_unconfirmed)
+                find(FindingClass::unverified,kNumberingNotConfirmedCode.data(),check_only_unmade?std::string():std::string(kNumberingNotAgreedReason));
+            // The numbering was moved by whole cells on the word of the paper's content: the candidate is offered, and says so (#470).
+            if(proposal.mat && proposal.mat->numbering_moved_cells){
+                const auto& cells=*proposal.mat->numbering_moved_cells;
+                log_line("recalibration_mat_numbering_moved cells="+std::to_string(cells[0])+","+std::to_string(cells[1])+" candidate="+(candidate?"1":"0"));
+                if(candidate)find(FindingClass::unverified,kNumberingMovedCode.data(),std::to_string(std::max(std::abs(cells[0]),std::abs(cells[1]))));
+            }
             // The grid of the mat read with the three ways of getting the tilt further apart than usual: the candidate is offered, and says so.
             if(candidate){
                 double spread=0;
@@ -1303,6 +1337,13 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                     char text[32];
                     std::snprintf(text,sizeof text,"%.2f",spread);
                     find(FindingClass::unverified,kMatGridMethodsDifferCode.data(),text);
+                }
+                double rms=0;
+                for(const auto& reading:*mat_readings)if(reading.measured && std::isfinite(reading.fit.rms_px))rms=std::max(rms,reading.fit.rms_px);
+                if(rms>rc::kMatGridFitRmsUsualPx){
+                    char text[32];
+                    std::snprintf(text,sizeof text,"%.2f",rms);
+                    find(FindingClass::unverified,kMatGridFitLooseCode.data(),text);
                 }
             }
             // The covers of the two cameras overlap by too little for the seam to stay inside the overlap over the registration's whole ranges: the
@@ -1332,6 +1373,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         out.candidate=std::move(candidate);
         out.sequence=out.candidate->condition.revision.sequence;
         out.facts.creation_checked=true;
+        out.facts.alignment_range_percent=proposal.alignment_range_share<1.0?static_cast<int>(std::lround(proposal.alignment_range_share*100.0)):100;
         sink.WriteRecord(kRecalibrationEstimateRecordName,Bytes(proposal.estimate_record_text));
         sink.WriteRecord(kRecalibrationCandidateProfileName,Bytes(out.candidate->profile_bytes));
         sink.WriteRecord(kRecalibrationCandidateRevisionName,Bytes(out.candidate->text));

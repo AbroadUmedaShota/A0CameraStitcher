@@ -1993,16 +1993,23 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     if(mi.paper_shift){
         const auto& shift=*mi.paper_shift;
         report.paper_shift=shift;
-        if(shift.state==PaperShiftState::doubtful){RefuseByMat(out,report,{mat::Finding{mat::Refusal::paper_shift_doubtful,-1}});return;}
-        if(shift.state==PaperShiftState::measured){
-            if(const auto refusal=mat::JudgePaperShift(shift.pose.tx_mm,shift.pose.ty_mm,report.stage.frame.cell_mm)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
-            auto camera_b_stage=parent.parameters.camera_b;camera_b_stage.document_to_image=matrices.document_to_image[1];
-            PoseParameters translation{};translation.tx_mm=shift.pose.tx_mm;translation.ty_mm=shift.pose.ty_mm;
-            auto shifted=PoseModel(camera_b_stage).CameraHomography(translation);
-            const double scale=shifted[8];
-            if(!(std::abs(scale)>0) || !std::isfinite(scale)){RefuseByMat(out,report,{mat::Finding{mat::Refusal::paper_shift_doubtful,-1}});return;}
-            for(auto& v:shifted)v/=scale;
-            matrices.document_to_image[1]=shifted;
+        // A shift that is doubtful, or past its line, does not stop the calibration (#470): it is left out, camera B's matrix stays the one that the
+        // grid of the mat gave (the plane of the mat is what the calibration describes; a capture finds what is left from its own photographs), and
+        // the report says which of the two it was. The job offers the candidate with that warning.
+        if(shift.state==PaperShiftState::doubtful)report.paper_shift_left_out=mat::Refusal::paper_shift_doubtful;
+        else if(shift.state==PaperShiftState::measured){
+            if(const auto refusal=mat::JudgePaperShift(shift.pose.tx_mm,shift.pose.ty_mm,report.stage.frame.cell_mm))report.paper_shift_left_out=*refusal;
+            else{
+                auto camera_b_stage=parent.parameters.camera_b;camera_b_stage.document_to_image=matrices.document_to_image[1];
+                PoseParameters translation{};translation.tx_mm=shift.pose.tx_mm;translation.ty_mm=shift.pose.ty_mm;
+                auto shifted=PoseModel(camera_b_stage).CameraHomography(translation);
+                const double scale=shifted[8];
+                if(!(std::abs(scale)>0) || !std::isfinite(scale))report.paper_shift_left_out=mat::Refusal::paper_shift_doubtful;
+                else{
+                    for(auto& v:shifted)v/=scale;
+                    matrices.document_to_image[1]=shifted;
+                }
+            }
         }
     }
     auto camera_a_after=parent.parameters.camera_a;camera_a_after.document_to_image=matrices.document_to_image[0];
@@ -2320,6 +2327,47 @@ std::string MatEstimateRecordText(const Inputs& in,const std::array<MatGridReadi
 }
 }
 
+std::optional<NumberingByPaper> FindNumberingByPaper(const Inputs& in,const MatCandidateInputs& mi,const PaperShift& shift,double cell_mm,
+    const std::function<PaperShift(const mat::NumberChoice&,const std::array<render::Matrix3,2>&)>& shift_against){
+    if(shift.state!=PaperShiftState::measured || !(cell_mm>0) || !std::isfinite(cell_mm) || !mi.stage.choice || !shift_against)return std::nullopt;
+    if(!std::isfinite(shift.pose.tx_mm) || !std::isfinite(shift.pose.ty_mm))return std::nullopt;
+    if(std::abs(shift.pose.tx_mm/cell_mm)>kMatNumberingMoveMostCells+0.5 || std::abs(shift.pose.ty_mm/cell_mm)>kMatNumberingMoveMostCells+0.5)return std::nullopt;
+    const auto whole_cells=[](const PaperShift& s,double cell){return std::array<long,2>{std::lround(s.pose.tx_mm/cell),std::lround(s.pose.ty_mm/cell)};};
+    const auto cells=whole_cells(shift,cell_mm);
+    if(cells[0]==0 && cells[1]==0)return std::nullopt;
+    // How the axes and the signs of the shift lie in the grid's numbering is not assumed: each way is tried.
+    std::vector<std::array<long,2>> moves;
+    for(const auto& base:{std::array<long,2>{cells[0],cells[1]},std::array<long,2>{cells[1],cells[0]}})
+        for(const long sx:{1L,-1L})
+            for(const long sy:{1L,-1L}){
+                const std::array<long,2> move{sx*base[0],sy*base[1]};
+                if(std::find(moves.begin(),moves.end(),move)==moves.end())moves.push_back(move);
+            }
+    const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
+    const auto before=CurrentMatricesOf(in.active,parent);
+    std::optional<NumberingByPaper> best;
+    double least_mm=0;
+    for(const auto& move:moves){
+        MatCandidateInputs trial=mi;
+        trial.stage.choice->shift_x+=static_cast<int>(move[0]);trial.stage.choice->shift_y+=static_cast<int>(move[1]);
+        auto stage=PrepareMatStage(trial,parent,before);
+        const auto built=mat::Build(stage);
+        if(!built.ok || !built.matrices || !(built.frame.cell_mm>0))continue;
+        const auto again=shift_against(*trial.stage.choice,built.matrices->document_to_image);
+        if(Stopped(in))return std::nullopt;
+        if(again.state!=PaperShiftState::measured || !std::isfinite(again.pose.tx_mm) || !std::isfinite(again.pose.ty_mm))continue;
+        const auto left=whole_cells(again,built.frame.cell_mm);
+        if(left[0]!=0 || left[1]!=0)continue;
+        const double mm=std::hypot(again.pose.tx_mm,again.pose.ty_mm);
+        if(!best || mm<least_mm){
+            best=NumberingByPaper{*trial.stage.choice,{static_cast<int>(move[0]),static_cast<int>(move[1])},again};
+            least_mm=mm;
+        }
+        if(!mat::JudgePaperShift(again.pose.tx_mm,again.pose.ty_mm,built.frame.cell_mm))break;
+    }
+    return best;
+}
+
 void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_registration::RegistrationLimits& limits){
     const auto& v=proposal.verification;
     if(v.state==content_registration::RegistrationState::verified && v.passed){proposal.ready=true;return;}
@@ -2333,8 +2381,11 @@ void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_regi
     std::string reasons;
     for(const auto& x:v.reasons)reasons+=(reasons.empty()?"":",")+x;
     const std::string checked="verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+reasons+"]";
-    // Neither the paper's shift nor the limits are read any more: what the check found is classed by the job (ClassifyProposal).
-    static_cast<void>(shift);static_cast<void>(limits);
+    // What the check found is classed by the job (ClassifyProposal). The mark says only what the rule before #470 did with such a candidate.
+    const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
+        content_registration::AssessEvidenceShortage(v.reasons,v.evidence,limits).shortage_only;
+    const bool shift_confirms=shift.state==PaperShiftState::measured && !(proposal.mat && proposal.mat->paper_shift_left_out);
+    proposal.kept_despite_check=!shortage_only || !shift_confirms;
     // With neither the paper's shift measured nor this check made, the numbering is the one that R1's pose gave and nothing on the paper confirms it
     // (a whole cell off would show there). The candidate stays all the same: a calibration is not stopped for want of marks on the paper. The job offers
     // it with the warning that says so, and the person looks at the seam of the sample.
@@ -2402,20 +2453,69 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     mi.stage.choice=numbering.candidates[0].choice;
     mi.choice_from_paper=true;
 
+    // The matrices of the mat stage, and so the paper's shift measured against them, depend on the numbering alone: not on how the range is decided
+    // nor on the share of the registration's ranges. Each is measured once and kept for the later runs of the path.
+    std::vector<std::pair<mat::NumberChoice,PaperShift>> shifts_measured;
+    const auto same_choice=[](const mat::NumberChoice& x,const mat::NumberChoice& y){return x.turns==y.turns && x.shift_x==y.shift_x && x.shift_y==y.shift_y;};
+    const auto shift_against=[&](const Inputs& run,const mat::NumberChoice& choice,const std::array<render::Matrix3,2>& matrices)->PaperShift{
+        for(const auto& kept:shifts_measured)if(same_choice(kept.first,choice))return kept.second;
+        auto measured=MeasurePaperShift(run,matrices);
+        if(!Stopped(run))shifts_measured.emplace_back(choice,measured);
+        return measured;
+    };
+    // The numbering that the paper's content agrees with (FindNumberingByPaper, #470). Looked at once, at the first run that measured a shift.
+    bool numbering_by_paper_looked=false;
+    std::optional<mat::NumberChoice> numbering_by_paper;
+    std::array<int,2> numbering_moved_cells{};
+    const auto look_for_numbering_by_paper=[&](const Inputs& run,const MatCandidateInputs& inputs,const PaperShift& shift,double cell_mm){
+        const auto found=FindNumberingByPaper(run,inputs,shift,cell_mm,[&](const mat::NumberChoice& choice,const std::array<render::Matrix3,2>& matrices){
+            return shift_against(run,choice,matrices);
+        });
+        if(!found)return;
+        numbering_by_paper=found->choice;numbering_moved_cells=found->moved_cells;
+    };
+    const auto record_text=[&](const Inputs& run,const mat::Result* stage,const std::optional<PaperShift>& shift){
+        auto text=MatEstimateRecordText(run,readings,mat_original_sha256,out.wide,current,numbering,stage,shift);
+        // A numbering moved on the paper's word is in the record of the candidate; a record without it reads as it always did.
+        if(numbering_by_paper && !text.empty() && text.back()=='}'){
+            text.pop_back();
+            text+=",\"numberingMovedCells\":["+std::to_string(numbering_moved_cells[0])+","+std::to_string(numbering_moved_cells[1])+"]}";
+        }
+        return text;
+    };
+    const auto marked=[&](Proposal p){
+        p.wide_performed=true;p.wide=out.wide;
+        if(numbering_by_paper && p.mat)p.mat->numbering_moved_cells=numbering_moved_cells;
+        return p;
+    };
+
     // The rest of the path, with the range decided as `run` says (Inputs::raster_anew); `inputs` is the path's own copy (it gets the paper's shift).
     const auto rest=[&](const Inputs& run,MatCandidateInputs inputs)->Proposal{
+        if(numbering_by_paper)inputs.stage.choice=*numbering_by_paper;
         // The path once without the paper's shift, for the matrices that the shift is measured against; a refusal of it is the refusal of the whole.
         Announce(run,Stage::fine_fit);
-        auto first=ProposeFromMat(run,inputs,MatEstimateRecordText(run,readings,mat_original_sha256,out.wide,current,numbering,nullptr,std::nullopt));
-        first.wide_performed=true;first.wide=out.wide;
+        auto first=marked(ProposeFromMat(run,inputs,record_text(run,nullptr,std::nullopt)));
         if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
         if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
-        const auto shift=MeasurePaperShift(run,first.mat->stage.matrices->document_to_image);
+        auto shift=shift_against(run,*inputs.stage.choice,first.mat->stage.matrices->document_to_image);
         if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
+        if(!numbering_by_paper_looked){
+            look_for_numbering_by_paper(run,inputs,shift,first.mat->stage.frame.cell_mm);
+            if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
+            numbering_by_paper_looked=true;
+            if(numbering_by_paper){
+                // The path from its start with the numbering that the paper agrees with; a refusal of it is the refusal of the whole.
+                inputs.stage.choice=*numbering_by_paper;
+                first=marked(ProposeFromMat(run,inputs,record_text(run,nullptr,std::nullopt)));
+                if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
+                if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
+                shift=shift_against(run,*inputs.stage.choice,first.mat->stage.matrices->document_to_image);
+                if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
+            }
+        }
 
         inputs.paper_shift=shift;
-        auto second=ProposeFromMat(run,inputs,MatEstimateRecordText(run,readings,mat_original_sha256,out.wide,current,numbering,&first.mat->stage,shift));
-        second.wide_performed=true;second.wide=out.wide;
+        auto second=marked(ProposeFromMat(run,inputs,record_text(run,&first.mat->stage,shift)));
         if(!second.refusals.empty() || !second.candidate)return second;
         if(Stopped(run)){Refuse(second,Refusal::stopped,"stopped after the creation check");second.candidate.reset();return second;}
 
@@ -2440,14 +2540,38 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     const auto was_stopped=[&](const Proposal& p){
         return Stopped(in) || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
     };
+    // A candidate that the rule before #470 dropped after its check (Proposal::kept_despite_check), and one that it kept. Where the path is run
+    // more than once, a run that gives the second kind is the answer as it always was; the first kind is held back and is the answer only when
+    // no later run gives the second (it used to end with no candidate there).
+    const auto weak=[](const Proposal& p){return p.candidate.has_value() && p.kept_despite_check;};
+    const auto strong=[](const Proposal& p){return p.candidate.has_value() && !p.kept_despite_check;};
+    // Whether a run of the path ended because the range of the output or the creation check could not hold over the registration's ranges,
+    // also when a later run of the same share ended on something else (a camera turned a quarter ends with the run that follows the revision
+    // before, which can end on the sheet or on the size of the range).
+    const auto ends_on_the_ranges=[](const Proposal& p){
+        if(p.candidate || p.refusals.empty())return false;
+        const Refusal reason=p.refusals.front();
+        return reason==Refusal::creation_check_failed || reason==Refusal::band_uncovered || reason==Refusal::range_collapsed;
+    };
+    bool ended_on_the_ranges=false;
+    const auto ranged_rest=[&](const Inputs& run)->Proposal{
+        auto p=rest(run,mi);
+        if(ends_on_the_ranges(p))ended_on_the_ranges=true;
+        return p;
+    };
     // Everything below this line for one share of the registration's ranges (`held` is `in` with that share).
     const auto at_share=[&](const Inputs& held)->Proposal{
+    std::optional<Proposal> kept;
+    const auto keep=[&](const Proposal& p,const std::string& fallback){
+        if(!weak(p) || kept)return;
+        kept=p;kept->range_anew_fallback=fallback;
+    };
     if(!held.raster_anew){
         // The range that follows the revision before. A revision whose range was decided anew holds every row that the cameras could give
         // then, so a camera that has moved a little since cannot follow it: when this run ends without a candidate on the range itself (not
         // on the mat, the estimate or a stop), the range is decided anew as the last stage (#470), from the two bases in turn. A candidate of
         // that stage passed the same checks as any other; when it gives none either, the refusal of the first run is the answer.
-        auto follow=rest(held,mi);
+        auto follow=ranged_rest(held);
         const auto on_the_range=[](const Proposal& p){
             if(p.refusals.empty())return false;
             switch(p.refusals.front()){
@@ -2461,10 +2585,12 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         for(const AnewBase base:{AnewBase::cameras,AnewBase::right_in_sheet}){
             Inputs last=held;
             last.raster_anew=true;last.raster_anew_base=base;
-            auto anew=rest(last,mi);
-            if(anew.candidate || was_stopped(anew)){anew.range_anew_fallback=fallback;return anew;}
+            auto anew=ranged_rest(last);
+            if(strong(anew) || was_stopped(anew)){anew.range_anew_fallback=fallback;return anew;}
+            keep(anew,fallback);
             fallback+="|"+ended_on(anew);
         }
+        if(kept)return std::move(*kept);
         follow.range_anew_fallback=fallback;
         return follow;
     }
@@ -2474,21 +2600,24 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
     // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
     // base of too many pixels, does not cost what was gained above and below the sheet.
-    const auto goes_on=[&](const Proposal& p){return !p.candidate && !was_stopped(p) && p.mat && p.mat->range_anew;};
-    auto anew=rest(held,mi);
+    const auto goes_on=[&](const Proposal& p){return !strong(p) && !was_stopped(p) && p.mat && p.mat->range_anew;};
+    auto anew=ranged_rest(held);
     if(!goes_on(anew))return anew;
+    keep(anew,std::string());
     std::string fallback=ended_on(anew);
     if(held.raster_anew_base==AnewBase::cameras){
         Inputs narrower=held;
         narrower.raster_anew_base=AnewBase::right_in_sheet;
-        auto second=rest(narrower,mi);
+        auto second=ranged_rest(narrower);
         if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
+        keep(second,fallback);
         fallback+="|"+ended_on(second);
     }
     Inputs follow=held;
     follow.raster_anew=false;
-    auto again=rest(follow,mi);
+    auto again=ranged_rest(follow);
     again.range_anew_fallback=fallback;
+    if(kept && !strong(again) && !was_stopped(again))return std::move(*kept);
     return again;
     };
 
@@ -2499,24 +2628,29 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     // (Proposal::alignment_range_share) and the job offers it with that warning. Its record keeps the ranges whole; a mapping of a later
     // capture that leaves the overlap is told by the check of each capture (CheckRegisteredMappingCover), as for any mapping.
     const auto on_the_ranges=[&](const Proposal& p){
-        if(p.candidate || was_stopped(p) || p.refusals.empty())return false;
-        const Refusal reason=p.refusals.front();
-        return reason==Refusal::creation_check_failed || reason==Refusal::band_uncovered || reason==Refusal::range_collapsed;
+        if(p.candidate || was_stopped(p))return false;
+        return ends_on_the_ranges(p) || ended_on_the_ranges;
     };
     auto whole=at_share(in);
     if(in.alignment_range_share<1.0 || !on_the_ranges(whole))return whole;
     // A larger share can hold on fewer rows than a smaller one (covers that overlap by less at one end): a candidate whose range decided anew
     // holds most of the rows that both cameras see is taken at once; otherwise the smaller shares are tried too, and the candidate with the
     // most rows is the answer. A run that ends on something else than the ranges is kept as the answer of last resort.
+    // A candidate of the kind that used to be dropped after its check is taken at once only when it holds most of the rows (the matrices do not
+    // depend on the share, so the check of a smaller share reads the same ones); otherwise a checked candidate of a smaller share goes before it.
     const auto holds_most_rows=[](const Proposal& p){
         if(!p.mat || !p.mat->range_anew || !p.mat->range_anew_seen)return true;
         const auto& region=p.candidate->condition.raster.region_um;
         return static_cast<double>(region.bottom-region.top)/1000.0>=kNarrowedShareRowsEnough*(p.mat->range_anew_seen->bottom_mm-p.mat->range_anew_seen->top_mm);
     };
-    std::optional<Proposal> most_rows,other;
+    std::optional<Proposal> most_rows,most_rows_weak,other;
+    const auto taller=[](const Proposal& p,const std::optional<Proposal>& than){
+        return !than || p.candidate->condition.raster.height_pixels>than->candidate->condition.raster.height_pixels;
+    };
     for(const double share:kNarrowedAlignmentShares){
         Inputs held=in;
         held.alignment_range_share=share;
+        ended_on_the_ranges=false;
         auto narrowed=at_share(held);
         if(was_stopped(narrowed))return narrowed;
         if(on_the_ranges(narrowed))continue;
@@ -2526,9 +2660,11 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
             continue;
         }
         if(holds_most_rows(narrowed))return narrowed;
-        if(!most_rows || narrowed.candidate->condition.raster.height_pixels>most_rows->candidate->condition.raster.height_pixels)most_rows=std::move(narrowed);
+        if(weak(narrowed)){if(taller(narrowed,most_rows_weak))most_rows_weak=std::move(narrowed);}
+        else if(taller(narrowed,most_rows))most_rows=std::move(narrowed);
     }
     if(most_rows)return std::move(*most_rows);
+    if(most_rows_weak)return std::move(*most_rows_weak);
     if(other)return std::move(*other);
     return whole;
 }

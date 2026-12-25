@@ -299,6 +299,15 @@ struct MatReport {
     std::optional<RangeAnewSeen> range_anew_seen;
     mat::RightEdgeResult right_edge;
     std::optional<PaperShift> paper_shift;      // what ProposeFromMat was given (the paper's shift of camera 1), and with it what was done
+    // The paper's shift was past its line or doubtful (the mat stage's code of it): it was left out of camera 1's matrix, which stays the one that the
+    // grid of the mat gave, and the candidate is made all the same (#470). The job offers such a candidate with a warning. Empty: the shift was
+    // inside its line and applied, was not measured, or was not given.
+    std::optional<mat::Refusal> paper_shift_left_out;
+    // Set by ProposeRecalibrationFromMat when the paper's shift measured against the numbering that R1's pose gave was whole cells of the grid (the
+    // grid repeats every cell, so a numbering that is whole cells off shows there and nowhere else): the cells, along the grid's two axes, that the
+    // numbering was moved by, after which the paper's shift was measured again and was under half a cell on both axes (#470). The job offers the
+    // candidate with a warning. Empty: the numbering is the one that R1's pose gave.
+    std::optional<std::array<int,2>> numbering_moved_cells;
 };
 
 // What the screen is told about one line. The first value is the default, so that a line that nothing filled says nothing about the measurement.
@@ -449,12 +458,23 @@ struct Proposal {
     // and the creation check to hold (Inputs::alignment_range_share): the covers of the two cameras overlap by too little for the seam to stay
     // inside the overlap wherever the right camera may be in its whole range. The job offers such a candidate with a warning.
     double alignment_range_share{1.0};
+    // Set by JudgeMatCheck: the candidate is kept although the check of the new profile did not pass in a way that used to drop it (the check
+    // was doubtful or found the pose out of range, or it could not be made for want of marks while the paper's shift confirms nothing
+    // either). ProposeRecalibrationFromMat takes a candidate without this mark from a later run of the path before one with it (#470), so that a
+    // calibration that gave a checked candidate from a later run still gives that one.
+    bool kept_despite_check{};
 };
+// How many cells of the grid the numbering may be moved by on the paper's word (MatReport::numbering_moved_cells), on each axis.
+inline constexpr int kMatNumberingMoveMostCells=12;
 // The spread between the three ways of getting the tilt from the grid of the mat (MatGridReading::method_spread_deg): up to the first the reading
 // is as usual (the line of the tilt display); up to the second the calibration still takes the reading (ReadMatGrid), and the job offers its
 // candidate with a warning.
 inline constexpr double kMatGridMethodSpreadUsualDeg=0.3;
 inline constexpr double kMatGridMethodSpreadLimitDeg=1.0;
+// The rms distance of the grid's points to the fitted lattice lines, in the camera's pixels (MatGridReading::fit.rms_px), in the same two steps:
+// as usual up to the first, still read for a calibration up to the second (below what the reading's final gate lets through), with a warning.
+inline constexpr double kMatGridFitRmsUsualPx=0.8;
+inline constexpr double kMatGridFitRmsLimitPx=1.2;
 // The shares that ProposeRecalibrationFromMat tries, in this order, when the ranges whole leave no candidate for the range or the creation check.
 inline constexpr std::array<double,5> kNarrowedAlignmentShares{0.7,0.5,0.35,0.25,0.15};
 // A candidate of a narrowed share whose range holds at least this part of the rows that both cameras see is taken without trying a smaller share.
@@ -640,10 +660,25 @@ struct MatSamples {
 // from the current calibration alone and from the paper (four candidates each), the shape and the frame, and the paper's shift (value, state, rotation).
 inline constexpr std::string_view kMatEstimateRecordSchema="a0.pair-recalibration-estimate-mat.v1";
 // What the check of the new profile (proposal.verification, already made) does to a proposal of the mat path: verified within its line is `ready`; verified but over its
-// line is reestimate_displacement and no candidate; a check that was not verified for want of marks alone keeps the candidate with reestimate_not_verified when `shift`
-// (the paper's shift that the proposal was made with) was measured, and refuses with mat_refused (mat-paper-shift-not-measured) and no candidate when it was not; every
-// other way not to be verified is reestimate_not_verified and no candidate. `limits` are the condition's registration limits.
+// line is reestimate_displacement; every other way not to be verified is reestimate_not_verified. The candidate stays in all of them (#468, #470): whether it is
+// offered is the job's decision. A candidate that the rule before #470 dropped is marked (Proposal::kept_despite_check): the check was not verified for another
+// reason than a want of marks, or for want of marks while `shift` (the paper's shift that the proposal was made with) was not measured or was left out.
+// `limits` are the condition's registration limits.
 void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_registration::RegistrationLimits& limits);
+// The numbering that the paper's content agrees with (#470). The grid of the mat repeats every cell, so the numbering that R1's pose gave can be whole
+// cells off, and the paper's shift is where that shows: a shift of whole cells. `shift` is the paper's shift measured against the matrices of
+// `mi.stage.choice`, and `cell_mm` the cell of that stage. When the shift rounds to whole cells on an axis (at most kMatNumberingMoveMostCells), the
+// numbering is moved by those cells, each way round (the axes and the signs of the shift in the grid's numbering are not assumed), the mat stage is
+// built again and `shift_against` measures the paper's shift against its matrices. The answer is the numbering whose shift is under half a cell on
+// both axes, the smallest of them (the first one inside the paper shift's line ends the search). Empty when the shift is not whole cells off, when
+// no numbering agrees, or after a stop.
+struct NumberingByPaper {
+    mat::NumberChoice choice;
+    std::array<int,2> moved_cells{};   // what was added to shift_x and shift_y
+    PaperShift shift;                  // the paper's shift measured against the matrices of `choice`
+};
+[[nodiscard]] std::optional<NumberingByPaper> FindNumberingByPaper(const Inputs& inputs,const MatCandidateInputs& mat_inputs,const PaperShift& shift,double cell_mm,
+    const std::function<PaperShift(const mat::NumberChoice&,const std::array<render::Matrix3,2>&)>& shift_against);
 [[nodiscard]] Proposal ProposeRecalibrationFromMat(const Inputs& inputs,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,
     std::int64_t root_bottom_um);
 }
