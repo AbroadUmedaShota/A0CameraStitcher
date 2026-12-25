@@ -3352,8 +3352,9 @@ void MatCheckDecision(){
 }
 
 // #470: the numbering that the paper's content agrees with. The scene of MatCheckDecision: the numbering is whole cells off the true one. The paper's shift
-// is told by a measurement that is exact here (where camera B's true matrix puts a point of the drawing, against where the stage's matrix puts it), so that
-// only the search is under test: it moves the numbering by the whole cells of the shift, each way round, and takes the one that the shift agrees with.
+// is told by a measurement that is exact here (the point of the paper that camera A shows at a place of the drawing, and the place of the drawing where the
+// stage's matrix of camera B puts that same point), so that only the search is under test: it moves the numbering by the whole cells of the shift, each way
+// round, and takes the one that the shift agrees with.
 void MatNumberingByPaper(){
     const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
     const MatRig rig("mat: the numbering by the paper",false,RigText(false),raster);
@@ -3363,10 +3364,11 @@ void MatNumberingByPaper(){
     const auto in=MakeInputs(rig.active,nullptr,nullptr);
     const render::Point at{650.0,435.0};
     int measured=0;
-    // The paper's shift of camera B against `matrices`: how far from `at` the stage's matrix puts what camera B truly sees there.
+    // The paper's shift of camera B against `matrices`: the point of the paper that camera A shows at `at`, and how far from `at` the stage's matrix of camera B puts it.
     const auto exact=[&](const mat::NumberChoice&,const std::array<Mat,2>& matrices){
         ++measured;
-        const auto seen=Project(render::Invert(Normalised3(matrices[1])),Project(Normalised3(truth[1]),at));
+        const auto on_paper=Project(render::Invert(Normalised3(truth[0])),Project(Normalised3(matrices[0]),at));
+        const auto seen=Project(render::Invert(Normalised3(matrices[1])),Project(Normalised3(truth[1]),on_paper));
         rc::PaperShift s;
         s.state=rc::PaperShiftState::measured;s.pose.tx_mm=seen.x-at.x;s.pose.ty_mm=seen.y-at.y;
         return s;
