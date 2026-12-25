@@ -169,14 +169,14 @@ set(allowed_once
     "WriteFixedCompositeConditionV2|WriteFixedCompositeConditionV2|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "CopyFixedCompositeProfile|CopyFixedCompositeProfile|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "WriteFixedCompositeConditionV3|WriteFixedCompositeConditionV3|src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp|1"
-    "CreateFile|CreateFile(A@OR@W@OR@2@OR@TransactedA@OR@TransactedW)?|src/phase0/hardware_process_lease.cpp|10|src/phase0/record_store/record_write.cpp|2|src/phase0/record_store/agent_records.cpp|2|src/m2/review_io.cpp|5|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|2"
-    "ReadFile|ReadFile(Ex@OR@Scatter)?|src/phase0/hardware_process_lease.cpp|3|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/agent_records.cpp|2|src/m2/review_io.cpp|2|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|1"
+    "CreateFile|CreateFile(A@OR@W@OR@2@OR@TransactedA@OR@TransactedW)?|src/phase0/hardware_process_lease.cpp|10|src/phase0/record_store/record_write.cpp|2|src/phase0/record_store/agent_records.cpp|2|src/phase0/record_store/transport_retire.cpp|1|src/m2/review_io.cpp|5|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|2"
+    "ReadFile|ReadFile(Ex@OR@Scatter)?|src/phase0/hardware_process_lease.cpp|3|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/agent_records.cpp|2|src/phase0/record_store/transport_retire.cpp|1|src/m2/review_io.cpp|2|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|1"
     "WriteFile|WriteFile(Ex@OR@Gather)?|src/phase0/hardware_process_lease.cpp|4|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/record_write.cpp|2|src/m2/review_io.cpp|2"
     "FlushFileBuffers|FlushFileBuffers|src/phase0/hardware_process_lease.cpp|3|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/record_write.cpp|2|src/m2/review_io.cpp|2"
     "DeleteFile|DeleteFile[AW]?|src/phase0/hardware_process_lease.cpp|2"
     "CreateDirectory|CreateDirectory(Ex@OR@Transacted)?[AW]?|src/phase0/hardware_process_lease.cpp|2|src/phase0/record_store/record_paths.cpp|1"
     "SetEndOfFile|SetEndOfFile|src/phase0/hardware_process_lease.cpp|2|src/m2/review_io.cpp|1"
-    "SetFileInformationByHandle|SetFileInformationByHandle|src/m2/review_io.cpp|1"
+    "SetFileInformationByHandle|SetFileInformationByHandle|src/m2/review_io.cpp|1|src/phase0/record_store/transport_retire.cpp|1"
     "ifstream|ifstream|src/phase0/wpd_identity.cpp|1|src/phase0/record_store/original_persist.cpp|1|src/m2/fixed_composite_condition_v2_io.hpp|1|src/m2/fixed_composite_condition_v3.cpp|1|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1|src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp|1"
     "ofstream|ofstream|<none>|0"
     "MoveFile|MoveFile(Ex@OR@WithProgress@OR@Transacted)?[AW]?|src/phase0/record_store/record_write.cpp|1"
@@ -1917,6 +1917,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture_room.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp

@@ -12,6 +12,9 @@
 #   3. Moved, not copied. phase0.cpp and pc_direct_capture.cpp hold no definition of a function that moved to the store.
 #   4. The sources of the store carry no word that the Agent source check forbids, no #if of any kind, and include none of the
 #      headers that the Agent must not read.
+#   5. The store and the hold policy carry no word that takes evidence away, and only the release that finds no layout makes the hold folders.
+#   6. One removing call in the whole store: transport_retire.cpp takes the copy of a verified photograph away through the handle it compared.
+#   7. The room on the disk is asked for inside the store only; the camera agent sees the name of the entrance.
 #   Blindness: each check is run again on a copy with one change made on purpose and must fail on it.
 #
 # -DSOURCE_ROOT=<repo> -DAGENT_VIEW_PP=<file>
@@ -439,6 +442,69 @@ foreach(unit "${hold_header}" "${root_path}/src/phase0/record_store/agent_record
         list(APPEND violations "hold evidence must be moved without calling a deletion operation")
     endif()
 endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# 6. One removing call in the whole store (#469): transport_retire.cpp takes the copy of a verified photograph away through the handle that it
+# compared, once. No source and no header of the store names any other call that takes a file or a folder away, and the name of the copy is
+# made in that file from the checked alias.
+set(removing_words "DeleteFile|RemoveDirectory|remove_all|(fs|filesystem)[ \t\n]*::[ \t\n]*remove|_w?unlink|_w?remove[ \t\n]*[(]|FILE_FLAG_DELETE_ON_CLOSE|SHFileOperation|IFileOperation")
+function(a0_removing_calls name source out)
+    set(found "")
+    if("${source}" MATCHES "${removing_words}")
+        list(APPEND found "${name} names a removing call")
+    endif()
+    string(REGEX MATCHALL "SetFileInformationByHandle" handle_calls "${source}")
+    list(LENGTH handle_calls handle_count)
+    set(handle_expected 0)
+    if("${name}" STREQUAL "transport_retire.cpp")
+        set(handle_expected 1)
+        if(NOT "${source}" MATCHES "alias[.]Str[(][)][ \t\n]*[+][ \t\n]*\"[.]jpg[.]partial\"" OR
+                NOT "${source}" MATCHES "RequireReparseFreeDirectory[(]run[.]Path[(][)]")
+            list(APPEND found "${name} does not make the name of the copy from the run and the alias")
+        endif()
+    endif()
+    if(NOT handle_count EQUAL handle_expected)
+        list(APPEND found "${name} takes a file away through its handle ${handle_count} times (${handle_expected} allowed)")
+    endif()
+    set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+set(retire_seen FALSE)
+foreach(path IN LISTS store_sources)
+    a0_read_source("${path}" TRUE source)
+    get_filename_component(file_name "${path}" NAME)
+    a0_removing_calls("${file_name}" "${source}" found)
+    list(APPEND violations ${found})
+    if(file_name STREQUAL "transport_retire.cpp")
+        set(retire_seen TRUE)
+        # Blindness: a second call, a call that takes a path and a name that is not the copy's are each seen.
+        foreach(change "\nvoid injected(){SetFileInformationByHandle(0,0,0,0)@SC@}" "\nvoid injected(){DeleteFileW(0)@SC@}"
+                "\nvoid injected(){std::filesystem::remove(a)@SC@}")
+            string(REPLACE "@SC@" ";" change "${change}")
+            a0_removing_calls("${file_name}" "${source}${change}" seen)
+            if("${seen}" STREQUAL "")
+                list(APPEND violations "blindness: the check of the removing calls does not see an added call")
+            endif()
+        endforeach()
+        string(REPLACE ".jpg.partial" ".jpg" renamed "${source}")
+        a0_removing_calls("${file_name}" "${renamed}" seen)
+        if("${seen}" STREQUAL "")
+            list(APPEND violations "blindness: the check of the removing calls does not see another name")
+        endif()
+        a0_removing_calls("agent_records.cpp" "${source}" seen)
+        if("${seen}" STREQUAL "")
+            list(APPEND violations "blindness: the check of the removing calls lets another file take a file away")
+        endif()
+    endif()
+endforeach()
+if(NOT retire_seen)
+    list(APPEND violations "transport_retire.cpp was not found among the sources of the store")
+endif()
+
+# 7. The room on the disk is asked for inside the store only (#469): what the camera agent sees names the entrance and not the call.
+a0_read_source("${root_path}/src/phase0/include/a0/phase0/record_store/agent_records.hpp" TRUE agent_header)
+if(agent_header MATCHES "GetDiskFreeSpace" OR NOT agent_header MATCHES "RecordVolumeFreeBytes")
+    list(APPEND violations "agent_records.hpp must name RecordVolumeFreeBytes and not the call behind it")
+endif()
 
 if(violations)
     string(REPLACE ";" "\n  " report "${violations}")

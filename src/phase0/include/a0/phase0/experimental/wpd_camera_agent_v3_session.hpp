@@ -12,6 +12,7 @@
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture_room.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
@@ -377,6 +378,7 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 // after the composite too, and the version remade says it as the version shown does.
 // The row "liveClosedCapture" (#426) is one of them as well: the photographs of a version remade are the ones that were taken with Live View
 // stopped first, so the warning stays with them.
+// The row "captureRoomLow" (#469) is not one of them: it speaks of the disk at the moment of the capture, not of the photographs.
 [[nodiscard]] inline bool IsCarriedCaptureRowKind(std::string_view kind) noexcept {
     return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning" ||
         kind == "uncalibratedLayout" || kind == capture_stage_text::kSettingsUnapprovedRowKind ||
@@ -399,6 +401,15 @@ inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
     const auto place = std::ranges::find_if(result.rows,
         [](const WpdAgentV3Row& other) { return !wpd_agent_still_capture_detail::IsKeptResultRowKind(other.kind); });
     result.rows.insert(place, WpdAgentV3Row{std::string(row.kind), std::move(row.text)});
+}
+
+// #469: adds the warning of the room on the disk as the last row, in the way of the left/right warning: only when the list has room for it, so
+// that no other row is ever dropped for it. Nothing is added while there is enough room or nothing is known.
+inline void AddCaptureRoomRow(std::vector<WpdAgentV3Row>& rows, const CaptureRoomSeen& seen) {
+    if (seen.room != CaptureRoom::low && seen.room != CaptureRoom::full) return;
+    if (rows.size() >= kWpdAgentV3MaxRows) return;
+    auto row = capture_stage_text::DescribeCaptureRoomLow(seen.pairs_left);
+    rows.push_back({std::string(row.kind), std::move(row.text)});
 }
 
 // #426: the row of the kind "liveClosedCapture", for a capture that handed a shutter over with Live View stopped and closed first although
@@ -640,6 +651,9 @@ struct WpdAgentStage3Boundaries {
     std::function<void(Stage2Session&)> capture_hold_cancel;
     std::function<bool(Stage2Session&, bool)> capture_loan_end;
     std::function<void(Stage2Session&)> capture_loan_abort;
+    // The free bytes of the disk that holds the capture records (#469); empty optional: it cannot be told. Read when a capture is pressed,
+    // before anything is changed, and for the state at most once in kCaptureRoomViewAge. Empty function: nothing is asked and nothing is said.
+    std::function<std::optional<std::uint64_t>()> capture_room;
 };
 
 template<class Stage2Session>
@@ -983,8 +997,10 @@ public:
     //    runs;
     //  - drawingSwap: a result of a pair capture was put away and the position was neither asked for again, moved by hand nor used for a
     //    capture since, it is not set by hand, and the press of the button 自動調整 is allowed now (with no estimate to ask for, the press
-    //    would be refused and the row would advise it in vain).
-    // The order is the order of these four.
+    //    would be refused and the row would advise it in vain);
+    //  - captureRoomLow: no capture runs or is shown and the PC has little room for photographs (#469). Not said when the capture is already
+    //    refused with the sentence of that reason, and not beside a result, which has the row itself.
+    // The order is the order of these five.
     void AddLiveAndSwapRows(WpdAgentV3StatePayload& state) {
         namespace text = capture_stage_text;
         const bool starting = !capture_ && std::ranges::any_of(state.cameras, [](const WpdAgentCameraStatus& camera) {
@@ -1025,6 +1041,12 @@ public:
         if (!capture_ && PlacementAdvisesNewEstimate() &&
             std::ranges::any_of(state.presses, [](const auto& item) { return item.press == WpdAgentV3Press::AutoAdjust && item.allowed; }))
             add(text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText));
+        if (!capture_ && nothing_shown) {
+            const auto room = CaptureRoomNow(RoomRead::for_view);
+            const bool said = room.room == CaptureRoom::full && !state.capture.allowed.allowed &&
+                state.capture.allowed.reason == CaptureRoomFullReason(CaptureKind::pair);
+            if (!said) wpd_agent_v3_session_detail::AddCaptureRoomRow(state.capture.rows, room);
+        }
     }
 
     // The position machine says that a result of a pair capture was put away and nothing has happened to the position since, and the position
@@ -1533,6 +1555,7 @@ public:
                     {{"stage", "request"}, {"outcome", "refused"}, {"reason", WpdAgentV3PressCodeName(*refusal)}});
                 return refusal;
             }
+            if (CaptureRoomRefusesPress()) return Code::CompositeNotReady;
             return BeginCapture(aliases, digest, request.seen_serial);
         }
         // CaptureOne: the refusals of CapturePair in the same situation (one function, so the same code) but for the composite, which a
@@ -1557,6 +1580,7 @@ public:
                     {{"stage", "request"}, {"outcome", "refused"}, {"reason", "one_camera_target_absent"}});
                 return Code::CompositeNotReady;
             }
+            if (CaptureRoomRefusesPress()) return Code::CompositeNotReady;
             const auto level = std::ranges::find(live->level, request.camera_alias, &WpdAgentV2LevelEntry::alias);
             return BeginCapture(aliases, digest, request.seen_serial, WpdAgentCapturePurpose::one_camera,
                 request.camera_alias == "CAM-A" ? 0 : 1, level == live->level.end() ? std::string{} : level->position);
@@ -1610,8 +1634,9 @@ public:
 
     // A calibration shot. Admitted by the same refusal function as CapturePair (WpdAgentV3CapturePairRefusal: capture running, holds, Live,
     // the composite, the settings write hold, the lifetime of a capture) with the seen serial taken as P's own; begins the capture of `purpose`
-    // through freeze_calibration_capture and the same BeginCapture. A refusal is a code of the CapturePair table and changes nothing.
-    [[nodiscard]] std::optional<WpdAgentV3PressCode> BeginCalibrationCapture(WpdAgentCapturePurpose purpose) {
+    // through freeze_calibration_capture and the same BeginCapture. A refusal is a code of the CapturePair table and changes nothing. A press
+    // that the PC has no room for (#469) brings its sentence with the code, because the code is the composite's.
+    [[nodiscard]] WpdAgentRecalibrationShotBegin BeginCalibrationCapture(WpdAgentCapturePurpose purpose) {
         if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing)
             throw std::logic_error("a calibration shot has the purpose of one of the two shots");
         if (capture_ || RemakeRunning()) return Code::CaptureRunning;
@@ -1625,6 +1650,8 @@ public:
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
         if (const auto refusal = CaptureRefusal(*live, holds, placement.serial, placement, CaptureKind::pair)) return refusal;
+        if (CaptureRoomRefusesPress())
+            return {Code::CompositeNotReady, capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot)};
         // The result before this shot is cleared when the shot is accepted; a refusal leaves it as it was.
         auto previous_result = std::move(capture_result_);
         const auto previous_purpose = result_purpose_;
@@ -2691,6 +2718,13 @@ private:
         using namespace wpd_agent_v3_session_detail;
         CaptureSay say;
         say.refusal = CaptureRefusal(state, holds, placement.serial, placement, kind);
+        // The room on the disk is judged last (#469): every other reason is said before it, and it is the reason only when nothing else holds
+        // the capture back. Its code is that of a composite that is not ready, so its sentence is given here and not looked up from the code.
+        if (!say.refusal && CaptureRoomNow(RoomRead::for_view).room == CaptureRoom::full) {
+            say.refusal = Code::CompositeNotReady;
+            say.reason = CaptureRoomFullReason(kind);
+            return say;
+        }
         say.reason = std::string(say.refusal == Code::LiveNotRunning
             ? StateReason(text::StateReason::LiveRequiredForCapture)
             : say.refusal ? RefusalText(*say.refusal) : std::string_view{});
@@ -2722,6 +2756,59 @@ private:
         const auto calibration_hold = capture_ ? std::optional<WpdAgentRecalibrationRefusal>{} : CalibrationHoldRefusal(holds);
         if (calibration_hold) return {false, std::optional<Code>{calibration_hold->code}, calibration_hold->sentence};
         return {!say.refusal, say.refusal, say.reason};
+    }
+
+    // ---- The room on the disk (#469) ----
+    enum class RoomRead {
+        for_view,    // the state: what was read last, for up to kCaptureRoomViewAge
+        for_press,   // a press or a capture that ended: read now
+    };
+    // The state is asked for many times in a second; the disk is asked once in this time for it.
+    static constexpr std::chrono::milliseconds kCaptureRoomViewAge{1000};
+
+    CaptureRoomSeen CaptureRoomNow(RoomRead read) noexcept {
+        if (!boundaries_.capture_room) return {};
+        try {
+            const auto now = Now();
+            if (read == RoomRead::for_view && capture_room_seen_ && now >= capture_room_seen_->at &&
+                now - capture_room_seen_->at < kCaptureRoomViewAge)
+                return capture_room_seen_->seen;
+            const auto seen = JudgeCaptureRoom(boundaries_.capture_room());
+            capture_room_seen_ = CaptureRoomRead{seen, now};
+            return seen;
+        } catch (...) {
+            capture_room_seen_.reset();
+            return JudgeCaptureRoom(std::nullopt);
+        }
+    }
+
+    static std::string CaptureRoomFullReason(CaptureKind kind) {
+        using capture_stage_text::StorageFullPress;
+        return capture_stage_text::DescribeStorageFull(kind == CaptureKind::pair ? StorageFullPress::Pair : StorageFullPress::OneCamera);
+    }
+
+    // Asked by every press that begins a capture, after CaptureRefusal let it pass and right before BeginCapture. True: the disk is known to
+    // have no room for one pair, so the press is refused here, before a run id, a freeze, a hold, a stop of Live View or a change of the result
+    // before. Otherwise the capture goes on; little room, or a number that cannot be read, is said once in the log for the press.
+    bool CaptureRoomRefusesPress() noexcept {
+        const auto seen = CaptureRoomNow(RoomRead::for_press);
+        switch (seen.room) {
+        case CaptureRoom::not_asked:
+        case CaptureRoom::enough: return false;
+        case CaptureRoom::full:
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "pc_storage_full"}});
+            return true;
+        case CaptureRoom::low:
+            try {
+                const auto pairs = std::to_string(seen.pairs_left);
+                LogWpdCapture(boundaries_.capture_log, {{"stage", "room"}, {"outcome", "low"}, {"pairs_left", pairs}});
+            } catch (...) {}
+            return false;
+        case CaptureRoom::unknown:
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "room"}, {"outcome", "unknown"}});
+            return false;
+        }
+        return false;
     }
 
     std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
@@ -2835,7 +2922,7 @@ private:
 
     // `purpose` pair freezes through freeze_capture, a calibration shot through freeze_calibration_capture, a one-camera capture (`one_camera_target`
     // 0 or 1, the word of the screen for that camera) through freeze_one_camera; every other line is the same. The run id is made here for every
-    // purpose: no entrance takes a run id from the caller.
+    // purpose: no entrance takes a run id from the caller. The callers have asked for the room on the disk (CaptureRoomRefusesPress) right before.
     std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial,
         WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::pair, int one_camera_target = -1, std::string camera_word = {}) {
         const auto id = record_store::RunId::Check(record_store::NewRunId());
@@ -3087,6 +3174,10 @@ private:
             try { wpd_agent_v3_session_detail::AddLiveClosedCaptureRow(completion.result, purpose); }
             catch (...) {}
         }
+        // #469: the room that is left now that this capture was saved. The last row that is added to the result, and only while there is a place
+        // for it. A calibration shot does not come here: its rows say why it failed and nothing else.
+        try { wpd_agent_v3_session_detail::AddCaptureRoomRow(completion.result.rows, CaptureRoomNow(RoomRead::for_press)); }
+        catch (...) {}
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
         result_purpose_ = purpose;
@@ -4301,6 +4392,12 @@ private:
         WpdAgentStillClock::time_point at{};
     };
     mutable std::optional<SettingsRecordSeen> settings_record_seen_;
+    // What the room on the disk was when it was read last (CaptureRoomNow, #469). Every reader is on the host lock's thread.
+    struct CaptureRoomRead {
+        CaptureRoomSeen seen;
+        WpdAgentStillClock::time_point at{};
+    };
+    std::optional<CaptureRoomRead> capture_room_seen_;
     bool preparation_close_unconfirmed_{};
     // The session is stopping (set by RequestStop); the settings screen stops its worker and offers nothing.
     bool settings_stopping_{};

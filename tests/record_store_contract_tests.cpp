@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -719,6 +720,199 @@ void TestPersistOutcomes() {
         Check(PersistOriginalExactlyOne(sixth, alias, candidates, CaptureDeadline(), StateCallback{}).success,
             "an empty state callback is accepted");
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The copy that a transfer wrote (#469): it goes only when the original of the same run and the same camera was read again and verified and
+// the copy holds the same photograph.
+
+// A run with the original of `alias` saved through the store and a copy with `copy` as its content.
+PersistOutcome PlaceOriginalAndCopy(const RecordRun& run, std::string_view alias, const std::vector<unsigned char>& jpeg,
+    const std::vector<unsigned char>& copy) {
+    CreateRunPart(run, RunPart::transport);
+    WriteRunFileExclusive(run, RunPart::transport, std::nullopt, Name(alias), FileSuffix::jpg_partial, copy);
+    const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+    return PersistOriginalExactlyOne(run, Name(alias), candidates, CaptureDeadline(), {});
+}
+
+void TestTransportGoesAfterAVerifiedOriginal() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    const RecordRun other_run = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
+    const Layout layout = LayoutOf(run);
+    const Layout other_layout = LayoutOf(other_run);
+    const std::vector<unsigned char> jpeg = FakeJpeg(4096, 0x11);
+    const auto saved_a = PlaceOriginalAndCopy(run, "CAM-A", jpeg, jpeg);
+    const auto saved_b = PlaceOriginalAndCopy(run, "CAM-B", jpeg, jpeg);
+    const auto saved_other = PlaceOriginalAndCopy(other_run, "CAM-A", jpeg, jpeg);
+    Check(saved_a.success && saved_b.success && saved_other.success, "the originals are saved and verified");
+    // A file beside the copy whose name only starts like it.
+    PlaceFile(layout.transport / "CAM-A.jpg.partial.bin", "keep");
+    const auto other_before = Snapshot(other_layout.run);
+
+    Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), saved_a.bytes, saved_a.sha256) == TransportRetire::Removed,
+        "the copy of a verified photograph goes");
+    Check(!Exists(layout.transport / "CAM-A.jpg.partial"), "the copy is gone when the call returns");
+    Check(ReadAll(layout.capture_alias / "original.jpg") == jpeg, "the original is unchanged");
+    Check(ReadAll(layout.transport / "CAM-B.jpg.partial") == jpeg, "the copy of the other camera stays, also with the same content");
+    Check(ReadAll(layout.transport / "CAM-A.jpg.partial.bin") == Bytes("keep"), "a file with another name stays");
+    Check(Snapshot(other_layout.run) == other_before, "nothing of another run changes");
+    Check(fs::is_directory(layout.transport), "the folder stays");
+
+    // Asked again there is nothing to do, and nothing changes.
+    const auto before_again = Snapshot(layout.run);
+    Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), saved_a.bytes, saved_a.sha256) == TransportRetire::KeptNoTransferFile,
+        "no copy: nothing to do");
+    Check(Snapshot(layout.run) == before_again, "the second call changes nothing");
+}
+
+void TestTransportStaysWhenAnythingDiffers() {
+    const std::vector<unsigned char> jpeg = FakeJpeg(4096, 0x11);
+    const std::vector<unsigned char> same_size = FakeJpeg(4096, 0x12);
+    const std::vector<unsigned char> shorter = FakeJpeg(4000, 0x11);
+    const std::string sha = a0::phase0::Sha256Hex(jpeg);
+    unsigned next = 0;
+    // One scene: the outcome is the expected one and no file of the run changed.
+    const auto expect_kept = [](const RecordRun& run, std::uint64_t bytes, std::string_view sha256, TransportRetire expected,
+                                 const std::string& label) {
+        const auto before = Snapshot(run.Path());
+        Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), bytes, sha256) == expected, label + ": the outcome");
+        Check(Snapshot(run.Path()) == before, label + ": nothing of the run changes");
+    };
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const auto make_run = [&] { return RecordRun::CreateExclusive(root, Id("run-1700000000000-" + std::to_string(100 + ++next))); };
+
+    {
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-B", jpeg, jpeg);
+        WriteRunFileExclusive(run, RunPart::transport, std::nullopt, Name("CAM-A"), FileSuffix::jpg_partial, jpeg);
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptOriginalMissing, "no original of this camera (the other camera has one)");
+    }
+    {
+        // A candidate that was put in quarantine: there is no original.
+        const auto run = make_run();
+        CreateRunPart(run, RunPart::transport);
+        WriteRunFileExclusive(run, RunPart::transport, std::nullopt, Name("CAM-A"), FileSuffix::jpg_partial, jpeg);
+        const std::vector<CaptureCandidate> late{CaptureCandidate{jpeg, false}};
+        Check(!PersistOriginalExactlyOne(run, Name("CAM-A"), late, CaptureDeadline(), {}).success, "a late candidate is kept in quarantine");
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptOriginalMissing, "a photograph in quarantine");
+    }
+    {
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, jpeg);
+        PlaceFile(LayoutOf(run).capture_alias / "original.jpg", std::string(same_size.begin(), same_size.end()));
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptOriginalDiffers, "an original with other bytes of the same size");
+        PlaceFile(LayoutOf(run).capture_alias / "original.jpg", "");
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptOriginalDiffers, "an empty original");
+    }
+    {
+        // What was recorded is not what is on the disk: the same for the size and for the digest.
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, jpeg);
+        expect_kept(run, jpeg.size() + 1, sha, TransportRetire::KeptOriginalDiffers, "another recorded size");
+        expect_kept(run, jpeg.size(), a0::phase0::Sha256Hex(same_size), TransportRetire::KeptOriginalDiffers, "another recorded digest");
+        expect_kept(run, jpeg.size(), "", TransportRetire::KeptOriginalDiffers, "no recorded digest");
+        expect_kept(run, 0, sha, TransportRetire::KeptOriginalDiffers, "no recorded size");
+    }
+    {
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, same_size);
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptTransferDiffers, "a copy with other bytes of the same size");
+    }
+    {
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, shorter);
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptTransferDiffers, "a copy with another size");
+    }
+    {
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, {});
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptTransferDiffers, "an empty copy");
+    }
+    {
+        // A folder under the name of the copy.
+        const auto run = make_run();
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        CreateRunPart(run, RunPart::transport);
+        MakeDirectories(LayoutOf(run).transport / "CAM-A.jpg.partial");
+        Check(PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {}).success, "the original is saved");
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptTransferDiffers, "a folder under the name of the copy");
+    }
+    {
+        // A copy that another process still reads, and one that may not be written: both stay.
+        const auto run = make_run();
+        (void)PlaceOriginalAndCopy(run, "CAM-A", jpeg, jpeg);
+        const fs::path copy = LayoutOf(run).transport / "CAM-A.jpg.partial";
+        {
+            std::ifstream reader(copy, std::ios::binary);
+            Check(reader.good(), "the copy is open for reading");
+            expect_kept(run, jpeg.size(), sha, TransportRetire::KeptRemoveFailed, "a copy in use");
+        }
+        Check(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_READONLY) != 0, "the copy is made read-only");
+        expect_kept(run, jpeg.size(), sha, TransportRetire::KeptRemoveFailed, "a read-only copy");
+        Check(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_NORMAL) != 0, "the copy is made writable again");
+        Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), jpeg.size(), sha) == TransportRetire::Removed,
+            "the same copy goes once nothing holds it");
+    }
+}
+
+// A link at any step of the way is never followed: what is behind it stays.
+void TestTransportIsNotReachedThroughALink() {
+    const std::vector<unsigned char> jpeg = FakeJpeg(4096, 0x11);
+    const std::string sha = a0::phase0::Sha256Hex(jpeg);
+    const auto scene = [&](const std::string& label, const std::function<fs::path(const Layout&)>& stage_of, TransportRetire expected) {
+        RecordFixture fixture;
+        const TrustedRecordRoot root = fixture.Root();
+        (void)EnsureRootFolders(root);
+        const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+        Check(PlaceOriginalAndCopy(run, "CAM-A", jpeg, jpeg).success, label + ": the original is saved");
+        const fs::path stage = stage_of(LayoutOf(run));
+        const fs::path moved = fixture.Box().Child("moved");
+        fs::rename(stage, moved);
+        ScopedDirectoryJunction junction(stage, moved);
+        const auto before = Snapshot(moved);
+        Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), jpeg.size(), sha) == expected, label + ": the outcome");
+        Check(Snapshot(moved) == before, label + ": the files behind the link stay");
+    };
+    scene("transport is a link", [](const Layout& l) { return l.transport; }, TransportRetire::KeptTransferDiffers);
+    scene("the capture folder of the camera is a link", [](const Layout& l) { return l.capture_alias; }, TransportRetire::KeptOriginalDiffers);
+    scene("the run is a link", [](const Layout& l) { return l.run; }, TransportRetire::KeptOriginalDiffers);
+
+    // The name of the copy itself is a link to a folder.
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    CreateRunPart(run, RunPart::transport);
+    const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+    Check(PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {}).success, "the original is saved");
+    const fs::path elsewhere = fixture.Box().Child("elsewhere");
+    MakeDirectories(elsewhere);
+    PlaceFile(elsewhere / "file.txt", "keep");
+    ScopedDirectoryJunction junction(LayoutOf(run).transport / "CAM-A.jpg.partial", elsewhere);
+    Check(RetireTransportAfterVerifiedOriginal(run, Name("CAM-A"), jpeg.size(), sha) == TransportRetire::KeptTransferDiffers,
+        "a link under the name of the copy is not the copy");
+    Check(Exists(LayoutOf(run).transport / "CAM-A.jpg.partial") && ReadAll(elsewhere / "file.txt") == Bytes("keep"),
+        "the link and what is behind it stay");
+}
+
+void TestFreeRoomOfTheRecords() {
+    static_assert(noexcept(RecordVolumeFreeBytes(std::declval<const TrustedRecordRoot&>())));
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    Check(!RecordVolumeFreeBytes(root), "a root that is not made yet: the room cannot be told");
+    Check(!Exists(fixture.Base()), "asking for the room makes no folder");
+    (void)EnsureRootFolders(root);
+    const auto before = Snapshot(root.Path());
+    const auto room = RecordVolumeFreeBytes(root);
+    ULARGE_INTEGER total{};
+    Check(GetDiskFreeSpaceExW(root.Path().c_str(), nullptr, &total, nullptr) != 0, "the size of the test's disk is read");
+    Check(room && *room <= total.QuadPart, "the room of a root that exists is a number within the disk");
+    Check(Snapshot(root.Path()) == before, "asking for the room changes nothing");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1984,6 +2178,10 @@ int main() {
     RunTest("TestRevisionReviewFolders", TestRevisionReviewFolders);
     RunTest("TestRecalibrationLengths", TestRecalibrationLengths);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
+    RunTest("TestTransportGoesAfterAVerifiedOriginal", TestTransportGoesAfterAVerifiedOriginal);
+    RunTest("TestTransportStaysWhenAnythingDiffers", TestTransportStaysWhenAnythingDiffers);
+    RunTest("TestTransportIsNotReachedThroughALink", TestTransportIsNotReachedThroughALink);
+    RunTest("TestFreeRoomOfTheRecords", TestFreeRoomOfTheRecords);
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);
     RunTest("TestJunctionAtEveryFolderOfTheOtherPlaces", TestJunctionAtEveryFolderOfTheOtherPlaces);

@@ -17,6 +17,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -2689,10 +2690,19 @@ class OneCameraRig {
     records::TrustedRecordRoot root_;
 
 public:
-    explicit OneCameraRig(bool offer = true, bool release_first_hold = true, bool with_focus = false)
+    explicit OneCameraRig(bool offer = true, bool release_first_hold = true, bool with_focus = false, bool with_room = false)
         : root_(records::TrustedRecordRoot::ForKnownFolder()) {
         live.capture_transitions = true;
         WpdAgentStage3Boundaries<FakeStage2> boundaries{root_, [] { return kRegistration; }};
+        if (with_room) {
+            // The free bytes of the disk of the records (#469), and the clock that says how old the number of the state is.
+            boundaries.capture_room = [this]() -> std::optional<std::uint64_t> {
+                ++room_reads;
+                if (room_throws) throw std::runtime_error("do-not-return-this-path");
+                return room;
+            };
+            boundaries.clock = [this] { return frozen_now.value_or(WpdAgentStillClock::now()); };
+        }
         boundaries.capture_log = [this](std::string_view line) { diagnostics.emplace_back(line); };
         boundaries.settings_write_hold = [this] {
             return SettingsWriteHoldsCapture(settings_blocked ? std::optional<std::string_view>("incomplete") : std::nullopt, true);
@@ -2769,6 +2779,8 @@ public:
         return *answer;
     }
 
+    [[nodiscard]] const fs::path& Folder() const { return root_.Path(); }
+
     // Lets the closing of Live finish and ticks until the capture shows its result.
     WpdAgentV3Capture Settle() {
         live.finish_live_close = true;
@@ -2799,6 +2811,10 @@ public:
     bool bodies_ready{true};
     bool focus_running{false};
     int frozen_target{-2};
+    std::optional<std::uint64_t> room{1ULL << 40};                  // what the disk says (with_room); empty: it cannot be told
+    bool room_throws{false};
+    unsigned room_reads{};
+    std::optional<WpdAgentStillClock::time_point> frozen_now;       // the clock of the session stands here when it is set (with_room)
     unsigned pair_freezes{}, one_camera_freezes{}, restarts{};
     std::atomic<unsigned> workers{};
     std::function<WpdAgentStillCaptureCompletion(const std::string&)> script;
@@ -3260,6 +3276,229 @@ void CheckSameStateWithoutCalibration(const WpdAgentV3StatePayload& before, cons
     if (before.holds.size() != after.holds.size() || before.holds_readable != after.holds_readable) fail("the holds changed");
 }
 
+// ---- #469: the room on the disk before a capture ----
+
+// The numbers and what they mean: one pair must fit (256 MiB), each pair leaves about 64 MiB, and the warning is said below 100 pairs.
+static_assert(kCaptureRoomOnePairBytes == 268435456ULL && kCaptureRoomKeptPerPairBytes == 67108864ULL && kCaptureRoomWarnPairs == 100ULL);
+constexpr std::uint64_t RoomForPairs(std::uint64_t pairs) { return kCaptureRoomOnePairBytes + pairs * kCaptureRoomKeptPerPairBytes; }
+constexpr bool RoomIs(std::optional<std::uint64_t> bytes, CaptureRoom room, std::uint32_t pairs_left) {
+    const auto seen = JudgeCaptureRoom(bytes);
+    return seen.room == room && seen.pairs_left == pairs_left;
+}
+static_assert(RoomIs(std::nullopt, CaptureRoom::unknown, 0));
+static_assert(RoomIs(0ULL, CaptureRoom::full, 0) && RoomIs(kCaptureRoomOnePairBytes - 1, CaptureRoom::full, 0));
+static_assert(RoomIs(kCaptureRoomOnePairBytes, CaptureRoom::low, 1) && RoomIs(RoomForPairs(1), CaptureRoom::low, 1));
+static_assert(RoomIs(RoomForPairs(2) - 1, CaptureRoom::low, 1) && RoomIs(RoomForPairs(2), CaptureRoom::low, 2));
+static_assert(RoomIs(RoomForPairs(100) - 1, CaptureRoom::low, 99) && RoomIs(RoomForPairs(100), CaptureRoom::enough, 0));
+static_assert(RoomIs((std::numeric_limits<std::uint64_t>::max)(), CaptureRoom::enough, 0));
+
+constexpr std::string_view kRoomKind = capture_stage_text::kCaptureRoomLowRowKind;
+
+// Everything under a folder: the names, and of the files the sizes and the times of the last write.
+std::vector<std::string> EverythingUnder(const fs::path& folder) {
+    std::vector<std::string> found;
+    for (const auto& entry : fs::recursive_directory_iterator(folder)) {
+        auto line = entry.path().lexically_relative(folder).generic_string();
+        if (!entry.is_directory())
+            line += "|" + std::to_string(entry.file_size()) + "|" + std::to_string(entry.last_write_time().time_since_epoch().count());
+        found.push_back(std::move(line));
+    }
+    std::ranges::sort(found);
+    return found;
+}
+
+bool EndsWithRoomRow(const std::vector<WpdAgentV3Row>& rows, std::uint32_t pairs_left) {
+    return RowsOfKind(rows, kRoomKind) == 1U && rows.back().kind == kRoomKind &&
+        rows.back().text == capture_stage_text::DescribeCaptureRoomLow(pairs_left).text;
+}
+
+// The lines about the room among the lines from `from` on; each has the shape and the head that the diagnostic file keeps.
+std::vector<std::string> RoomLines(const std::vector<std::string>& lines, std::size_t from = 0) {
+    std::vector<std::string> found;
+    for (std::size_t i = from; i < lines.size(); ++i) {
+        if (lines[i].find("stage=room") == std::string::npos && lines[i].find("pc_storage_full") == std::string::npos) continue;
+        Check(records::IsDiagnosticLine(lines[i]) && records::IsKeptDiagnosticLine(lines[i]), "a line about the room is one that the diagnostic file keeps");
+        found.push_back(lines[i]);
+    }
+    return found;
+}
+
+// The one case that stops a press: the disk is known to have no room for one pair. The press is refused before anything changes, its sentence
+// is said in every place that says why a capture is not allowed, and the next press goes on as soon as there is room again.
+void TestFullDiskRefusesBeforeAnythingChanges() {
+    using capture_stage_text::StorageFullPress;
+    const auto pair_sentence = capture_stage_text::DescribeStorageFull(StorageFullPress::Pair);
+    const auto one_sentence = capture_stage_text::DescribeStorageFull(StorageFullPress::OneCamera);
+    const std::string refused_line = "capture_pair stage=request outcome=refused reason=pc_storage_full";
+    OneCameraRig rig(true, true, false, true);
+    rig.script = PairCompletionOf;
+    Check(!rig.Send(Press::CapturePair), "with room the first capture is taken");
+    const auto first = rig.Settle();
+    Check(first.result && RowsOfKind(first.result->rows, kRoomKind) == 0U && RowsOfKind(first.rows, kRoomKind) == 0U &&
+        RoomLines(rig.diagnostics).empty(), "with enough room nothing is said about it");
+    Check(rig.live.camera == WpdAgentCameraState::Live && rig.restarts == 1, "Live runs again after the first capture");
+
+    rig.room = kCaptureRoomOnePairBytes - 1;
+    const auto files = EverythingUnder(rig.Folder());
+    const auto counts = [&rig] {
+        return std::array<unsigned, 7>{rig.pair_freezes, rig.one_camera_freezes, rig.restarts, rig.workers.load(), rig.live.stop_count,
+            rig.live.start_count, static_cast<unsigned>(rig.live.camera)};
+    };
+    const auto before = counts();
+    const auto lines_before = rig.diagnostics.size();
+    Check(rig.Send(Press::CapturePair) == Code::CompositeNotReady, "a pair with no room is refused with the code of the table");
+    Check(rig.Send(Press::CaptureOne, 0, "CAM-A") == Code::CompositeNotReady && rig.Send(Press::CaptureOne, 0, "CAM-B") == Code::CompositeNotReady,
+        "so is a capture of either camera");
+    for (int tick = 0; tick < 5; ++tick) rig.dispatcher->Tick();
+    Check(counts() == before, "nothing is frozen, no worker runs and Live is neither stopped nor started");
+    Check(EverythingUnder(rig.Folder()) == files, "no hold, no run and no file is written or changed");
+    Check(rig.diagnostics.size() == lines_before + 3 && RoomLines(rig.diagnostics, lines_before) == std::vector<std::string>(3, refused_line),
+        "each refused press is said once in the log, and nothing else is");
+    const auto state = State(*rig.dispatcher);
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && state.capture.result && state.capture.result->run_id == first.result->run_id &&
+        SameRows(state.capture.result->rows, first.result->rows), "the result before the refused press stays as it was");
+    Check(!state.capture.allowed.allowed && state.capture.allowed.reason == pair_sentence, "the state says why no capture can be made");
+    const auto row_of = [](const WpdAgentV3StatePayload& payload, Press press) {
+        const auto row = std::ranges::find(payload.presses, press, &WpdAgentV3PressStatus::press);
+        Check(row != payload.presses.end(), "the table of the presses has the press");
+        return *row;
+    };
+    Check(!row_of(state, Press::CapturePair).allowed && row_of(state, Press::CapturePair).reason == pair_sentence,
+        "the row of the press says the same sentence");
+    Check(row_of(state, Press::StopLive).allowed, "a press that needs no room is not held back");
+    const auto answer = rig.Answer();
+    Check(answer.cameras.size() == 2 && std::ranges::all_of(answer.cameras, [&](const auto& camera) {
+        return !camera.capture_allowed && camera.capture_reason == one_sentence;
+    }), "the button of each camera says the sentence with its own press");
+    Check(RowsOfKind(state.capture.rows, kRoomKind) == 0U, "the sentence is not said a second time as a row");
+
+    rig.room = RoomForPairs(500);
+    Check(!rig.Send(Press::CapturePair) && rig.pair_freezes == before[0] + 1, "with room again the next press is taken at once");
+    (void)rig.Settle();
+}
+
+// Every other reason that holds a capture back is said before the room on the disk, by the press and by the state.
+void TestFullDiskIsTheLastReason() {
+    const auto pair_sentence = capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::Pair);
+    OneCameraRig rig(true, true, false, true);
+    // Later than the number that the states of the rig's start kept.
+    rig.frozen_now = WpdAgentStillClock::now() + std::chrono::seconds{10};
+    rig.room = 0ULL;
+    rig.settings_blocked = true;
+    const auto reads = rig.room_reads;
+    const auto refusal = rig.Send(Press::CapturePair);
+    Check(refusal && refusal != Code::CompositeNotReady && rig.room_reads == reads && RoomLines(rig.diagnostics).empty(),
+        "a press that another reason refuses keeps its code, and the disk is not asked");
+    const auto blocked = State(*rig.dispatcher);
+    Check(!blocked.capture.allowed.allowed && blocked.capture.allowed.reason != pair_sentence, "the state says the other reason");
+    Check(EndsWithRoomRow(blocked.capture.rows, 0), "and the full disk as the last row, since nothing else says it");
+    rig.settings_blocked = false;
+    const auto full = State(*rig.dispatcher);
+    Check(full.capture.allowed.reason == pair_sentence && RowsOfKind(full.capture.rows, kRoomKind) == 0U,
+        "with no other reason the reason says it, and no row repeats it");
+    rig.live.camera = WpdAgentCameraState::Stopped;
+    rig.live.start_allowed = true;
+    Check(rig.Send(Press::CapturePair) == Code::LiveNotRunning && EndsWithRoomRow(State(*rig.dispatcher).capture.rows, 0),
+        "with Live stopped the press asks for Live first");
+}
+
+// Little room is a warning beside a capture that goes on: a row in the state while no result is shown, one line for the press and the last row
+// of the result with the number of that moment. It never takes the place of another row.
+void TestLittleRoomWarnsAndGoesOn() {
+    {
+        OneCameraRig rig(true, true, false, true);
+        rig.script = PairCompletionOf;
+        rig.frozen_now = WpdAgentStillClock::now() + std::chrono::seconds{10};
+        rig.room = RoomForPairs(5);
+        const auto before = State(*rig.dispatcher);
+        Check(before.capture.allowed.allowed && before.capture.allowed.reason.empty() && EndsWithRoomRow(before.capture.rows, 5),
+            "the state warns of the room and allows the capture");
+        rig.frozen_now.reset();
+        const auto lines_before = rig.diagnostics.size();
+        Check(!rig.Send(Press::CapturePair) && rig.pair_freezes == 1, "the capture is taken");
+        Check(RoomLines(rig.diagnostics, lines_before) == std::vector<std::string>{"capture_pair stage=room outcome=low pairs_left=5"},
+            "the press says the warning once in the log");
+        Check(RowsOfKind(State(*rig.dispatcher).capture.rows, kRoomKind) == 0U, "a capture that runs shows its own rows only");
+        rig.room = RoomForPairs(3);
+        const auto ended = rig.Settle();
+        Check(ended.result && ended.result->camera_side == WpdAgentV3CameraSide::Complete && EndsWithRoomRow(ended.result->rows, 3) &&
+            ended.result->rows.front().kind == "result", "the result has the warning as its last row, with the number of now");
+        Check(RowsOfKind(ended.rows, kRoomKind) == 0U && RowsOfKind(State(*rig.dispatcher).capture.rows, kRoomKind) == 0U,
+            "beside a shown result the state does not repeat it");
+        Check(rig.restarts == 1, "Live starts again as after any saved capture");
+        // The capture that takes the last room: it is saved, and its result says that the next one cannot be made.
+        Check(!rig.Send(Press::CapturePair), "a second capture is taken with little room");
+        rig.room = 1ULL;
+        const auto last = rig.Settle();
+        Check(last.result && last.result->images.size() == 2 && EndsWithRoomRow(last.result->rows, 0), "the saved result says that no room is left");
+        // One camera.
+        rig.room = RoomForPairs(7);
+        const auto one = rig.CaptureOneWith("CAM-A", OneCameraCompletionOf(OneCameraEnd{}));
+        Check(one.result && one.result->images.size() == 1 && EndsWithRoomRow(one.result->rows, 7), "the result of one camera has the warning as well");
+    }
+    // A list with one place left takes the warning; a full one keeps every row and gets none.
+    for (const std::size_t count : {kWpdAgentV3MaxRows - 1, kWpdAgentV3MaxRows}) {
+        std::vector<WpdAgentV3Row> rows{{"result", "原画像を保存しました"}};
+        while (rows.size() < count) rows.push_back({"reason", "補足の行です（" + std::to_string(rows.size()) + "）"});
+        OneCameraRig rig(true, true, false, true);
+        rig.script = [&rows](const std::string& run) { return SavedPairCompletion(run, rows); };
+        rig.room = RoomForPairs(9);
+        Check(!rig.Send(Press::CapturePair), "the capture of a long list of rows is taken");
+        const auto ended = rig.Settle();
+        auto expected = rows;
+        if (count < kWpdAgentV3MaxRows) {
+            const auto row = capture_stage_text::DescribeCaptureRoomLow(9);
+            expected.push_back({std::string(row.kind), row.text});
+        }
+        Check(ended.result && SameRows(ended.result->rows, expected), "the warning is added only where there is a place, and no row is dropped for it");
+    }
+    Check(!wpd_agent_v3_session_detail::IsCarriedCaptureRowKind(kRoomKind), "a version remade from the saved photos does not repeat the room of then");
+}
+
+// A number that cannot be told stops nothing and is said to nobody but the log; a session with no such boundary asks nothing.
+void TestUnknownRoomStopsNothing() {
+    for (const bool throws : {false, true}) {
+        OneCameraRig rig(true, true, false, true);
+        rig.script = PairCompletionOf;
+        rig.room.reset();
+        rig.room_throws = throws;
+        rig.frozen_now = WpdAgentStillClock::now() + std::chrono::seconds{10};
+        const auto reads = rig.room_reads;
+        const auto state = State(*rig.dispatcher);
+        Check(rig.room_reads != reads, "the state asked the disk");
+        rig.frozen_now.reset();
+        Check(state.capture.allowed.allowed && RowsOfKind(state.capture.rows, kRoomKind) == 0U, "an unknown room is no reason and no row");
+        Check(!rig.Send(Press::CapturePair) && rig.pair_freezes == 1, "the capture goes on");
+        Check(RoomLines(rig.diagnostics) == std::vector<std::string>{"capture_pair stage=room outcome=unknown"}, "the press says it once in the log");
+        const auto ended = rig.Settle();
+        Check(ended.result && RowsOfKind(ended.result->rows, kRoomKind) == 0U, "the result says nothing of it");
+    }
+    OneCameraRig without;
+    without.script = PairCompletionOf;
+    Check(!without.Send(Press::CapturePair), "a session with no such boundary takes the capture");
+    (void)without.Settle();
+    Check(without.room_reads == 0 && RoomLines(without.diagnostics).empty(), "and nothing is asked or said");
+}
+
+// The state is asked for many times in a second: the disk is asked at most once in that time for it. A press always asks it anew.
+void TestRoomIsReadOnceASecondForTheState() {
+    OneCameraRig rig(true, true, false, true);
+    const auto start = WpdAgentStillClock::now() + std::chrono::seconds{10};
+    rig.frozen_now = start;
+    const auto base = rig.room_reads;
+    for (int i = 0; i < 5; ++i) Check(State(*rig.dispatcher).capture.allowed.allowed, "the capture is allowed");
+    (void)rig.Answer();
+    Check(rig.room_reads == base + 1, "states within a second ask the disk once");
+    rig.room = 0ULL;
+    rig.frozen_now = start + std::chrono::milliseconds{999};
+    Check(State(*rig.dispatcher).capture.allowed.allowed && rig.room_reads == base + 1, "the number is kept for up to a second");
+    Check(rig.Send(Press::CapturePair) == Code::CompositeNotReady && rig.room_reads == base + 2, "a press reads the disk itself");
+    Check(!State(*rig.dispatcher).capture.allowed.allowed && rig.room_reads == base + 2, "the state after it says what the press read");
+    rig.room = RoomForPairs(500);
+    rig.frozen_now = start + std::chrono::milliseconds{999 + 1000};
+    Check(State(*rig.dispatcher).capture.allowed.allowed && rig.room_reads == base + 3, "after a second the state reads it again");
+}
+
 // The standard Agent (the one of the hardware test): its boundary of the recalibration is empty. The operation `calibration` is refused as
 // unsupported and the press Recalibration as unknown, whatever its action, before the session is asked; the state, the table of presses and
 // the capture path are the same before and after, and the presses of the rest of the program are taken as they were.
@@ -3319,6 +3558,7 @@ struct RecalibrationProbe {
     std::vector<WpdAgentV3RecalibrationAction> actions;
     std::vector<WpdAgentRecalibrationPressKind> kinds;
     std::optional<WpdAgentV3PressCode> shot_refusal;
+    std::string shot_sentence;
     std::optional<WpdAgentCalibrationShot> ended;
     std::vector<WpdAgentV3Row> ended_rows;
 
@@ -3348,7 +3588,9 @@ struct RecalibrationProbe {
             if (request.recalibration_action == WpdAgentV3RecalibrationAction::Open) {
                 open = true;
             } else if (request.recalibration_action == WpdAgentV3RecalibrationAction::ShootMat) {
-                shot_refusal = begin_shot(WpdAgentCapturePurpose::calibration_mat);
+                const auto begun = begin_shot(WpdAgentCapturePurpose::calibration_mat);
+                shot_refusal = begun.refusal;
+                shot_sentence = begun.sentence;
                 end.refusal = shot_refusal;
             } else {
                 end.refusal = WpdAgentV3PressCode::SeenSerialChanged;
@@ -3424,6 +3666,10 @@ void TestRecalibrationSession() {
         return std::optional{std::move(job)};
     };
     boundaries.recalibration = probe.Boundary();
+    std::uint64_t room = 0;
+    std::vector<std::string> room_lines;
+    boundaries.capture_room = [&room] { return std::optional{room}; };
+    boundaries.capture_log = [&room_lines](std::string_view line) { room_lines.emplace_back(line); };
     Session session(boundaries, live);
     Dispatcher dispatcher(session, 1, [] { return true; });
     Check(session.SupportsCalibration(), "a session with the boundary of the recalibration has the calibration");
@@ -3452,6 +3698,17 @@ void TestRecalibrationSession() {
     Check(SendPress(dispatcher, Press::StopLive, 0, 5).success && live.stop_count == 1 &&
         probe.kinds.back() == WpdAgentRecalibrationPressKind::stop_live, "stopping Live is asked in its own kind and taken");
     live.camera = WpdAgentCameraState::Live;   // Live runs again (by hand in this test)
+
+    // #469: with no room for a pair on the disk the shot is refused before anything begins, and the calibration is given the sentence, since
+    // the code is the one of a composite that is not ready. With little room the shot goes on, and nothing of it is said in its rows (below).
+    const auto lines_before = room_lines.size();
+    Refused(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, 60), Code::CompositeNotReady);
+    Check(!frozen && live.stop_count == 1 && live.camera == WpdAgentCameraState::Live && probe.open &&
+        probe.shot_sentence == capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot),
+        "a shot of the calibration that the disk has no room for begins nothing and brings its sentence");
+    Check(room_lines.size() == lines_before + 1 && room_lines.back() == "capture_pair stage=request outcome=refused reason=pc_storage_full",
+        "the log says once why the shot was refused");
+    room = kCaptureRoomOnePairBytes + 2 * kCaptureRoomKeptPerPairBytes;
 
     // The shot of the mat: begun through the capture path, which stops Live first.
     Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, 6).success && frozen && !probe.shot_refusal &&
@@ -7369,6 +7626,11 @@ int main(int argc, char** argv) {
         TestCameraSettingsWire();
         TestOneCameraCapture();
         TestOneCameraSessionState();
+        TestFullDiskRefusesBeforeAnythingChanges();
+        TestFullDiskIsTheLastReason();
+        TestLittleRoomWarnsAndGoesOn();
+        TestUnknownRoomStopsNothing();
+        TestRoomIsReadOnceASecondForTheState();
         TestRecalibrationOff();
         TestRecalibrationSession();
         TestCaptureBeginThatThrowsEndsTheFreeze();

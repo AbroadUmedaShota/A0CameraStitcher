@@ -169,7 +169,7 @@ inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
 //     condition covers 2, the condition that could not be read 2, a coverage that is short 2, a save that failed 1: 5 at most.
 // With the notice (1 row) that is 16 at most, the limit kWpdAgentV3MaxRows itself, so the drop below does not happen today; it keeps the
 // notice when a row is added later. The rows that the session adds afterwards (settingsUnapproved, liveClosedCapture, settingsWarning,
-// handNotice, the row of the kept start of Live, calibrationMark) each make room without dropping the notice, or are added only while
+// handNotice, captureRoomLow, the row of the kept start of Live, calibrationMark) each make room without dropping the notice, or are added only while
 // there is room.
 inline void AppendHoldNotice(WpdAgentV3Result& result) {
     for (auto& row : text::DescribeResult(ResultReason::HoldNotice)) {
@@ -1564,6 +1564,50 @@ inline void LogHoldDecision(const WpdAgentStillCaptureBoundaries& io, const Veri
     } catch (...) {}
 }
 
+// The word of the log for a copy of a transfer that was looked at (#469). Empty: there was no copy, and nothing is said.
+[[nodiscard]] inline std::string_view TransportKeptWord(records::TransportRetire outcome) noexcept {
+    switch (outcome) {
+    case records::TransportRetire::Removed: return {};
+    case records::TransportRetire::KeptNoTransferFile: return {};
+    case records::TransportRetire::KeptOriginalMissing: return "original_missing";
+    case records::TransportRetire::KeptOriginalDiffers: return "original_differs";
+    case records::TransportRetire::KeptTransferDiffers: return "transfer_differs";
+    case records::TransportRetire::KeptRemoveFailed: return "remove_failed";
+    }
+    return "remove_failed";
+}
+
+// A kept photograph is on the disk once (#469): the copy that the transfer of a body wrote goes when the original of that body was published
+// and verified by this capture. The same for a pair, a shot of a calibration and one camera, and for each body by itself (the photograph of
+// one body goes on being tidied when the other body made none).
+// Called after the camera transaction is over and after the end of the shot was decided (camera side, deadline), so that neither what
+// comes of the copy nor the time it takes can change that end. Nothing here is told to the result, to a hold or to the restart of Live View:
+// one line of the log says what came of it. Past the deadline of the capture, or once a stop was asked for, the copy stays.
+// Not looked at: a body with no published original (its copy is the evidence of what arrived).
+inline void RetireTransportCopies(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run, const VerifiedStillPair& pair,
+    const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control) noexcept {
+    for (std::size_t i = 0; i < request.aliases.size(); ++i) {
+        const auto& original = pair.originals[i];
+        if (!original.published) continue;
+        try {
+            const auto alias = records::SafeName::Check(request.aliases[i]);
+            if (!alias) continue;
+            std::string_view kept;
+            auto outcome = records::TransportRetire::KeptNoTransferFile;
+            if (control.stop_requested.load() || control.ending.load()) kept = "ending";
+            else if (WpdAgentStillClock::now() >= request.deadline) kept = "deadline";
+            else {
+                outcome = records::RetireTransportAfterVerifiedOriginal(run, *alias, original.bytes, original.sha256);
+                kept = TransportKeptWord(outcome);
+            }
+            if (outcome == records::TransportRetire::Removed)
+                LogWpdCapture(io.log, {{"stage", "transfer"}, {"camera", request.aliases[i]}, {"outcome", "removed"}});
+            else if (!kept.empty())
+                LogWpdCapture(io.log, {{"stage", "transfer"}, {"camera", request.aliases[i]}, {"outcome", "kept"}, {"reason", kept}});
+        } catch (...) {}
+    }
+}
+
 } // namespace wpd_agent_still_capture_detail
 
 inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
@@ -1664,6 +1708,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                     static_cast<std::uint32_t>(original.bytes)});
         }
         if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+        // #469: the end of the shot is decided above. The copies go before the composite is made, which reads the originals only.
+        RetireTransportCopies(request, run, pair, io, control);
         if (ShouldMeasureTilt(request.purpose) && pair.complete && pair.published) {
             // For the tilt against the mat, which is shown and never decides: a failure here changes nothing of the capture.
             try {
@@ -1884,6 +1930,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
                 static_cast<std::uint32_t>(original.bytes)});
             result.kind = WpdAgentV3ResultKind::OriginalsOnly;
         }
+        // #469: as for a pair, after the end of the shot was decided.
+        RetireTransportCopies(request, run, pair, io, control);
         if (saved) {
             if (result.record.past_deadline) AppendRows(result, ResultReason::Deadline);
         } else {

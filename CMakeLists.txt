@@ -68,6 +68,7 @@ add_library(a0_phase0_record_store STATIC
     src/phase0/record_store/record_paths.cpp
     src/phase0/record_store/record_root_known_folder.cpp
     src/phase0/record_store/record_write.cpp
+    src/phase0/record_store/transport_retire.cpp
 )
 target_compile_definitions(a0_phase0_record_store PRIVATE UNICODE _UNICODE NOMINMAX)
 target_link_libraries(a0_phase0_record_store PUBLIC a0_phase0_base PRIVATE ole32 windowscodecs)
@@ -855,6 +856,7 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
         A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
         a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests a0_agent_stage3_capture_agreement_tests
+        a0_agent_capture_soak_tests
         A0CameraStitcher.WpdCameraAgent a0_agent_stage4_session_tests a0_agent_stage4_recalibration_tests a0_agent_stage4_live_agreement_tests
         a0_agent_recalibration_sinks_tests a0_rig_layout_review_tests a0_rig_layout_job_tests a0_recalibration_rig_layout_tests)
     function(a0_assert_still_review_reached_only_by)
@@ -1453,6 +1455,31 @@ if(BUILD_TESTING)
             set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
         else()
             message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
+        endif()
+
+        # Many pair captures in one process (#469): growth of memory, handles, threads and time per pair. The libraries are those of
+        # the agreement test above. The short run is a ctest; the long run of 300 pairs is a target that runs only when it is named.
+        if("a0_agent_capture_soak_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
+            add_executable(a0_agent_capture_soak_tests tests/agent_capture_soak_tests.cpp)
+            target_include_directories(a0_agent_capture_soak_tests PRIVATE src/phase0/include src/common/include tests)
+            target_compile_definitions(a0_agent_capture_soak_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+            target_link_libraries(a0_agent_capture_soak_tests PRIVATE
+                a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+                a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components
+                a0_wpd_live_view_transfer a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids
+                a0_phase0_record_store_test_root a0_m2_still_review a0_m2_still_review_folder_existing a0_live_view_map_nominal psapi)
+            if(MSVC)
+                target_compile_options(a0_agent_capture_soak_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            endif()
+            add_test(NAME agent_capture_soak_contracts COMMAND a0_agent_capture_soak_tests
+                "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2" 20)
+            set_tests_properties(agent_capture_soak_contracts PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+            # Not a ctest and not part of ALL: cmake --build <build folder> --config Release --target agent_capture_soak_long
+            add_custom_target(agent_capture_soak_long
+                COMMAND a0_agent_capture_soak_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2" 300
+                DEPENDS a0_agent_capture_soak_tests USES_TERMINAL VERBATIM)
+        else()
+            message(STATUS "a0_agent_capture_soak_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
         endif()
 
         # The stage 4 session (the one-button recalibration) through its dispatcher, with a made-up stage 2 session, made-up captures and made-up

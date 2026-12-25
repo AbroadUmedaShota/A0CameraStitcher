@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace a0::phase0 {
@@ -81,9 +82,21 @@ struct WpdAgentRecalibrationPressEnd {
     bool resume_live{};
 };
 
-// Begins a calibration shot through the session's capture path (the same gate, holds, settings check and deadline as a pair capture).
-// Empty: begun. Otherwise the refusal, and nothing was begun.
-using WpdAgentRecalibrationBeginShot = std::function<std::optional<WpdAgentV3PressCode>(WpdAgentCapturePurpose)>;
+// What came of beginning a calibration shot. `refusal` empty: begun. Otherwise the refusal, and nothing was begun. `sentence`: what the
+// refusal row says when the code alone does not tell the reason (the PC has no room for a pair, #469); empty: the sentence of the code.
+// It is made from a code alone and read as a code alone, for a caller that has no sentence to give or to take.
+struct WpdAgentRecalibrationShotBegin {
+    std::optional<WpdAgentV3PressCode> refusal;
+    std::string sentence;
+
+    WpdAgentRecalibrationShotBegin(std::optional<WpdAgentV3PressCode> code = std::nullopt) : refusal(code) {}
+    WpdAgentRecalibrationShotBegin(WpdAgentV3PressCode code, std::string text = {}) : refusal(code), sentence(std::move(text)) {}
+    operator std::optional<WpdAgentV3PressCode>() const { return refusal; }
+};
+
+// Begins a calibration shot through the session's capture path (the same gate, holds, settings check, room on the disk and deadline as a pair
+// capture).
+using WpdAgentRecalibrationBeginShot = std::function<WpdAgentRecalibrationShotBegin(WpdAgentCapturePurpose)>;
 
 // Makes the composite of the drawing's pair after the decision: the same compose as a pair capture, on the two verified originals of the
 // shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the

@@ -133,6 +133,7 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/phase0/record_store/record_paths.cpp
     src/phase0/record_store/record_root_known_folder.cpp
     src/phase0/record_store/record_write.cpp
+    src/phase0/record_store/transport_retire.cpp
     src/phase0/record_store/record_root_system.cpp
     src/m2/still_review.cpp
     src/m2/still_review_folder_existing.cpp

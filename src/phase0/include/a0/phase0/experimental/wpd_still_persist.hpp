@@ -69,6 +69,12 @@ inline bool WpdStillOutOfFocusAfterShutter(const WpdStillCaptureObservation& obs
 
 // The caller binds and owns the camera session. This acquisition owns only
 // the camera's event ledger and the private stream under the reserved run.
+// The copy that the stream writes (transport\<alias>.jpg.partial) stays when this
+// object is gone, whatever came of the capture. Taking it away is not a step of
+// Collect: the camera agent does it after its camera transaction, and only for a
+// photograph whose original was verified (RetireTransportCopies of
+// wpd_camera_agent_v3_capture.hpp, #469). A capture that is refused after Prepare
+// opened the stream leaves an empty file under the same name, which stays too.
 class WpdProductStillAcquisition final {
 public:
     WpdProductStillAcquisition(WpdProductStillChannel& channel,const record_store::RecordRun& record,

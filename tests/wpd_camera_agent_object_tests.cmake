@@ -23,8 +23,8 @@ set(identity "A0CameraStitcher.WpdCameraAgent/wpd_identity")
 set(record "a0_phase0_record_store")
 set(review "a0_m2_review_io/review_io")
 set(root "a0_phase0_record_store_system_root/record_root_system")
-set(open_objects "${lease};${main};${record}/agent_records;${record}/record_write;${review}")
-set(read_objects "${lease};${main};${record}/agent_records;${review}")
+set(open_objects "${lease};${main};${record}/agent_records;${record}/record_write;${record}/transport_retire;${review}")
+set(read_objects "${lease};${main};${record}/agent_records;${record}/transport_retire;${review}")
 set(write_objects "${lease};${main};${record}/record_write;${review}")
 # a0_m2_fixed_composite_v2/rig_placement (#463) reads the profile file of a v3 or v4 condition through the same read-only reader as the units
 # of condition v2 and v3 (condition_v2_io::ReadRegularFile: a regular file only, at most kMaximumFixedCompositeProfileBytes, one ifstream
@@ -90,7 +90,9 @@ function(a0_check_agent_object unit symbols out)
         elseif(name MATCHES "^SetEndOfFile$")
             set(allowed "${lease};${review}")
         elseif(name MATCHES "^SetFileInformationByHandle$")
-            set(allowed "${review}")
+            # The review folder renames through a handle. The one unit of the record store that takes a file away does it through the handle that
+            # it compared (#469); it has no removing call that takes a path.
+            set(allowed "${review};${record}/transport_retire")
         elseif(name MATCHES "^DeleteFile[AW]?$")
             set(allowed "${lease}")
         elseif(name MATCHES "^__std_fs_create_directory$")
@@ -217,6 +219,20 @@ foreach(a0_name __imp_DeleteFileW __imp_DeleteFileA __imp_RemoveDirectoryW __imp
 endforeach()
 foreach(a0_unit "${main}" "${record}/agent_records" "${record}/record_write" "${record}/record_paths" "${record}/original_persist" "${identity}")
     a0_expect_object("${a0_unit}" "__imp_DeleteFileW" refused "no other unit of the Agent removes a file")
+endforeach()
+# The copy of a verified photograph (transport_retire.cpp, #469): the unit opens and reads the copy and takes it away through its handle, and has
+# no other call that writes, moves, copies, resizes or removes. No other unit of the store has the call that takes away through a handle.
+foreach(a0_name __imp_CreateFileW __imp_ReadFile __imp_SetFileInformationByHandle)
+    a0_expect_object("${record}/transport_retire" "${a0_name}" allowed "the copy of a verified photograph")
+endforeach()
+foreach(a0_name __imp_DeleteFileW __imp_DeleteFileA __imp_RemoveDirectoryW __imp_WriteFile __imp_FlushFileBuffers __imp_MoveFileW __imp_MoveFileExW
+        __imp_CopyFileW __imp_ReplaceFileW __imp_SetEndOfFile __imp_CreateDirectoryW __imp_DeviceIoControl __std_fs_remove __std_fs_remove_all
+        __std_fs_rename __std_fs_copy_file __std_fs_resize __std_fs_create_directory _wremove _wunlink _wfopen fopen)
+    a0_expect_object("${record}/transport_retire" "${a0_name}" refused "the copy of a verified photograph")
+endforeach()
+foreach(a0_unit "${main}" "${record}/agent_records" "${record}/record_write" "${record}/record_paths" "${record}/original_persist"
+        "${record}/agent_diagnostics" "${record}/jpeg_check" "${record}/record_root_known_folder" "${root}")
+    a0_expect_object("${a0_unit}" "__imp_SetFileInformationByHandle" refused "no other unit of the store takes a file away through its handle")
 endforeach()
 
 string(REPLACE "|" ";" units "${OBJECT_UNITS}")

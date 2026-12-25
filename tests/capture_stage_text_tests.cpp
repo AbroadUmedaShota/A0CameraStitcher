@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -916,6 +917,45 @@ void CheckLiveOpenCaptureText() {
         "a form of the liveClosedCapture sentence is longer than a text of the pipe");
 }
 
+// The room on the disk of the PC (#469): the refusal of a press that no pair fits for, in the form of each press, and the warning with the
+// number of pairs. Each is a displayed sentence of the pipe, names no camera, no run and no size, and is the sentence that was agreed.
+void CheckCaptureRoomText() {
+    using Press = text::StorageFullPress;
+    const auto check_sentence = [](const std::string& actual, std::string_view expected) {
+        CheckText(actual, expected);
+        Require(IsWpdAgentV3DisplayText(actual) && IsWpdAgentV2NonEmptyText(actual) && actual.size() <= kWpdAgentMaxTextBytes,
+            "a sentence about the room on the disk is not a displayed sentence of the pipe");
+        for (const std::string_view hidden : {"CAM-", "run-", "MB", "GB", "MiB", "GiB", "バイト", "\\"})
+            Require(actual.find(hidden) == std::string::npos, "a sentence about the room on the disk names a camera, a run, a size or a path");
+    };
+    check_sentence(text::DescribeStorageFull(Press::Pair),
+        "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、もう一度［撮影］を押してください。");
+    check_sentence(text::DescribeStorageFull(Press::CalibrationShot),
+        "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、校正の画面に戻って、もう一度撮影してください。");
+    check_sentence(text::DescribeStorageFull(Press::OneCamera),
+        "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください。");
+
+    for (const auto& [pairs, number] : std::vector<std::pair<std::uint32_t, std::string>>{{1U, "1"}, {42U, "42"}, {99U, "99"}}) {
+        const auto row = text::DescribeCaptureRoomLow(pairs);
+        Require(row.kind == text::kCaptureRoomLowRowKind, "the warning of the room has another kind");
+        check_sentence(row.text, "PC の保存先の空きが少なくなっています。あと約 " + number + " 組で保存できなくなります。PC の空きを増やしてください。");
+    }
+    const auto gone = text::DescribeCaptureRoomLow(0U);
+    Require(gone.kind == text::kCaptureRoomLowRowKind, "the row of a full disk has another kind");
+    check_sentence(gone.text, "PC の保存先の空きが足りなくなりました。このままでは次の撮影はできません。PC の空きを増やしてください。");
+
+    Require(text::kCaptureRoomLowRowKind == "captureRoomLow", "the kind of the warning of the room changed");
+    // A row kind of the pipe is 1 to 32 ASCII letters.
+    const auto kind = text::kCaptureRoomLowRowKind;
+    Require(!kind.empty() && kind.size() <= 32U &&
+            std::all_of(kind.begin(), kind.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+        "the captureRoomLow kind is not the shape of a row kind of the pipe");
+    const std::string_view other_kinds[] = {text::kLiveHeldRowKind, text::kLiveStoppedRowKind, text::kNoCompositeRowKind,
+        text::kSettingsUnapprovedRowKind, text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind,
+        text::kCameraMissingRowKind, text::kLiveClosedCaptureRowKind, "progress", "result", "settingsWarning", "holdNotice", "handNotice"};
+    for (const auto other : other_kinds) Require(kind != other, "the captureRoomLow row has the kind of another row");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -1404,6 +1444,7 @@ int main(int argc, char** argv) {
         CheckLiveStoppedRow();
         CheckLiveStateRows();
         CheckLiveOpenCaptureText();
+        CheckCaptureRoomText();
         CheckPreflightRefusalText();
         CheckSettingsApprovalText();
         std::size_t state_fixtures = 0;

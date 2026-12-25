@@ -732,6 +732,8 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     };
     boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
     boundaries.capture_log = host.log;
+    // The free room of the disk that holds the capture records (#469). The store asks the system; this file names no such call.
+    boundaries.capture_room = [root] { return record_store::RecordVolumeFreeBytes(root); };
     boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
     // "自動調整" (#437): the stage 2 session's button, which estimates only when the main gave it the entrance of the estimate.
     boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };

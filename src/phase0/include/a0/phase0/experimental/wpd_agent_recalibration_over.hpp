@@ -173,12 +173,13 @@ public:
         if (step.effects.request_capture) {
             const auto purpose = step.effects.capture_shot == RecalibrationShot::drawing ? WpdAgentCapturePurpose::calibration_drawing :
                 WpdAgentCapturePurpose::calibration_mat;
-            const auto refused = begin_shot ? begin_shot(purpose) : std::optional{WpdAgentV3PressCode::CompositeNotReady};
-            if (refused) {
+            const auto begun = begin_shot ? begin_shot(purpose) : WpdAgentRecalibrationShotBegin(WpdAgentV3PressCode::CompositeNotReady);
+            if (begun.refusal) {
                 // A refusal of the capture path is said with its own code; a code the press does not have is said as the composite not ready.
-                const auto code = IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *refused) ? *refused :
+                const auto code = IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *begun.refusal) ? *begun.refusal :
                     WpdAgentV3PressCode::CompositeNotReady;
-                return Refuse(detail::RefusalOfCaptureCode(code), shot, false, code);
+                // The sentence that the capture path gave (the PC has no room, #469) is shown as it is in place of the sentence of the code.
+                return Refuse(detail::RefusalOfCaptureCode(code), shot, false, code, begun.sentence);
             }
         }
         // The step taken clears the rows at the head of the desk's rows (the next press was taken).
@@ -271,8 +272,8 @@ private:
     // A refused press: the desk's refusal row and the flow's word in its log, and the code (`code` when the capture path gave it, otherwise
     // the flow's refusal's).
     WpdAgentRecalibrationPressEnd Refuse(RecalibrationRefusal refusal, RecalibrationShot shot, bool resume_live,
-        std::optional<WpdAgentV3PressCode> code) {
-        desk_.Refused(refusal, shot);
+        std::optional<WpdAgentV3PressCode> code, std::string sentence = {}) {
+        desk_.Refused(refusal, shot, std::move(sentence));
         if (!code) code = wpd_agent_recalibration_pipe_detail::PressCodeOf(refusal);
         return {code.value_or(WpdAgentV3PressCode::SeenSerialChanged), resume_live};
     }

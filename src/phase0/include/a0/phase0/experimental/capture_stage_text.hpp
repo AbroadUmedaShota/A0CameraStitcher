@@ -491,6 +491,31 @@ inline void AdaptRowsToOneCameraShotDraft(Rows& rows) {
 inline constexpr std::string_view kLiveViewOffSentenceDraft = "カメラのライブビューが止まっていたため、撮影しませんでした。";
 inline constexpr std::string_view kLiveViewOffActionDraft = "［撮り直す］で映像に戻してから、もう一度［撮影］を押してください。";
 
+// #469: the press of a capture that the PC has no room for (wpd_camera_agent_v3_capture_room.hpp). The refusal is said before any shutter,
+// in the state row of the press and in the reason of `capture.allowed`; a calibration shot says it in the refusal row of the calibration and a
+// capture of one camera with the button of that camera, through the adapters above. The code of the press stays compositeNotReady.
+inline constexpr std::string_view kStorageFullRefusalDraft =
+    "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、もう一度［撮影］を押してください。";
+enum class StorageFullPress { Pair, CalibrationShot, OneCamera };
+[[nodiscard]] inline std::string DescribeStorageFull(StorageFullPress press) {
+    std::vector<Row> rows{{"refusal", std::string(kStorageFullRefusalDraft)}};
+    if (press == StorageFullPress::CalibrationShot) AdaptRowsToCalibrationShotDraft(rows);
+    else if (press == StorageFullPress::OneCamera) AdaptRowsToOneCameraShotDraft(rows);
+    return std::move(rows.front().text);
+}
+
+// The row of the kind "captureRoomLow" (#469): the PC has little room left for photographs. It is a warning only; the capture, its composite
+// and its output go on. `pairs_left` is about how many more pairs can be saved; 0 says that the next one cannot (the capture that was just
+// saved took the last room). The screen shows the row as it is.
+inline constexpr std::string_view kCaptureRoomLowRowKind = "captureRoomLow";
+inline constexpr std::string_view kCaptureRoomGoneRowText =
+    "PC の保存先の空きが足りなくなりました。このままでは次の撮影はできません。PC の空きを増やしてください。";
+[[nodiscard]] inline Row DescribeCaptureRoomLow(std::uint32_t pairs_left) {
+    if (pairs_left == 0) return {kCaptureRoomLowRowKind, std::string(kCaptureRoomGoneRowText)};
+    return {kCaptureRoomLowRowKind, "PC の保存先の空きが少なくなっています。あと約 " + std::to_string(pairs_left) +
+        " 組で保存できなくなります。PC の空きを増やしてください。"};
+}
+
 // Why a body whose shutter was acknowledged made no photograph, as the capture core states it (CaptureNoPhotograph).
 enum class NoPhotographReason { OutOfFocus, NoPhotographNotice };
 

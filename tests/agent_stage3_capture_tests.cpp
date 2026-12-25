@@ -1895,12 +1895,13 @@ public:
         return completion;
     }
 
-    WpdAgentStillCaptureCompletion RunPair() {
+    // `purpose`: a pair, or a shot of a calibration (both bodies, the same transaction).
+    WpdAgentStillCaptureCompletion RunPair(WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::pair) {
         last_run = NextRun();
         WpdAgentStillCaptureControl control;
         running_control = &control;
         const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
-            WpdAgentStillClock::now() + std::chrono::seconds{30}, setup};
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, setup, purpose};
         auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
         running_control = nullptr;
         return completion;
@@ -7125,6 +7126,193 @@ WayOutcome RunWay(OneCameraRig& rig, int target, std::optional<std::array<bool, 
     return seen;
 }
 
+// The file that the transfer of a body writes in a run (#469).
+fs::path TransferCopyOf(const OneCameraRig& rig, const std::string& run, std::size_t body) {
+    return rig.root.Path() / "pairs" / run / "transport" / (rig.aliases[body] + ".jpg.partial");
+}
+
+// The lines about the copies that a log holds, in order. Each has the shape and the head that the diagnostic file keeps.
+std::vector<std::string> TransferLines(const std::vector<std::string>& lines) {
+    std::vector<std::string> found;
+    for (const auto& line : lines) {
+        if (line.find("stage=transfer") == std::string::npos) continue;
+        Check(records::IsDiagnosticLine(line) && records::IsKeptDiagnosticLine(line), "a line about a copy has the shape that the diagnostic file keeps");
+        found.push_back(line);
+    }
+    return found;
+}
+
+// #469: a saved photograph is on the disk once. The copy that its transfer wrote goes after the camera transaction, for a pair, for one
+// camera and for the shots of a calibration.
+void SavedPhotographIsOnTheDiskOnce() {
+    const auto& defaults = DefaultBodySettings();
+    const auto removed = [](const std::string& alias) { return "capture_pair stage=transfer camera=" + alias + " outcome=removed"; };
+    const auto check_run = [&](OneCameraRig& rig, const WpdAgentStillCaptureCompletion& done, std::array<bool, 2> exposed, const char* what) {
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && rig.HoldsEmpty(), what);
+        std::vector<std::string> expected;
+        for (std::size_t i = 0; i < 2; ++i) {
+            if (!exposed[i]) continue;
+            const auto original = rig.root.Path() / "pairs" / rig.last_run / "capture" / rig.aliases[i] / "original.jpg";
+            Check(synthetic::ReadBytes(original) == rig.body[i].jpeg && !fs::exists(TransferCopyOf(rig, rig.last_run, i)), what);
+            expected.push_back(removed(rig.aliases[i]));
+        }
+        Check(fs::is_directory(rig.root.Path() / "pairs" / rig.last_run / "transport"), "the folder of the copies stays");
+        Check(TransferLines(rig.lines) == expected, "the log says once for each exposed body that its copy was removed");
+    };
+    for (const int target : {-1, 0, 1}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        // While the camera transaction runs, and when its end is said, the copies are there.
+        bool there_at_end = false;
+        rig.io.transaction_ended = [&] {
+            there_at_end = (target == 1 || fs::exists(TransferCopyOf(rig, rig.last_run, 0))) &&
+                (target == 0 || fs::exists(TransferCopyOf(rig, rig.last_run, 1)));
+        };
+        const auto done = target < 0 ? rig.RunPair() : rig.RunOne(target);
+        Check(there_at_end, "no copy goes before the end of the camera transaction");
+        Check(done.may_restart, "a saved capture lets Live View start again");
+        check_run(rig, done, {target != 1, target != 0}, target < 0 ? "a saved pair" : "a saved photograph of one camera");
+    }
+    for (const auto purpose : {WpdAgentCapturePurpose::calibration_mat, WpdAgentCapturePurpose::calibration_drawing,
+             WpdAgentCapturePurpose::calibration_decided}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        const auto done = rig.RunPair(purpose);
+        check_run(rig, done, {true, true}, "a saved shot of a calibration");
+        Check(done.calibration && done.calibration->end == WpdAgentCalibrationShotEnd::complete, "the calibration goes on with the shot");
+    }
+}
+
+// #469: a body with no verified original keeps its copy byte for byte, whatever happened to the other body, and what comes of a copy
+// changes nothing of the capture.
+void TransferCopyStaysWithoutAVerifiedOriginal() {
+    const auto& defaults = DefaultBodySettings();
+    // One body's photograph is saved and the other's is not: the import did not end, or the bytes are no photograph.
+    const std::vector<unsigned char> no_photograph{0xff, 0xd8, 1, 2, 3, 4, 5, 6, 0xff, 0xd9};
+    for (const bool bad_bytes : {false, true}) {
+        for (const std::size_t failed : {0U, 1U}) {
+            const std::size_t saved = 1 - failed;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.ResetCounts();
+            if (bad_bytes) rig.body[failed].jpeg = no_photograph;
+            else rig.body[failed].reject_object_end = true;
+            const auto done = rig.RunPair();
+            Check(done.result.camera_side == WpdAgentV3CameraSide::Failed && done.result.images.size() == 1 &&
+                done.result.images.front().camera_alias == rig.aliases[saved], "one photograph of the pair was saved");
+            Check(!fs::exists(TransferCopyOf(rig, rig.last_run, saved)), "the copy of the saved photograph goes");
+            Check(synthetic::ReadBytes(TransferCopyOf(rig, rig.last_run, failed)) == rig.body[failed].jpeg,
+                "what arrived from the body with no original stays, byte for byte");
+            Check(TransferLines(rig.lines) == std::vector<std::string>{
+                "capture_pair stage=transfer camera=" + rig.aliases[saved] + " outcome=removed"},
+                "nothing is said about the copy of a body with no original");
+        }
+    }
+    // A copy that something else holds open: it stays, and the capture ends as if it had gone.
+    {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        std::ifstream reader;
+        rig.io.transaction_ended = [&] { reader.open(TransferCopyOf(rig, rig.last_run, 0), std::ios::binary); };
+        const auto done = rig.RunPair();
+        Check(reader.is_open(), "the copy was open while the capture ended");
+        reader.close();
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart && done.result.images.size() >= 2 && rig.HoldsEmpty(),
+            "a copy that cannot be taken away changes neither the result, the marks nor the restart");
+        Check(synthetic::ReadBytes(TransferCopyOf(rig, rig.last_run, 0)) == rig.body[0].jpeg && !fs::exists(TransferCopyOf(rig, rig.last_run, 1)),
+            "the held copy stays and the other one goes");
+        Check(TransferLines(rig.lines) == std::vector<std::string>{
+            "capture_pair stage=transfer camera=CAM-A outcome=kept reason=remove_failed", "capture_pair stage=transfer camera=CAM-B outcome=removed"},
+            "the log says which copy stayed and why");
+    }
+    // A stop was asked for after the photograph was published: nothing is tidied any more.
+    {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        rig.on_close = [&rig](std::size_t index) {
+            if (index == 0 && rig.closed[index] == 2 && rig.running_control) rig.running_control->stop_requested.store(true);
+        };
+        (void)rig.RunOne(0);
+        Check(synthetic::ReadBytes(TransferCopyOf(rig, rig.last_run, 0)) == rig.body[0].jpeg, "a copy stays once a stop was asked for");
+        Check(TransferLines(rig.lines) == std::vector<std::string>{"capture_pair stage=transfer camera=CAM-A outcome=kept reason=ending"},
+            "the log says that the capture was ending");
+    }
+}
+
+// #469: the step by itself, with the facts of a capture written out: the deadline, the end of the session, a body that was not published and
+// an original that is no longer the recorded one.
+void TransferCopyStaysPastTheDeadlineAndAtTheEnd() {
+    using wpd_agent_still_capture_detail::RetireTransportCopies;
+    OneCameraRig rig;
+    rig.ResetCounts();
+    struct Scene {
+        records::RecordRun run;
+        VerifiedStillPair pair;
+    };
+    const auto make = [&] {
+        rig.last_run = rig.NextRun();
+        Scene scene{records::RecordRun::CreateExclusive(rig.root, records::RunId::Check(rig.last_run).value()), {}};
+        records::CreateRunPart(scene.run, records::RunPart::transport);
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto alias = records::SafeName::Check(rig.aliases[i]).value();
+            const auto& jpeg = rig.body[i].jpeg;
+            records::WriteRunFileExclusive(scene.run, records::RunPart::transport, std::nullopt, alias, records::FileSuffix::jpg_partial, jpeg);
+            const auto kept = records::PersistOriginalExactlyOne(scene.run, alias, {records::CaptureCandidate{jpeg}},
+                WpdAgentStillClock::now() + std::chrono::seconds{30}, {});
+            Check(kept.success, "the synthetic original is saved");
+            auto& original = scene.pair.originals[i];
+            original.success = original.published = true;
+            original.bytes = kept.bytes;
+            original.sha256 = kept.sha256;
+        }
+        rig.lines.clear();
+        return scene;
+    };
+    const auto retire = [&](const Scene& scene, std::chrono::seconds left, const WpdAgentStillCaptureControl& control) {
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(rig.last_run).value(), {"CAM-A", "CAM-B"}, rig.digest,
+            WpdAgentStillClock::now() + left, rig.setup};
+        RetireTransportCopies(request, scene.run, scene.pair, rig.io, control);
+    };
+    const auto there = [&](std::size_t i) { return fs::exists(TransferCopyOf(rig, rig.last_run, i)); };
+    const auto line = [](const std::string& alias, const std::string& end) { return "capture_pair stage=transfer camera=" + alias + " outcome=" + end; };
+    using Lines = std::vector<std::string>;
+    {
+        const auto scene = make();
+        WpdAgentStillCaptureControl control;
+        retire(scene, std::chrono::seconds{-1}, control);
+        Check(there(0) && there(1) && TransferLines(rig.lines) == Lines{line("CAM-A", "kept reason=deadline"), line("CAM-B", "kept reason=deadline")},
+            "past the deadline both copies stay");
+        // The same run within the deadline: both go. A further call finds nothing and says nothing.
+        rig.lines.clear();
+        retire(scene, std::chrono::seconds{30}, control);
+        Check(!there(0) && !there(1) && TransferLines(rig.lines) == Lines{line("CAM-A", "removed"), line("CAM-B", "removed")}, "within it both go");
+        rig.lines.clear();
+        retire(scene, std::chrono::seconds{30}, control);
+        Check(rig.lines.empty(), "a copy that is not there is not spoken of");
+    }
+    {
+        const auto scene = make();
+        WpdAgentStillCaptureControl control;
+        control.ending.store(true);
+        retire(scene, std::chrono::seconds{30}, control);
+        Check(there(0) && there(1) && TransferLines(rig.lines) == Lines{line("CAM-A", "kept reason=ending"), line("CAM-B", "kept reason=ending")},
+            "a session that ends leaves both copies");
+    }
+    {
+        auto scene = make();
+        scene.pair.originals[0].published = false;
+        scene.pair.originals[1].sha256 = std::string(64, '0');
+        WpdAgentStillCaptureControl control;
+        retire(scene, std::chrono::seconds{30}, control);
+        Check(there(0) && there(1) && TransferLines(rig.lines) == Lines{line("CAM-B", "kept reason=original_differs")},
+            "a body that was not published is not looked at, and an original that is not the recorded one keeps its copy");
+    }
+}
+
 // T3: the census of what a capture hands to the transport of the bodies. Every entry of the trace is one operation, "<tag>:<opcode>" with
 // its first argument when it has one. A capture sends the readiness question (0x90c8), the read of the notices (0x90c7), the read of a
 // property of the capture table (0x1015), the shutter (0x90c0 with the argument 0xffffffff, once for each body in `exposed` and never
@@ -7993,6 +8181,9 @@ int main() {
         NoOriginalWithNoNamedFactSaysWhatReachedTheAgent();
         KeptMarkOfOneBodyKeepsTheRefusalOfTheOther();
         OneCameraRowsFollowThePlacement();
+        SavedPhotographIsOnTheDiskOnce();
+        TransferCopyStaysWithoutAVerifiedOriginal();
+        TransferCopyStaysPastTheDeadlineAndAtTheEnd();
         BorrowedSessionsGiveTheCaptureOfBefore();
         TransactionEndIsSaidOnceOnEveryWayOut();
         BorrowedSessionWithLiveViewOffIsRefusedAndNamed();

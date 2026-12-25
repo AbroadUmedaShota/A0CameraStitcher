@@ -589,13 +589,14 @@ public:
 
     // A Recalibration press that was refused (by the flow, or by the capture path for the shot the flow asked for): one refusal row at the
     // head of `rows` with the calibration's sentence for the shot it concerns, until flowSerial moves or the next press is taken, and the
-    // flow's word in the log (the code of the answer is one of seven, so the log keeps the reason).
-    void Refused(RecalibrationRefusal refusal, RecalibrationShot shot) {
+    // flow's word in the log (the code of the answer is one of seven, so the log keeps the reason). `sentence`: what the row says when the
+    // capture path gave a sentence of its own (#469); empty: the sentence of the refusal.
+    void Refused(RecalibrationRefusal refusal, RecalibrationShot shot, std::string sentence = {}) {
         Log("recalibration_press_refused=" + std::string(RecalibrationRefusalCode(refusal)));
         HeadRows row;
         row.flow_serial = state_.flow_serial;
         wpd_agent_recalibration_desk_detail::AddRow(row.rows, RecalibrationRowKind::refusal,
-            wpd_agent_recalibration_pipe_detail::RefusalSentenceOf(refusal, shot));
+            sentence.empty() ? wpd_agent_recalibration_pipe_detail::RefusalSentenceOf(refusal, shot) : std::move(sentence));
         refusal_rows_ = std::move(row);
     }
 

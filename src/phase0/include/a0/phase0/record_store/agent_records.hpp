@@ -7,6 +7,9 @@
 //   - a run folder is made exclusively under that root (RecordRun::CreateExclusive),
 //   - names are checked once (SafeName::Check, RunId::Check) and only the checked types are accepted afterwards,
 //   - places inside a run are named by RunPart, never by a path.
+// Nothing that was written is taken away again, with one exception (#469): the copy of a photograph that its transfer wrote
+// (transport\<alias>.jpg.partial) goes once the original of that photograph was read again and verified
+// (RetireTransportAfterVerifiedOriginal).
 // Declarations only: there is no function body in this header, so a translation unit that includes it carries no write call.
 // The functions that take a path live in a separate header for the operator window and the command line tool.
 
@@ -185,7 +188,8 @@ private:
 };
 
 // Places inside a run folder.
-//   transport           the folder transport under the run
+//   transport           the folder transport under the run (the copies that the transfers write; RetireTransportAfterVerifiedOriginal says
+//                       which of them goes, and every other one stays as evidence)
 //   capture             the folder capture/<alias> under the run
 //   quarantine_capture  the folder quarantine/capture/<alias> under the run
 //   state               the folder state under the run
@@ -323,6 +327,35 @@ using StateCallback = std::function<void(std::string_view state, std::string_vie
     const std::vector<CaptureCandidate>& candidates,
     std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state);
+
+// What came of the copy that a transfer wrote (RetireTransportAfterVerifiedOriginal). Only Removed took the file away; every other
+// value left the run as it was.
+enum class TransportRetire {
+    Removed,
+    KeptOriginalMissing,   // the run holds no original of this camera
+    KeptOriginalDiffers,   // the original could not be read, or it is not the photograph that was recorded
+    KeptNoTransferFile,    // there is no copy (nothing to do)
+    KeptTransferDiffers,   // the copy could not be read, is not a plain file, or does not hold the bytes of the recorded photograph
+    KeptRemoveFailed,      // the copy is in use, or the operating system did not take it away
+};
+
+// Takes away the copy of a photograph that its transfer wrote, transport\<alias>.jpg.partial of this run, once the same photograph stands as
+// capture\<alias>\original.jpg (#469: a kept photograph is on the disk once, not twice). `bytes` and `sha256` are what
+// PersistOriginalExactlyOne answered with success. The original is read again here, and the copy is compared with the same size and SHA-256;
+// when either is not that photograph, the copy stays. The name is made here, so no other file of the run, no other camera's copy and no
+// file of another run can go. The caller asks once for a camera, after its camera transaction and only while time is left.
+//
+// Not covered, and kept as evidence on purpose:
+//   - the copy that a process left when it ended before this call (nothing looks for it later);
+//   - the empty file of a capture that was refused after its transfer was opened and before anything was received;
+//   - the copies of the development preview, which has an entrance and a name of its own (<alias>-transport.jpg.partial).
+// Never throws, and the answer changes nothing of the capture: it is for the diagnostic line.
+[[nodiscard]] TransportRetire RetireTransportAfterVerifiedOriginal(
+    const RecordRun& run, const SafeName& alias, std::uint64_t bytes, std::string_view sha256) noexcept;
+
+// How many bytes the current user may still write on the volume that holds the root (#469). nullopt when it cannot be told: the root is not
+// made yet, or the operating system does not answer. Reads only and never throws.
+[[nodiscard]] std::optional<std::uint64_t> RecordVolumeFreeBytes(const TrustedRecordRoot& root) noexcept;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Diagnostic lines.

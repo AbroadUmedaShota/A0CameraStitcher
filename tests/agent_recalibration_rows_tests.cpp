@@ -153,6 +153,24 @@ void RowsScenes() {
     RowsCheck(still_guide.phase == Phase::Guide && still_guide.flow_serial == guide.flow_serial && IsRefusalRow(still_guide.rows.front()) &&
         LogCount(log, RecalibrationRefusal::camera_hold) == 1U, "the refused shot leaves the guide as it was, with its refusal row");
 
+    // #469: a refusal that brings its own sentence (the PC has no room; the code is the one of a composite that is not ready) shows that
+    // sentence in the refusal row, and the flow stays in the guide as well.
+    const std::string full_disk = capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot);
+    const WpdAgentRecalibrationBeginShot full = [&full_disk](WpdAgentCapturePurpose) -> WpdAgentRecalibrationShotBegin {
+        return {Code::CompositeNotReady, full_disk};
+    };
+    RowsCheck(boundary.press(Recalibration(Action::ShootMat, guide.flow_serial), facts, full).refusal == Code::CompositeNotReady,
+        "a shot that the disk has no room for is refused with the capture path's code");
+    const auto no_room = StateOf(boundary, facts);
+    RowsCheck(no_room.phase == Phase::Guide && no_room.flow_serial == guide.flow_serial && IsRefusalRow(no_room.rows.front()) &&
+        no_room.rows.front().text == full_disk && std::ranges::count_if(no_room.rows, IsRefusalRow) == 1,
+        "its refusal row says the sentence that came with the code, once");
+    // The same code without a sentence keeps the calibration's own words for it.
+    const WpdAgentRecalibrationBeginShot not_ready = [](WpdAgentCapturePurpose) -> WpdAgentRecalibrationShotBegin { return Code::CompositeNotReady; };
+    RowsCheck(boundary.press(Recalibration(Action::ShootMat, guide.flow_serial), facts, not_ready).refusal == Code::CompositeNotReady &&
+        IsRefusalRow(StateOf(boundary, facts).rows.front()) && !StateOf(boundary, facts).rows.front().text.empty() &&
+        StateOf(boundary, facts).rows.front().text != full_disk, "the next refusal does not keep the sentence of the one before");
+
     // The shot begun: the refusal row goes.
     unsigned begun = 0;
     const WpdAgentRecalibrationBeginShot begin = [&begun](WpdAgentCapturePurpose purpose) -> std::optional<Code> {
