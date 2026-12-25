@@ -3520,9 +3520,9 @@ void MatNarrowedRange(){
     const MatRig rig("mat: a narrow overlap",false,RigText(false),raster);
     const Mat k=KOfProjection(rig.parent.parameters.camera_a);
     const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
-    const auto at=[&](int cells,double share,bool anew){
+    const auto at=[&](int cells,double share){
         auto in=MakeInputs(rig.active,nullptr,nullptr);
-        in.alignment_range_share=share;in.raster_anew=anew;
+        in.alignment_range_share=share;
         return rc::ProposeFromMat(in,MatInputsOf(rig,truth,mat::NumberChoice{1,10+cells,-19}),"{}");
     };
     const auto code=[](const rc::Proposal& p){
@@ -3531,21 +3531,8 @@ void MatNarrowedRange(){
         for(const auto r:p.refusals)text+=std::string(text.empty()?"":" ")+std::string(rc::RefusalCode(r));
         return text+" ["+(p.refusals.empty()?std::string():rc::RefusalReasonOf(p,p.refusals.front()))+"]";
     };
-    {   // (exploration only) every numbering and share, when the environment asks
-        char* value=nullptr;size_t length=0;
-        if(_dupenv_s(&value,&length,"A0_RECAL_NARROW_EXPLORE")==0 && value!=nullptr){
-            std::free(value);
-            for(int cells=-9;cells<=9;++cells)
-                for(const bool anew:{false,true}){
-                    std::cerr<<"mat narrowed explore: cells "<<cells<<" anew "<<anew;
-                    for(const double share:{1.0,0.7,0.5,0.35,0.25,0.15})std::cerr<<" | "<<share<<": "<<code(at(cells,share,anew));
-                    std::cerr<<'\n';
-                }
-            return;
-        }
-    }
     const int cells=kNarrowOverlapCells;
-    const auto whole=at(cells,1.0,false);
+    const auto whole=at(cells,1.0);
     std::cerr<<"mat narrowed: ranges whole: "<<code(whole)<<'\n';
     const bool on_the_ranges=!whole.candidate && !whole.refusals.empty() && (whole.refusals.front()==rc::Refusal::creation_check_failed ||
         whole.refusals.front()==rc::Refusal::band_uncovered || whole.refusals.front()==rc::Refusal::range_collapsed);
@@ -3553,7 +3540,7 @@ void MatNarrowedRange(){
     // The largest share of the list that gives a candidate.
     std::optional<rc::Proposal> held;double share_held=0;
     for(const double share:rc::kNarrowedAlignmentShares){
-        auto p=at(cells,share,false);
+        auto p=at(cells,share);
         std::cerr<<"mat narrowed: share "<<share<<": "<<code(p)<<'\n';
         if(p.candidate && !held){held=std::move(p);share_held=share;}
     }
@@ -3578,11 +3565,11 @@ void MatNarrowedRange(){
     // Read back from its text, it is the same revision.
     Check(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(held->candidate->text))+"\n"==held->candidate->text,"mat narrowed: the candidate reads back from its text");
     // A share just under the whole is not the whole: it ends where the whole ends; and the same share twice gives the same bytes.
-    Check(!at(cells,0.999999,false).candidate.has_value(),"mat narrowed: the ranges all but whole end as the whole");
-    const auto again=at(cells,share_held,false);
+    Check(!at(cells,0.999999).candidate.has_value(),"mat narrowed: the ranges all but whole end as the whole");
+    const auto again=at(cells,share_held);
     Check(again.candidate.has_value() && again.candidate->text==held->candidate->text && again.candidate->profile_bytes==held->candidate->profile_bytes,"mat narrowed: the same share gives the same candidate");
     // Where the whole ranges hold, the share changes nothing of a candidate but is not needed: the true numbering gives its candidate at the whole.
-    Check(at(0,1.0,false).candidate.has_value(),"mat narrowed: the scene with the true numbering holds over the ranges whole");
+    Check(at(0,1.0).candidate.has_value(),"mat narrowed: the scene with the true numbering holds over the ranges whole");
     // A share that is not in (0, 1] is a mistake of the caller, on the whole path.
     {
         const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
