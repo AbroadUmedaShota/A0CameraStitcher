@@ -436,6 +436,13 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="mat-pair-decode-failed")return RecalibrationSentence{"マットだけで撮った写真を読めませんでした","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-hash-mismatch")return RecalibrationSentence{"マットだけで撮った写真が、撮影の記録と一致しません","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-size-mismatch")return RecalibrationSentence{"マットだけで撮った写真の大きさが、校正が想定する大きさと違います","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
+    // The two warnings of the grid's reading begin with "mat-" as the stage's codes do: they are answered before those (a candidate is offered with them).
+    if(c=="mat-grid-methods-differ")
+        return RecalibrationSentence{"マットの方眼の傾きを測る 3 通りの方法の差が、ふだんより大きめでした（約 "+finding.reason+"°）",
+            "見本を見て、使うかどうかを決めてください"};
+    if(c=="mat-grid-fit-loose")
+        return RecalibrationSentence{"マットの方眼の線の読み取りが、ふだんより粗めでした（線からの離れ 約 "+finding.reason+" 画素）",
+            "見本を見て、使うかどうかを決めてください。マットが浮いていたり波打っていたりしたら、平らに置き直して、マットだけの撮影（1/2）からやり直してください"};
     if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
     if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
@@ -457,12 +464,6 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         // The numbering of the grid was moved by whole cells on the word of the paper's content. `reason` is the larger move, in cells.
         return RecalibrationSentence{"図面を置いて撮った写真に合わせて、2 台の位置合わせを、マットの方眼のマス目の単位で動かしました（約 "+finding.reason+" マス分）",
             "見本の継ぎ目を見て、使うかどうかを決めてください。合っていない時は、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください"};
-    if(c=="mat-grid-methods-differ")
-        return RecalibrationSentence{"マットの方眼の傾きを測る 3 通りの方法の差が、ふだんより大きめでした（約 "+finding.reason+"°）",
-            "見本を見て、使うかどうかを決めてください"};
-    if(c=="mat-grid-fit-loose")
-        return RecalibrationSentence{"マットの方眼の線の読み取りが、ふだんより粗めでした（線からの離れ 約 "+finding.reason+" 画素）",
-            "見本を見て、使うかどうかを決めてください。マットが浮いていたり波打っていたりしたら、平らに置き直して、マットだけの撮影（1/2）からやり直してください"};
     if(c=="alignment-range-narrowed"){
         // The covers of the two cameras overlap by little: the calibration is offered with the registration's ranges held to a share (the reason, in percent).
         return RecalibrationSentence{"2 台のカメラの重なりが狭いので、撮るたびの自動の合わせ込みは、ずれが小さい時にだけ効きます（ふだんの幅の約 "+finding.reason+" %）",
@@ -573,13 +574,14 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     }
     if(c=="stopped")return {"中止しました","何も書いていません。前の校正のままです"};
     // The sample and its gate. The first group is "too little to measure": nothing was found wrong. The second is a sign that it does not fit.
-    // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. It is not offered.
+    // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. With a candidate it is offered with a warning
+    // (FoundWrongPolicy::offer; `next` then says to decide on the sample), and refused under FoundWrongPolicy::reject.
     if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました",next("技術担当へ知らせてください")};
     if(c=="gate-nothing-measured")return {"継ぎ目の上に測れる所が無く、継ぎ目のずれを確かめられませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-content-unmeasured")return {"継ぎ目の上の文字や線の多くを測れず、継ぎ目のずれを確かめきれませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-dx-unmeasured")return {"継ぎ目の左右のずれを測れる線（縦線）が無く、確かめきれませんでした","縦線や文字がある紙で撮り直すと確かめられます"};
     if(c=="gate-placement-unverified")return {"左右の写真の位置が合っているかを、模様では確かめきれませんでした","模様の多い紙で撮り直すと確かめられます"};
-    // The check did not work (the reason is the time budget's or the stage's): it is not offered. A time-out is cured by taking the pictures again
+    // The check did not work (the reason is the time budget's or the stage's): it is offered with a warning or refused, as the policy says. A time-out is cured by taking the pictures again
     // (the "撮り直す" button of the result screen); when it keeps happening, the cause is on the machine's side.
     if(c=="gate-not-run"){
         if(r=="time-budget")return {"継ぎ目のずれの確かめが時間内に終わりませんでした",next("「撮り直す」を押して、もう一度撮ってください。続けて起きる時は技術担当へ知らせてください")};
@@ -602,7 +604,7 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         return {"継ぎ目の上に、ずれが細かいずれの線"+recalibration_text_detail::LineInBrackets(gate)+"の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません"+measured,
             "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください"};
     }
-    // The same finding when the position's checks do not both hold: it is not offered.
+    // The same finding when the position's checks do not both hold: offered with a warning or refused, as the policy says.
     if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした",next("撮り直してください")};
     if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）",next("撮り直してください")};
     if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です",next("技術担当へ知らせてください")};

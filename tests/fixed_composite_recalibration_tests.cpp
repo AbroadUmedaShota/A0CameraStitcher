@@ -3452,6 +3452,8 @@ std::array<rc::MatGridReading,2> ReadingsOfTruth(const MatRig& rig,const std::ar
 // How many cells further out camera B's grid is numbered in the scene of MatNarrowedRange: far enough for the seam not to hold over the ranges whole,
 // near enough for it to hold over a share of them.
 constexpr int kNarrowOverlapCells=3;
+// How far camera B is moved apart in the scene of MatLastStageAnew: far enough for the range that follows the revision to collapse.
+constexpr double kLastStageAnewShiftMm=85.0;
 
 // The whole of the mat path on rendered pictures: the paper is a texture seen by both cameras, camera B has moved 30 mm, and the mat's grid is read exactly. The path finds
 // the true numbering from the paper, makes a candidate that puts camera B where it is, and checks it.
@@ -3580,7 +3582,41 @@ void MatNarrowedRange(){
             bool threw=false;
             try{(void)rc::ProposeRecalibrationFromMat(wrong,readings,mat_sha,raster.region_um.bottom);}catch(const std::invalid_argument&){threw=true;}
             Check(threw,"mat narrowed: a share outside (0, 1] is refused as a mistake");
+            bool threw_at_the_stage=false;
+            try{(void)at(cells,bad);}catch(const std::invalid_argument&){threw_at_the_stage=true;}
+            Check(threw_at_the_stage,"mat narrowed: a share outside (0, 1] is refused as a mistake by the path without pictures too");
         }
+    }
+}
+
+// #470: a calibration in a placement whose range follows the revision, with the right camera moved so far that the range it follows no longer holds
+// (it collapses). The range is then decided anew as the last stage, from what the two cameras see, and the candidate says where the follow run ended
+// (Proposal::range_anew_fallback begins with "follow:"). The ranges of the registration stay whole: no share is needed.
+void MatLastStageAnew(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    const MatRig rig("mat: the last stage anew",false,RigText(false),raster,0.5);
+    const Case c{"mat-last-stage-anew",kLastStageAnewShiftMm,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    const auto in=MakeInputs(rig.active,&image_a,&image_b);
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,raster.region_um.bottom);
+    std::cerr<<"mat last stage: candidate="<<p.candidate.has_value()<<" share="<<p.alignment_range_share<<" fallback=["<<p.range_anew_fallback<<"] refusals";
+    for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+    if(p.candidate)std::cerr<<" width "<<p.candidate->condition.raster.width_pixels<<" height "<<p.candidate->condition.raster.height_pixels;
+    std::cerr<<'\n';
+    Check(p.candidate.has_value(),"mat last stage: a candidate is made");
+    Check(p.range_anew_fallback.rfind("follow:",0)==0,"mat last stage: the candidate says that the follow run ended on the range");
+    Check(p.mat.has_value() && p.mat->range_anew,"mat last stage: the range was decided anew");
+    Check(p.alignment_range_share==1.0,"mat last stage: the ranges of the registration stay whole");
+    if(p.candidate){
+        // The range decided anew is not the one of the revision it follows, and the candidate reads back from its text.
+        const auto& made=p.candidate->condition.raster;
+        Check(made.width_pixels!=raster.width_pixels || made.height_pixels!=raster.height_pixels,"mat last stage: the range is not the revision's");
+        Check(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(p.candidate->text))+"\n"==p.candidate->text,"mat last stage: the candidate reads back from its text");
     }
 }
 
@@ -3636,6 +3672,7 @@ int main(int argc,char** argv){
         run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
         run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
+        run("mat-last-stage",MatLastStageAnew,"the range decided anew as the last stage, after the follow run ended on the range");
         run("mat-numbering",MatNumberingByPaper,"the numbering of the mat that the paper's content agrees with");
         run("mat",MatPath,"the path of the mat");
         run("photo-correction",PhotoCorrectionCarried,"the photo-correction member carried to a new revision");

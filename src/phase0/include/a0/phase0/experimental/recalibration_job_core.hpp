@@ -18,7 +18,8 @@
 // to say so (`live_view_stopped`) and refuses otherwise. The caller (the preview) owns that; nothing here touches a camera or a session.
 //
 // What is checked and what is not (the owner's decision on Q3): findings are of three classes (recalibration_text.hpp).
-//   no_candidate / rejected  the calibration is not offered, whatever the policy.
+//   no_candidate / rejected  the calibration is not offered, whatever the policy (a code of OfferedWhenFoundWrong is turned to
+//                            `unverified` when a candidate exists and the policy is FoundWrongPolicy::offer, #470).
 //   unverified               the check could not be made because there was too little to measure (too few marks), and nothing was
 //                            found wrong. With the policy `confirm_with_warning` the verdict is `usable_unverified` and the person may
 //                            confirm after seeing the warning; with `refuse_to_confirm` it is `unusable`. The policy is the constant
@@ -1290,8 +1291,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             // marks alone leaves the candidate in the proposal with that one refusal, when the paper's shift was measured: it is offered as unchecked, as it stands (it is not
             // rebuilt from a pose, the mat path has none). Everything else that is not `ready` has no candidate.
             record_mat_report=proposal.mat;
-            // The paper's shift not measured and the check not made: nothing confirms the numbering, so the candidate is not offered (the computation does not give one; a
-            // proposal that still carries one is refused here with the same code).
+            // The paper's shift not measured and the check not made: nothing confirms the numbering. The candidate is kept and offered with
+            // `numbering-not-confirmed` (#470); before, the computation gave none here.
             // A shift that was left out (past its line, or doubtful) confirms the numbering no more than one that was not measured.
             const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && (proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured ||
                 proposal.mat->paper_shift_left_out.has_value());

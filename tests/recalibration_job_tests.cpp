@@ -1226,6 +1226,7 @@ struct GridCalls {
     std::vector<std::array<std::string, 2>> propose_mat_sha;
     rc::Proposal answer;
     std::function<rc::Proposal(const rc::Inputs&)> make_answer;   // when set, the answer is made from the inputs it is given
+    std::function<void(std::size_t, rc::MatGridReading&)> edit_reading;   // when set, each camera's reading of the mat is changed by it
 };
 rc::MatGridReading ReadingOf(std::size_t camera, const std::string& refusal = {}) {
     const double d = static_cast<double>(camera) + 1.0;
@@ -1252,7 +1253,9 @@ RecalibrationComputation GridComputation(Fake mode, GridCalls& calls, std::array
         calls.first_pixel.push_back(picture.bgr.empty() ? -1 : static_cast<int>(picture.bgr[0]));
         calls.projection_shift.push_back(projection.document_to_image[2]);
         if (stop) stop->request_stop();
-        return ReadingOf(camera, refusals[camera]);
+        auto reading = ReadingOf(camera, refusals[camera]);
+        if (calls.edit_reading) calls.edit_reading(camera, reading);
+        return reading;
     };
     c.propose_from_mat = [&calls](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>& readings, const std::array<std::string, 2>& mat_sha, std::int64_t root_bottom_um) {
         calls.propose_mat_sha.push_back(mat_sha);
@@ -1558,6 +1561,48 @@ void MatPairFirst(const Pair& pair) {
                 CHECK(PlainRecord(text) && At(report, "matPath").kind == json::JsonKind::object && At(At(report, "matPath"), "rightEdge").kind == json::JsonKind::object &&
                     At(At(report, "matPath"), "numbering").kind == json::JsonKind::object && At(At(At(report, "matPath"), "lines"), "tilt").array.size() == 2);
                 CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+            }
+        }
+        // #470: what the job says of a candidate that the path offered past a softened line. A grid whose three ways of measuring the tilt differ by more than
+        // usual, a grid whose points lie further off the fitted lattice than usual, and a candidate made with the registration's ranges held to a share: each is
+        // offered with its own finding (class unverified, the number in the reason) and never as confirmed. A reading at the usual values adds none of them.
+        {
+            struct Softened { const char* name; double spread_deg, rms_px, share; const char* code; const char* reason; };
+            const std::vector<Softened> softened{
+                {"usual", 0.1, 0.5, 1.0, "", ""},
+                {"methods differ", 0.42, 0.5, 1.0, "mat-grid-methods-differ", "0.42"},
+                {"fit loose", 0.1, 0.95, 1.0, "mat-grid-fit-loose", "0.95"},
+                {"range narrowed", 0.1, 0.5, 0.35, "alignment-range-narrowed", "35"},
+            };
+            for (const auto& c : softened) {
+                GridCalls calls;
+                calls.edit_reading = [&](std::size_t camera, rc::MatGridReading& reading) {
+                    // Camera A reads as usual; camera B carries the case's values (the job takes the larger of the two).
+                    reading.method_spread_deg = camera == 1 ? c.spread_deg : 0.05;
+                    reading.fit.rms_px = camera == 1 ? c.rms_px : 0.4;
+                };
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    auto p = make(in);
+                    p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.alignment_range_share = c.share;
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-softened-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                std::vector<std::string> said;
+                for (const auto& f : o.findings)
+                    if (f.code == "mat-grid-methods-differ" || f.code == "mat-grid-fit-loose" || f.code == "alignment-range-narrowed") {
+                        said.push_back(f.code);
+                        CHECK(f.klass == FindingClass::unverified && f.reason == c.reason);
+                    }
+                if (said != (std::string(c.code).empty() ? std::vector<std::string>{} : std::vector<std::string>{c.code})) std::cerr << "softened case: " << c.name << std::endl;
+                CHECK(said == (std::string(c.code).empty() ? std::vector<std::string>{} : std::vector<std::string>{c.code}));
+                CHECK(o.candidate.has_value());
+                if (!std::string(c.code).empty()) CHECK(o.verdict != RecalibrationVerdict::usable && o.verdict != RecalibrationVerdict::unusable);
+                const bool range_line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_alignment_range share=0.35 candidate=1", 0) == 0; });
+                CHECK(range_line == (c.share < 1.0));
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines));
             }
         }
         // The policy for a finding that says "checked and it looked wrong" (#470). `offer_with_warning` (the product's constant) offers the candidate that

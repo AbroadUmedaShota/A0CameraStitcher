@@ -2174,6 +2174,7 @@ mat::Inputs PrepareMatStage(const MatCandidateInputs& mi,const FixedCompositePro
 
 Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::string estimate_record_text){
     ValidateInputs(in,false);
+    if(!(in.alignment_range_share>0) || in.alignment_range_share>1.0)Reject("the share of the registration's ranges is not in (0, 1]");
     // The root may end above the active revision: a range decided anew (#470) can reach below the first calibration's. The bottom cut is then 0.
     Proposal out;
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
@@ -2647,12 +2648,23 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     const auto taller=[](const Proposal& p,const std::optional<Proposal>& than){
         return !than || p.candidate->condition.raster.height_pixels>than->candidate->condition.raster.height_pixels;
     };
+    // The runs over the ranges whole may have ended on the ranges before the paper's shift was measured. When a run of a share is the first to
+    // move the numbering by the paper's content (FindNumberingByPaper), the ranges whole are asked once more with that numbering before a share
+    // is taken: a numbering that was off, and not covers that overlap by little, may be all that kept them from holding.
+    bool whole_asked_again=numbering_by_paper.has_value();
     for(const double share:kNarrowedAlignmentShares){
         Inputs held=in;
         held.alignment_range_share=share;
         ended_on_the_ranges=false;
         auto narrowed=at_share(held);
         if(was_stopped(narrowed))return narrowed;
+        if(!whole_asked_again && numbering_by_paper){
+            whole_asked_again=true;
+            const bool ended=ended_on_the_ranges;
+            auto again=at_share(in);
+            if(was_stopped(again) || again.candidate)return again;
+            ended_on_the_ranges=ended;
+        }
         if(on_the_ranges(narrowed))continue;
         narrowed.alignment_range_share=share;
         if(!narrowed.candidate){
