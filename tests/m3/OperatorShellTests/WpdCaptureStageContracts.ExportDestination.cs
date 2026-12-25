@@ -24,6 +24,10 @@ internal static partial class WpdCaptureStageContracts
         await ExportDestinationAFolderThatDoesNotAnswerIsTakenWithAWarningAsync();
         await ExportDestinationWarningsDoNotStopTheOutputAsync();
         await ExportDestinationWarningRowInTheWindowAsync();
+        ExportDestinationFullSentences();
+        await ExportDestinationFullIsSaidOnBothPressesAsync();
+        await ExportDestinationFullIsSaidForTheOriginalsAsync();
+        SavedFileCountGoesOnPastTheRowsOfTheList();
     }
 
     // The sentences of #458, character for character, as they were put to the owner.
@@ -230,5 +234,145 @@ internal static partial class WpdCaptureStageContracts
             folder.Delete(recursive: true);
         }
         Console.WriteLine("  wpd-export-destination the warning row is under the folder row in the window");
+    }
+
+    // The sentences of a full destination (#469), character for character: what happened and what the person does next, for each press.
+    private static void ExportDestinationFullSentences()
+    {
+        Check.Equal("保存先の空きが足りません。その名前のファイルは作っていません。保存先の空きを増やすか、［変更］で別の保存先を選んでから、もう一度［出力する］を押してください",
+            WpdExportNamingViewModel.DestinationFullText);
+        Check.Equal("保存先の空きが足りないため、書き出せませんでした。その名前のファイルは作っていません。保存先の空きを増やすか、別の保存先を選んでから、もう一度［書き出す］を押してください",
+            WpdExportNamingViewModel.DestinationFullSaveText);
+        Check.Equal(WpdExportNamingViewModel.DestinationFullText, WpdExportNamingViewModel.FailureText(WpdExportFailure.DestinationFull));
+        Console.WriteLine("  wpd-export-destination the sentences of a full destination");
+    }
+
+    // The screen has no test seam for its review service; the field is read so that the service's own write hook can be set.
+    private static WpdPairReviewService ReviewsOf(WpdCaptureStageViewModel stage) =>
+        (WpdPairReviewService)(typeof(WpdCaptureStageViewModel)
+            .GetField("_reviews", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The field of the review service is not there.")).GetValue(stage)!;
+
+    private static WpdExportException FullDestination() => new(WpdExportFailure.DestinationFull, "synthetic: no room");
+
+    // The drive of the destination has no room left (#469). Both presses say so, write nothing and keep the number, and the same buttons
+    // write once there is room. The failure is given by the write hook as the kind the write gives; how a write failure becomes that
+    // kind is fixed by the Foundation tests of the export destination.
+    private static async Task ExportDestinationFullIsSaidOnBothPressesAsync()
+    {
+        using var rig = await OneStepRigAsync();
+        rig.ChooseFolder();
+        var reviews = ReviewsOf(rig.Stage);
+        reviews.StagingForTesting = _ => throw FullDestination();
+
+        await rig.PressOutputAsync();
+        Check.Equal(OutputNotWritten + WpdExportNamingViewModel.DestinationFullText, rig.Stage.Notice);
+        Check.True(rig.FileNames().Count == 0 && rig.Saved.Count == 0, "Nothing is written and nothing is listed as saved.");
+        Check.True(rig.Stage.HasAcceptedReview && rig.Naming.NextNumber == 1 && rig.Stage.OutputCommand.CanExecute(null),
+            "The adoption stays, the number is not used and the same button is offered again.");
+
+        var destination = Path.Combine(rig.Folder.FullName, "chosen-full.jpg");
+        rig.Stage.ChooseExportFile = () => destination;
+        Check.True(rig.Stage.ExportCommand.CanExecute(null), "The window route is offered for the adopted result.");
+        await ((AsyncRelayCommand)rig.Stage.ExportCommand).ExecuteAsync(null);
+        Check.Equal(WpdExportNamingViewModel.DestinationFullSaveText, rig.Stage.Notice);
+        Check.True(rig.FileNames().Count == 0, "Neither the file nor a staging file is left.");
+        Check.True(rig.Stage.ExportCommand.CanExecute(null), "The same button is offered again.");
+
+        reviews.StagingForTesting = null;
+        await rig.PressOutputAsync();
+        Check.Equal("出力しました: A0_0001.jpg", rig.Stage.Notice);
+        await ((AsyncRelayCommand)rig.Stage.ExportCommand).ExecuteAsync(null);
+        Check.Equal("書き出しました", rig.Stage.Notice);
+        Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg") && rig.WasWrittenFromTheComposite("chosen-full.jpg"),
+            "With room again both presses write the composite.");
+        Console.WriteLine("  wpd-export-destination a full destination is said on both presses and nothing is written");
+    }
+
+    // The same for the saved originals of a result without a composite (#469): full at the first file, and full at the second one after
+    // the first was written.
+    private static async Task ExportDestinationFullIsSaidForTheOriginalsAsync()
+    {
+        using (var rig = await OriginalsRigAsync())
+        {
+            rig.ChooseFolder();
+            var reviews = ReviewsOf(rig.Stage);
+            reviews.StagingForTesting = _ => throw FullDestination();
+            await rig.PressAsync();
+            Check.Equal(WpdCaptureStageViewModel.OriginalsNotWrittenText + WpdExportNamingViewModel.DestinationFullText, rig.Stage.Notice);
+            Check.True(rig.FileNames().Count == 0 && rig.Saved.Count == 0 && rig.Naming.NextNumber == 1, "Nothing is written.");
+            Check.True(rig.Stage.ResultOriginalsCommand.CanExecute(null), "The same button is offered again.");
+
+            reviews.StagingForTesting = null;
+            await rig.PressAsync();
+            Check.True(rig.FileNames().SequenceEqual(["A0_0001_A.jpg", "A0_0001_B.jpg"]), "With room again both originals are written.");
+        }
+
+        using (var rig = await OriginalsRigAsync())
+        {
+            rig.ChooseFolder();
+            var writes = 0;
+            ReviewsOf(rig.Stage).StagingForTesting = _ =>
+            {
+                if (Interlocked.Increment(ref writes) == 2)
+                    throw FullDestination();
+            };
+            await rig.PressAsync();
+            Check.True(rig.FileNames().SequenceEqual(["A0_0001_A.jpg"]), "The first original stays and the second leaves nothing.");
+            Check.Equal(WpdCaptureStageViewModel.OutputDoneNotice("A0_0001_A.jpg") + "\n" +
+                WpdCaptureStageViewModel.OriginalsNotWrittenText + WpdExportNamingViewModel.DestinationFullText, rig.Stage.Notice);
+            Check.True(rig.Saved.Count == 1 && rig.Naming.NextNumber == 2, "The one file that was written is listed and uses the number.");
+        }
+        Console.WriteLine("  wpd-export-destination a full destination is said for the saved originals");
+    }
+
+    // The count of saved files (#469) is the number of files saved in the session, not the length of the short list.
+    private static void SavedFileCountGoesOnPastTheRowsOfTheList()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-saved-count-");
+        var client = new FakeClient();
+        client.AcceptHello();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            var shell = new OperatorShellViewModel(new SimulationFoundationService(root.FullName), null, wpdCaptureStage: stage);
+            var said = new List<string>();
+            shell.PropertyChanged += (_, changed) =>
+            {
+                if (changed.PropertyName == nameof(OperatorShellViewModel.SavedFileCountText))
+                    said.Add(shell.SavedFileCountText);
+            };
+            var saved = stage.FileSaved ?? throw new InvalidOperationException("The shell does not listen for saved files.");
+            string PathOf(int number) => Path.Combine(root.FullName, $"A0_{number:0000}.jpg");
+
+            foreach (var none in new[] { string.Empty, "  ", "未実行" })
+                saved(none);
+            Check.Equal("このセッション 0 件", shell.SavedFileCountText);
+            Check.False(shell.HasSavedFiles, "Nothing is listed for a path that names no file.");
+
+            for (var number = 1; number <= 7; number++)
+            {
+                saved(PathOf(number));
+                Check.Equal($"このセッション {number} 件", shell.SavedFileCountText);
+                Check.Equal(Math.Min(number, 6), shell.SavedFiles.Count);
+            }
+            Check.True(shell.SavedFiles.Select(file => file.Path).SequenceEqual(Enumerable.Range(2, 6).Reverse().Select(PathOf)),
+                "The list keeps the latest six files, the newest first.");
+            Check.True(said.SequenceEqual(Enumerable.Range(1, 7).Select(number => $"このセッション {number} 件")),
+                "The screen is told of every new count.");
+
+            // A path whose row is still in the list is not counted again, in any letter case.
+            saved(PathOf(7));
+            saved(PathOf(2).ToUpperInvariant());
+            Check.Equal("このセッション 7 件", shell.SavedFileCountText);
+            Check.Equal(6, shell.SavedFiles.Count);
+            Check.Equal(7, said.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+        Console.WriteLine("  wpd-export-destination the count of saved files goes on past the six rows of the list");
     }
 }

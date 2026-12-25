@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.Storage;
 
 // The folder of an export since #458: a drive or a network share, a removable drive and a network share with a warning, the app's own
 // folders refused by any other name, and a write that is read back before it is given its name. Every folder here is a temporary one below
@@ -390,6 +392,106 @@ static partial class WpdExportNamingTests
         await ExpectFailureAsync(WpdExportFailure.OwnFolder, () => fixture.Service.PublishVerifiedIntoFolderAsync(
             Path.Combine(fixture.Directory, "A0CameraStitcher", "operator-wpd"), "a.jpg", Writes(bytes), bytes.Length, Sha(bytes)));
         Check.False(System.IO.Directory.EnumerateFileSystemEntries(folder).Any(), "Nothing is written for a refused argument.");
+    }
+
+    // #469: the two Windows codes of a full volume, read from the HRESULT of a failed write. Another code, or the same number outside
+    // the Win32 facility, is not a full volume.
+    internal static Task DestinationFullIsReadFromTheWin32CodeOfAWriteFailureAsync()
+    {
+        foreach (var (result, full) in new (uint Result, bool Full)[]
+                 {
+                     (0x80070070, true), (0x80070027, true),
+                     (0x80070026, false), (0x80070028, false), (0x8007006F, false), (0x80070071, false),
+                     (0x80070005, false), (0x80070020, false), (0x80070040, false),
+                     (0x80131620, false), (0x80130070, false), (0x80130027, false), (0x00000070, false), (0x00000027, false), (0, false),
+                 })
+        {
+            Check.True(WpdVerifiedExport.IsDiskFull(new IOException("synthetic", unchecked((int)result))) == full,
+                $"0x{result:X8} is{(full ? string.Empty : " not")} a full volume.");
+        }
+        Check.False(WpdVerifiedExport.IsDiskFull(new IOException("synthetic")), "A plain IOException is not a full volume.");
+        return Task.CompletedTask;
+    }
+
+    // #469: a write that meets a full volume, before its first byte, half-way or after the last one, is its own kind. Nothing is left
+    // (no staging file, no file of the name), the file that was there stays, no path is said, and the same name writes afterwards.
+    internal static async Task DestinationFullDuringTheWriteIsItsOwnKindAndLeavesNothingAsync()
+    {
+        using var fixture = await ExportFixture.CreateAsync();
+        var folder = fixture.MakeFolder(Marker + "-full");
+        byte[] kept = [1, 2, 3];
+        var keep = Path.Combine(folder, "keep.jpg");
+        File.WriteAllBytes(keep, kept);
+        byte[] bytes = [0xff, 0xd8, 9, 0xff, 0xd9];
+
+        foreach (var result in new uint[] { 0x80070070, 0x80070027 })
+        {
+            foreach (var writtenBytes in new[] { 0, 2, bytes.Length })
+            {
+                var exception = await CatchAsync(() => fixture.Service.PublishVerifiedIntoFolderAsync(folder, "full.jpg",
+                    async (stream, token) =>
+                    {
+                        await stream.WriteAsync(bytes.AsMemory(0, writtenBytes), token);
+                        throw new IOException("No room in " + folder, unchecked((int)result));
+                    }, bytes.Length, Sha(bytes)));
+                if (exception is not WpdExportException typed)
+                    throw new InvalidOperationException($"Expected a typed export failure, got {exception?.GetType().Name ?? "no exception"}.");
+                Check.Equal(WpdExportFailure.DestinationFull, typed.Failure);
+                Check.False(TextOf(typed).Contains(Marker, StringComparison.OrdinalIgnoreCase), "The failure says no path.");
+                Check.SequenceEqual(new[] { "keep.jpg" }, NamesIn(folder));
+                Check.SequenceEqual(kept, File.ReadAllBytes(keep));
+            }
+        }
+
+        var written = await fixture.Service.PublishVerifiedIntoFolderAsync(folder, "full.jpg", Writes(bytes), bytes.Length, Sha(bytes));
+        Check.SequenceEqual(bytes, File.ReadAllBytes(written));
+    }
+
+    // #469: an IOException that does not say the volume is full is the general kind, as before.
+    internal static async Task DestinationFullIsNotSaidForAnotherWriteFailureAsync()
+    {
+        using var fixture = await ExportFixture.CreateAsync();
+        var folder = fixture.MakeFolder("not-full");
+        byte[] bytes = [0xff, 0xd8, 9, 0xff, 0xd9];
+
+        foreach (var failure in new[]
+                 {
+                     new IOException("synthetic"),
+                     new IOException("synthetic", unchecked((int)0x80070005)),
+                     new IOException("synthetic", unchecked((int)0x80070020)),
+                     new IOException("synthetic", unchecked((int)0x80070040)),
+                     new IOException("synthetic", unchecked((int)0x80130070)),
+                 })
+        {
+            await ExpectFailureAsync(WpdExportFailure.Other, () => fixture.Service.PublishVerifiedIntoFolderAsync(folder, "a.jpg",
+                (_, _) => throw failure, bytes.Length, Sha(bytes)));
+            Check.False(System.IO.Directory.EnumerateFileSystemEntries(folder).Any(), "A failed write leaves nothing.");
+        }
+    }
+
+    // #469: making the staging file and naming it cannot meet a full volume without one, and the export has no seam for their codes, so
+    // the function that picks the kind from the Windows code is asked directly. The two places that call it are not run by this test.
+    internal static Task DestinationFullIsSaidForTheWindowsCodesOfStagingAndNamingAsync()
+    {
+        var method = typeof(WpdVerifiedExport).GetMethod("FailureOfError", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The function that picks the kind from the Windows code is not there.");
+        WpdExportFailure KindOf(WindowsDurableFilePublisher.ExportFolderProblem problem, int code) =>
+            (WpdExportFailure)method.Invoke(null, [problem, code])!;
+
+        foreach (var code in new[] { 39, 112 })
+        {
+            foreach (var problem in Enum.GetValues<WindowsDurableFilePublisher.ExportFolderProblem>())
+                Check.Equal(WpdExportFailure.DestinationFull, KindOf(problem, code));
+        }
+
+        // Every other code keeps the kind of the folder's table.
+        foreach (var code in new[] { 0, 1, 2, 5, 32, 38, 40, 80, 111, 113, 183 })
+        {
+            var problem = WindowsDurableFilePublisher.ProblemOfError(code);
+            Check.Equal(WpdVerifiedExport.FailureOf(problem), KindOf(problem, code));
+        }
+        Check.Equal(WpdExportFailure.ReparsePoint, KindOf(WindowsDurableFilePublisher.ExportFolderProblem.ReparsePoint, 0));
+        return Task.CompletedTask;
     }
 
     private static async Task ExpectRefusedEverywhereAsync(ExportFixture fixture, string folder, WpdExportFailure expected)

@@ -1819,7 +1819,11 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public bool HasSavedFiles => SavedFiles.Count > 0;
 
-    public string SavedFileCountText => $"このセッション {SavedFiles.Count} 件";
+    // The rows above are a short list of the latest files; this counts every file saved in the session (#469: the text showed the
+    // length of the list and stood still at its cap from the next save on).
+    private int _savedFileCount;
+
+    public string SavedFileCountText => $"このセッション {_savedFileCount} 件";
 
     private void RecordSavedFile(string path)
     {
@@ -1834,6 +1838,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         }
 
         SavedFiles.Insert(0, new SavedFileViewModel(DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), path));
+        _savedFileCount++;
         while (SavedFiles.Count > MaxSavedFileRows)
         {
             SavedFiles.RemoveAt(SavedFiles.Count - 1);

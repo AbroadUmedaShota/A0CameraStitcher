@@ -59,8 +59,7 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
     {
         Validate(record);
         using var lease = AcquireLease();
-        if (_wpdPairs && Directory.EnumerateFiles(_root, "*.partial").Any())
-            throw new InvalidDataException("Incomplete review metadata requires inspection.");
+        // #469: a temporary file that an earlier write left behind does not stop this write (see RefuseIncompleteMetadata).
         var path = RecordPath(record.ResultId);
         if (File.Exists(path))
         {
@@ -128,12 +127,22 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
         return ReadOneAsync(WpdPairRevision.ResultIdOf(runId, revision), cancellationToken);
     }
 
+    // A write that stopped half-way leaves its temporary file; it is kept for diagnosis and never deleted here. In the WPD pair store
+    // (#469) that file stops nothing: it is never read, and the record itself is replaced in one step, so the record holds the state
+    // before the write or the state after it. One failed write (a full disk, a forced end) used to make every later composite
+    // unreadable and unexportable, also after a restart. The other stores keep refusing until the file has been looked at. LoadAsync and
+    // QueryReadOnlyAsync, which list a whole folder, still refuse in every store; the pair store's service calls neither.
+    private void RefuseIncompleteMetadata()
+    {
+        if (!_wpdPairs && Directory.EnumerateFiles(_root, "*.partial").Any())
+            throw new InvalidDataException("Incomplete review metadata requires inspection.");
+    }
+
     private async Task<OperatorReviewRecord> ReadOneAsync(string resultId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var lease = AcquireExistingLease(FileAccess.Read);
-        if (Directory.EnumerateFiles(_root, "*.partial").Any())
-            throw new InvalidDataException("Incomplete review metadata requires inspection.");
+        RefuseIncompleteMetadata();
         var path = RecordPath(resultId);
         if (!File.Exists(path)) throw new FileNotFoundException("Review record is unavailable.");
         var record = await ReadAsync(path, cancellationToken).ConfigureAwait(false);
@@ -152,8 +161,7 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
         Validate(expected);
         if (expected.State != "Pending") throw new InvalidDataException("Only Pending reviews can be accepted.");
         using var lease = AcquireExistingLease();
-        if (Directory.EnumerateFiles(_root, "*.partial").Any())
-            throw new InvalidDataException("Incomplete review metadata requires inspection.");
+        RefuseIncompleteMetadata();
         var path = RecordPath(expected.ResultId);
         if (!File.Exists(path)) throw new FileNotFoundException("Expected Pending review is unavailable.");
         var current = await ReadAsync(path, cancellationToken).ConfigureAwait(false);

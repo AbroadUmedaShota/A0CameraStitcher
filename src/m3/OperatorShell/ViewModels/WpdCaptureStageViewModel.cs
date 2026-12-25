@@ -4044,6 +4044,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             NotifyControls();
         }
 
+        // #469: a file written through the dialog is a saved file too; it used to be left out of the session's list and count.
+        if (written)
+            FileSaved?.Invoke(destination);
+
         // The mark goes with the version that was written, not with one the screen may have taken since.
         if (written && ReferenceEquals(_verifiedReview, displayed))
         {
@@ -4082,6 +4086,12 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         {
             // The file was chosen in one of the app's own folders: nothing was written, and the sentence says why.
             _notice = WpdExportNamingViewModel.OwnFolderExportText;
+            return false;
+        }
+        catch (WpdExportException exception) when (exception.Failure == WpdExportFailure.DestinationFull)
+        {
+            // #469: the drive of the chosen file has no room left: nothing of that name was made, and the sentence says what to do.
+            _notice = WpdExportNamingViewModel.DestinationFullSaveText;
             return false;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)

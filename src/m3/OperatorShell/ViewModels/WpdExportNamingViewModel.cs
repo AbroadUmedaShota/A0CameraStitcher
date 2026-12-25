@@ -43,6 +43,11 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     // of the name is never made then.
     internal const string NotVerifiedText = "書いたファイルを読み直したところ、中身が合いませんでした。その名前のファイルは作っていません。もう一度［出力する］を押してください";
     internal const string TimedOutText = "時間内に書き終わりませんでした。その名前のファイルは作っていません。保存先を確かめて、もう一度［出力する］を押してください";
+    // #469: the write stopped because the destination's drive has no room left. Nothing of that name was made. The sentence follows the
+    // press's own "could not be written" sentence, so it does not say that again.
+    internal const string DestinationFullText = "保存先の空きが足りません。その名前のファイルは作っていません。保存先の空きを増やすか、［変更］で別の保存先を選んでから、もう一度［出力する］を押してください";
+    // The same for the ［書き出す］ press, whose file is chosen in a dialog.
+    internal const string DestinationFullSaveText = "保存先の空きが足りないため、書き出せませんでした。その名前のファイルは作っていません。保存先の空きを増やすか、別の保存先を選んでから、もう一度［書き出す］を押してください";
     // The warnings under the folder row (#458). None of them stops the output.
     internal const string RemovableWarningText = "保存先は取り外せるドライブです。出力が終わるまで抜かないでください";
     internal const string NetworkWarningText = "保存先はネットワークの先です。つながりが切れると出力できません";
@@ -405,6 +410,7 @@ public sealed class WpdExportNamingViewModel : ObservableObject
         WpdExportFailure.NotVerified => NotVerifiedText,
         WpdExportFailure.TimedOut => TimedOutText,
         WpdExportFailure.ThisComputerShare => ThisComputerShareText,
+        WpdExportFailure.DestinationFull => DestinationFullText,
         _ => WpdCaptureStageViewModel.SaveUnavailable,
     };
 

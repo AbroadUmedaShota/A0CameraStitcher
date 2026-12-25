@@ -126,6 +126,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export destination failures name no path (#458)", WpdExportNamingTests.DestinationFailuresNameNoPathAsync),
     ("WPD export destination warns about removable and network folders and still writes (#458)", WpdExportNamingTests.DestinationWarnsAboutRemovableAndNetworkFoldersAndStillWritesAsync),
     ("WPD export destination shared entry checks its arguments (#458)", WpdExportNamingTests.DestinationSharedEntryChecksItsArgumentsAsync),
+    ("WPD export destination reads a full volume from the Windows code of a write failure (#469)", WpdExportNamingTests.DestinationFullIsReadFromTheWin32CodeOfAWriteFailureAsync),
+    ("WPD export destination that is full during the write is its own kind and leaves nothing (#469)", WpdExportNamingTests.DestinationFullDuringTheWriteIsItsOwnKindAndLeavesNothingAsync),
+    ("WPD export destination is not called full for another write failure (#469)", WpdExportNamingTests.DestinationFullIsNotSaidForAnotherWriteFailureAsync),
+    ("WPD export destination is full for the Windows codes of the staging file and the naming (#469)", WpdExportNamingTests.DestinationFullIsSaidForTheWindowsCodesOfStagingAndNamingAsync),
+    ("WPD review record left half-written stops no save, read or acceptance of the pair store (#469)", WpdPairReviewRevisionTests.ALeftoverTemporaryRecordStopsNothingInThePairStoreAsync),
+    ("A review record left half-written still refuses in the stores that are not the pair store (#469)", WpdPairReviewRevisionTests.ALeftoverTemporaryRecordStillRefusesInTheOtherStoresAsync),
     ("WPD display preferences have the fixed defaults and bring every number into range (#459)", WpdDisplayPreferencesStoreTests.DefaultsAndClampingAreFixedAsync),
     ("WPD display preferences round trip and are replaced in one step (#459)", WpdDisplayPreferencesStoreTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
     ("WPD display preferences that are not exactly right read as the default (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
@@ -328,7 +334,8 @@ var failures = new List<string>();
 if (args.SequenceEqual(new[] { "--review-store" }))
 {
     tests = tests.Where(test => test.Run == OperatorReviewPersistenceAsync ||
-        test.Run == OperatorReviewRejectionsAsync).ToArray();
+        test.Run == OperatorReviewRejectionsAsync ||
+        test.Run.Method.Name.StartsWith("ALeftoverTemporaryRecord", StringComparison.Ordinal)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 {
