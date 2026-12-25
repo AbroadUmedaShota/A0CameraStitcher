@@ -1300,7 +1300,8 @@ void TestSourceBoundaries(const fs::path& source) {
         std::string::npos, "the product boundary hands the return press and its seen serial to the stage 2 session");
     // The room on the disk (#469): the product asks the store for the free room of the disk that holds the capture records. Without this line
     // the session asks nothing, says nothing and takes every press, also with a full disk.
-    Check(product_body.find("boundaries.capture_room = [root] { return record_store::RecordVolumeFreeBytes(root); };") != std::string::npos,
+    // The line is looked for from its first column on, so that a line that was turned into a comment is not taken for it.
+    Check(product_body.find("\n    boundaries.capture_room = [root] { return record_store::RecordVolumeFreeBytes(root); };") != std::string::npos,
         "the product boundary asks the store for the free room of the capture records' disk");
     // "自動調整" the same way: the stage 2 session's button with the serial the press carries, judged by the stage 2 session's own word on whether an
     // estimate can be asked for; and the capture's rows name the button exactly when the stage 2 session has the entrance of the estimate.
@@ -3717,6 +3718,9 @@ void TestRecalibrationSession() {
     // The shot of the mat: begun through the capture path, which stops Live first.
     Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, 6).success && frozen && !probe.shot_refusal &&
         live.stop_count == 2, "the shot of the mat is begun through the capture path");
+    Check(std::count(room_lines.begin() + static_cast<std::ptrdiff_t>(lines_before) + 1, room_lines.end(),
+            std::string("capture_pair stage=room outcome=low")) == 1,
+        "the log says once that the shot went on with little room");
     live.finish_live_close = true;
     for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !probe.ended && WpdAgentStillClock::now() < end;) {
         dispatcher.Tick();

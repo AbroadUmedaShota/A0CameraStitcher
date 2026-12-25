@@ -7311,6 +7311,27 @@ void TransferCopyStaysPastTheDeadlineAndAtTheEnd() {
         Check(there(0) && there(1) && TransferLines(rig.lines) == Lines{line("CAM-B", "kept reason=original_differs")},
             "a body that was not published is not looked at, and an original that is not the recorded one keeps its copy");
     }
+    // The copy of one body holds other bytes of the same length, and the original of the other body is no longer there: each copy stays, as
+    // it is, and the log says which is which.
+    {
+        const auto scene = make();
+        auto other = rig.body[0].jpeg;
+        other.back() = static_cast<decltype(other)::value_type>(other.back() ^ 0x5a);
+        {
+            std::ofstream copy(TransferCopyOf(rig, rig.last_run, 0), std::ios::binary | std::ios::trunc);
+            copy.write(reinterpret_cast<const char*>(other.data()), static_cast<std::streamsize>(other.size()));
+            copy.flush();
+            Check(copy.good(), "the copy of the test is written again with other bytes");
+        }
+        const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[1] + "/original.jpg");
+        fs::rename(original, original.parent_path() / "moved-away.jpg");
+        WpdAgentStillCaptureControl control;
+        retire(scene, std::chrono::seconds{30}, control);
+        Check(synthetic::ReadBytes(TransferCopyOf(rig, rig.last_run, 0)) == other && synthetic::ReadBytes(TransferCopyOf(rig, rig.last_run, 1)) == rig.body[1].jpeg,
+            "a copy with other bytes and a copy whose original is gone both stay, byte for byte");
+        Check(TransferLines(rig.lines) == Lines{line("CAM-A", "kept reason=transfer_differs"), line("CAM-B", "kept reason=original_missing")},
+            "the log says for each copy why it stayed");
+    }
 }
 
 // T3: the census of what a capture hands to the transport of the bodies. Every entry of the trace is one operation, "<tag>:<opcode>" with

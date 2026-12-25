@@ -491,6 +491,19 @@ static partial class WpdExportNamingTests
             Check.Equal(WpdVerifiedExport.FailureOf(problem), KindOf(problem, code));
         }
         Check.Equal(WpdExportFailure.ReparsePoint, KindOf(WindowsDurableFilePublisher.ExportFolderProblem.ReparsePoint, 0));
+
+        // The two places are read in the source instead: the making of the staging file and the naming each hand their Windows code to
+        // that function, and nothing else calls it. A place that went back to the table of the folder alone would be seen here.
+        var source = File.ReadAllText(Path.Combine(WpdCameraAgentProtocolV3Tests.FindRepositoryRoot(),
+            "src", "m3", "Foundation", "Transactions", "WpdVerifiedExport.cs"));
+        Check.True(source.Contains(
+                "throw Fail(FailureOfError(WindowsDurableFilePublisher.ProblemOfError(win32.NativeErrorCode), win32.NativeErrorCode),",
+                StringComparison.Ordinal),
+            "The making of the staging file picks the kind from its Windows code.");
+        Check.True(source.Contains(
+                "throw Fail(FailureOfError(exception.Problem, exception.Win32Error), exception.Win32Error);", StringComparison.Ordinal),
+            "The naming picks the kind from its Windows code.");
+        Check.Equal(3, source.Split("FailureOfError(", StringSplitOptions.None).Length - 1);
         return Task.CompletedTask;
     }
 
