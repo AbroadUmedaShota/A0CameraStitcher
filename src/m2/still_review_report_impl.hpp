@@ -396,7 +396,7 @@ SavedFixedCompositeLens ReadFixedCompositeLens(const ReviewValue& value){
     }
     const auto& raster=ReviewAt(value,"raster");ReviewFields(raster,{"regionUm","dpi","widthPixels","heightPixels"});
     const auto& region=ReviewAt(raster,"regionUm");ReviewFields(region,{"left","top","right","bottom"});
-    const auto um=[&](const char* field){return static_cast<std::int64_t>(ReviewSigned(ReviewAt(region,field),0,static_cast<int>(kLensRegionUmMaximum)));};
+    const auto um=[&](const char* field){return static_cast<std::int64_t>(ReviewSigned(ReviewAt(region,field),-static_cast<int>(kLensRegionUmMaximum),static_cast<int>(kLensRegionUmMaximum)));};
     const auto left=um("left"),top=um("top"),right=um("right"),bottom=um("bottom");
     f.raster=render::OutputRaster{render::DocumentRegionUm{left,top,right,bottom},static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"dpi"),65535)),
         static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"widthPixels"),render::kMaximumImageDimension)),static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"heightPixels"),render::kMaximumImageDimension))};

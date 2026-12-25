@@ -282,9 +282,15 @@ void Calibration(Reader& reader, const JsonValue& value, State& state) {
     }
 }
 
-void Geometry(const State& state, const OutputRaster& raster) {
+// `beyond_sheet`: the region may reach beyond the sheet, by at most one sheet on every side (#470). Only the reading in sides allows it: the
+// range of a fixed composite condition is decided from what the two cameras see, and they see past the sheet's edges. The approved profile's
+// own region and the tools that read camera_a as CAM-A stay inside the sheet.
+void Geometry(const State& state, const OutputRaster& raster, const bool beyond_sheet = false) {
     const auto& r = raster.region_um;
-    if (r.left < 0 || r.top < 0 || r.right > state.sheet_width * 1000 || r.bottom > state.sheet_height * 1000) Reject("output region outside sheet");
+    const double width = state.sheet_width * 1000, height = state.sheet_height * 1000;
+    if (beyond_sheet) {
+        if (r.left < -width || r.top < -height || r.right > 2 * width || r.bottom > 2 * height) Reject("output region outside sheet");
+    } else if (r.left < 0 || r.top < 0 || r.right > width || r.bottom > height) Reject("output region outside sheet");
     ValidateOutputRaster(raster);
     ValidateCameraProjection(*state.camera_a, raster);
     ValidateCameraProjection(*state.camera_b, raster);
@@ -455,7 +461,7 @@ bool RigProfileV2::CameraBLeft() const noexcept { return data_->state.camera_b_l
 DocumentRenderParameters RigProfileV2::ValidateCalibrationForEvaluationInSides(const OutputRaster& raster, const Resampling kernel) const {
     const auto& state = data_->state;
     if (state.approved || !state.calibrated) Reject("calibrated draft required for evaluation");
-    Kernel(kernel); Geometry(state, raster);
+    Kernel(kernel); Geometry(state, raster, true);
     if (state.camera_b_left) return {raster, *state.camera_b, *state.camera_a, *state.layout, kernel};
     return {raster, *state.camera_a, *state.camera_b, *state.layout, kernel};
 }

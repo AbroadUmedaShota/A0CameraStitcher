@@ -162,6 +162,15 @@ void TestUseAndGeometry(const std::string& approved, const std::string& draft, c
     const auto template_profile = RigProfileV2::Parse(blank);
     Rejects([&] { (void)template_profile.ValidateCalibrationForEvaluation(evaluation, Resampling::bilinear); }, "Template has no usable calibration");
     Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluation({{0, 0, 1200000, 10000}, 180, 8504, 71}, Resampling::bilinear); }, "External raster cannot extend beyond sheet");
+    Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluation({{-10000, 0, 0, 10000}, 180, 71, 71}, Resampling::bilinear); }, "External raster cannot begin left of the sheet");
+    Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluation({{0, -10000, 10000, 0}, 180, 71, 71}, Resampling::bilinear); }, "External raster cannot begin above the sheet");
+    // The reading in sides (a fixed composite condition's range, #470) may reach beyond the sheet, by one sheet at most.
+    Check(calibrated.ValidateCalibrationForEvaluationInSides({{-10000, -10000, 0, 0}, 180, 71, 71}, Resampling::bilinear).raster.region_um.top == -10000,
+        "The reading in sides takes a raster that begins before the sheet");
+    Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluationInSides({{-1190000, 0, -1180000, 10000}, 180, 71, 71}, Resampling::bilinear); },
+        "The reading in sides refuses a raster more than one sheet to the left");
+    Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluationInSides({{0, -1190000, 10000, -1180000}, 180, 71, 71}, Resampling::bilinear); },
+        "The reading in sides refuses a raster more than one sheet above");
     Rejects([&] { (void)calibrated.ValidateCalibrationForEvaluation({{0, 0, 10000, 10000}, 180, 72, 71}, Resampling::bilinear); }, "External raster must obey exact ceil arithmetic");
     RejectMutation(approved, [](auto& value) { SetNumber(Field(Field(value, "outputRaster"), "widthPixels"), "8425"); }, "Approved ceil arithmetic checked at parse");
     RejectMutation(approved, [](auto& value) { SetNumber(Field(Field(Field(value, "outputRaster"), "regionMm"), "right"), "1190"); }, "Approved raster stays inside sheet");

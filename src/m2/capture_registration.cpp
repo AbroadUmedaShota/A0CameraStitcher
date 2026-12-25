@@ -631,8 +631,9 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
     const auto& raster=At(v,"raster");Fields(raster,{"regionUm","dpi","widthPixels","heightPixels"});
     const auto& region=At(raster,"regionUm");Fields(region,{"left","top","right","bottom"});
     constexpr std::int64_t kUm=1'000'000'000;
-    r.raster=render::OutputRaster{render::DocumentRegionUm{ReadSigned(At(region,"left"),0,kUm),ReadSigned(At(region,"top"),0,kUm),ReadSigned(At(region,"right"),0,kUm),
-        ReadSigned(At(region,"bottom"),0,kUm)},static_cast<std::uint32_t>(ReadUnsigned(At(raster,"dpi"),65535)),
+    // An edge may lie before the origin: a range that reaches beyond the sheet (#470).
+    r.raster=render::OutputRaster{render::DocumentRegionUm{ReadSigned(At(region,"left"),-kUm,kUm),ReadSigned(At(region,"top"),-kUm,kUm),ReadSigned(At(region,"right"),-kUm,kUm),
+        ReadSigned(At(region,"bottom"),-kUm,kUm)},static_cast<std::uint32_t>(ReadUnsigned(At(raster,"dpi"),65535)),
         static_cast<std::uint32_t>(ReadUnsigned(At(raster,"widthPixels"),render::kMaximumImageDimension)),static_cast<std::uint32_t>(ReadUnsigned(At(raster,"heightPixels"),render::kMaximumImageDimension))};
     try{render::ValidateOutputRaster(r.raster);}catch(const std::invalid_argument&){Reject("raster");}
     const auto& seam=At(v,"seam");Fields(seam,{"column","origin"});

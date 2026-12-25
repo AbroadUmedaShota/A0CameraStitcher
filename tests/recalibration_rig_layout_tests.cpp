@@ -37,6 +37,7 @@
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "grid_sheet_scene.hpp"
 #include "rig_turn_cases.hpp"
 
@@ -1181,8 +1182,9 @@ void DrawingStartWholePath(){
 // Each camera of the turn rig covers 736 mm x 491.2 mm of the table (7360 x 4912 pixels at 10 pixels to the millimetre) about its principal
 // point (X = 620 mm for CAM-A, 680 mm for CAM-B, Y = 240 mm): X from 252 to 988 mm (A) or from 312 to 1048 mm (B), and Y from -5.6 to 485.6 mm.
 // Turned a quarter it covers 491.2 mm x 736 mm: X from 374.4 to 865.6 mm (A) or from 434.4 to 925.6 mm (B), and Y from -128 to 608 mm.
-// Revision 1's raster is the rows from 100 to 260 mm. The left edge is put 5 mm and two pixels inside the left camera's first column
-// (kRasterAnewLeftMarginMm). The right camera's sides come in by its pose range (10 mm, 2 degrees and 5 % about a centre at most 368 mm away,
+// Revision 1's raster is the rows from 100 to 260 mm. A camera sees a point 24 raw pixels (2.4 mm here) inside every side of its sensor
+// (kRasterAnewSensorEdgePx), and the left edge is put 5 mm and two pixels inside the left camera's first seen column (kRasterAnewLeftMarginMm):
+// 7.6 mm inside the side of its cover. The right camera's sides come in by its pose range (10 mm, 2 degrees and 5 % about a centre at most 368 mm away,
 // and the tilt): by less than 60 mm. Every number in the checks is worked out by hand from these matrices; none is a measured value.
 constexpr std::int64_t kSheetWidthUm=1189000,kSheetHeightUm=841000;   // the fixture profile's documentPlane (A0, landscape)
 constexpr double kPoseRangeComesInMm=60.0;
@@ -1194,12 +1196,13 @@ bool SeenBy(const render::OutputToCamera& map,std::uint32_t x,std::uint32_t y){
     return std::isfinite(raw.x) && std::isfinite(raw.y) && raw.x>=0.0 && raw.y>=0.0 &&
         raw.x<static_cast<double>(a0::m2::kD810SensorWidthPixels) && raw.y<static_cast<double>(a0::m2::kD810SensorHeightPixels);
 }
-// What a range decided anew has to hold (A3): it is inside the sheet; with the cameras of its own profile, every pixel up to the seam is seen
-// by the left camera and every pixel from the seam on by the right one (the four edges in full, the inside on every fifth row and column);
-// and the creation check holds for the record, with the design constants of layer 2 that the calibration gives it.
+// What a range decided anew has to hold (A3): it is inside what the two cameras see, which may be beyond the sheet (it is not held at the
+// sheet's edges; the profile reads a range up to one sheet beyond the sheet): with the cameras of its own profile, every pixel up to the seam
+// is seen by the left camera and every pixel from the seam on by the right one (the four edges in full, the inside on every fifth row and
+// column); and the creation check holds for the record, with the design constants of layer 2 that the calibration gives it.
 void CheckRangeAnew(const m2e::FixedCompositeConditionV3& condition,const std::string& profile_bytes,const std::string& what){
     const auto& r=condition.raster;
-    CHECK(r.region_um.left>=0 && r.region_um.top>=0 && r.region_um.right<=kSheetWidthUm && r.region_um.bottom<=kSheetHeightUm);
+    CHECK(r.region_um.left>=-kSheetWidthUm && r.region_um.top>=-kSheetHeightUm && r.region_um.right<=2*kSheetWidthUm && r.region_um.bottom<=2*kSheetHeightUm);
     const auto binding=m2e::BindFixedCompositeProfileV3(condition,profile_bytes,kHash);
     const auto left=render::DocumentOutputToCamera(r,binding.parameters.camera_a),right=render::DocumentOutputToCamera(r,binding.parameters.camera_b);
     const std::uint32_t seam=condition.seam.column;
@@ -1244,6 +1247,21 @@ void ViewRangeAsBefore(){
         CHECK(!rc::RasterIsDecidedAnew(layout,n,defaults.raster,defaults.seam));
         CHECK(same(layout,defaults.raster,defaults.seam));
     }
+    // A range that is not decided anew stays inside the sheet, or inside the revision on disk where that one already lies beyond the sheet
+    // (the provisional condition of such a range is refused with "profile-over-raster" otherwise, as it was before a range could leave the sheet).
+    {
+        const auto& in=s.loaded.condition.raster;   // 560 to 740 mm, the rows from 100 to 260 mm
+        const auto at=[&](std::int64_t left,std::int64_t top,std::int64_t right,std::int64_t bottom){auto r=in;r.region_um=render::DocumentRegionUm{left,top,right,bottom};return r;};
+        CHECK(rc::RasterWithinSheetOrParent(in,in,s.profile) && rc::RasterWithinSheetOrParent(at(0,0,kSheetWidthUm,kSheetHeightUm),in,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(at(560000,100000,kSheetWidthUm+1,260000),in,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(at(560000,100000,740000,kSheetHeightUm+1),in,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(at(-1,100000,740000,260000),in,s.profile) && !rc::RasterWithinSheetOrParent(at(560000,-1,740000,260000),in,s.profile));
+        const auto beyond=at(-5000,-128000,kSheetWidthUm+2000,kSheetHeightUm+3000);   // a revision whose range was decided anew
+        CHECK(rc::RasterWithinSheetOrParent(beyond,beyond,s.profile) && rc::RasterWithinSheetOrParent(at(-5000,-128000,740000,260000),beyond,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(at(-5001,-128000,740000,260000),beyond,s.profile) && !rc::RasterWithinSheetOrParent(at(0,-128001,740000,260000),beyond,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(at(0,0,kSheetWidthUm+2001,260000),beyond,s.profile) && !rc::RasterWithinSheetOrParent(at(0,0,740000,kSheetHeightUm+3001),beyond,s.profile));
+        CHECK(!rc::RasterWithinSheetOrParent(in,in,"not a profile"));
+    }
     // A quarter turn with the raster kept or the seam kept: the calibration's own rules are not the ones asked, and nothing is decided anew.
     const auto quarter=Placed(A,1,B,1);
     const std::array<std::pair<rc::RasterPlacement,rc::SeamPlacement>,3> kept{{{rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous},
@@ -1262,8 +1280,10 @@ void ViewRangeAsBefore(){
 }
 
 // A1 and A3: the view's range on a placement with a camera turned a quarter. `left_mm` is where the left edge is put, `right_mm` and `bottom_mm`
-// where the cover of the cameras ends, and `top_most_mm` the furthest down that the top edge may be (0 is the top of the sheet).
-struct AnewEdges {double left_mm,right_mm,bottom_mm,top_most_mm;};
+// where the cover of the cameras ends, `top_mm` where the cover of both begins (negative: above the sheet's top edge, which is 0), and
+// `top_comes_in_mm` by how much the top edge may lie below that at most (the right camera's pose range where its side is the one that ends
+// the rows, two pixels and a rounding where the left camera's is).
+struct AnewEdges {double left_mm,right_mm,bottom_mm,top_mm,top_comes_in_mm;};
 void ViewRangeDecidedAnew(const std::string& tag,const m2e::RigPlacement& layout,const AnewEdges& expect){
     std::cout<<"#470, the range of the view decided anew, "<<tag<<": "<<m2e::RigLayoutLogFields(layout)<<"\n";
     const auto s=MakeTurnRigSettings("view-anew-"+tag);
@@ -1288,14 +1308,40 @@ void ViewRangeDecidedAnew(const std::string& tag,const m2e::RigPlacement& layout
     CHECK(made.provisional_sha256!=start.condition->provisional_sha256 && made.provisional_sha256.size()==64);
     CHECK(made.parent_sha256==s.loaded.file_sha256 && m2e::PlacementOfCondition(condition)==layout);
     CHECK(condition.seam.origin==m2e::FixedSeamOrigin::band_center_provisional);
-    // It reaches above and below revision 1's rows: from the top that the cameras see (the sheet's own top where they see above it) to where
-    // their cover ends at the bottom, and from 5 mm inside the left camera's cover to the right camera's right side.
+    // It reaches above and below revision 1's rows: from the top that both cameras see (above the sheet's own top edge where they see that)
+    // to where their cover ends at the bottom, and from 5 mm inside the left camera's cover to the right camera's right side.
     CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
-    CHECK(MmOfUm(r.region_um.top)<expect.top_most_mm);
+    CHECK(MmOfUm(r.region_um.top)>=expect.top_mm-0.1 && MmOfUm(r.region_um.top)<expect.top_mm+expect.top_comes_in_mm);
     CHECK(MmOfUm(r.region_um.bottom)>expect.bottom_mm-kPoseRangeComesInMm && MmOfUm(r.region_um.bottom)<=expect.bottom_mm+0.1);
     CHECK(std::abs(MmOfUm(r.region_um.left)-expect.left_mm)<2.0);
     CHECK(MmOfUm(r.region_um.right)>expect.right_mm-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=expect.right_mm+0.1);
     CheckRangeAnew(condition,made.profile_bytes,"the view's range of "+tag);
+    // The joined live view can be planned over the range, with the nominal S and the pictures turned as the placement says: no output pixel
+    // falls outside both turned live frames (a camera sees a point only kRasterAnewSensorEdgePx inside its sensor's sides).
+    {
+        const auto plan=PlanFixedPreviewV3(*made.loaded,m2e::SideTurnsOf(layout),640,424);
+        if(plan.skip)std::cerr<<"  the live plan over the range of "<<tag<<" is refused: "<<plan.detail<<'\n';
+        CHECK(!plan.skip);
+    }
+    // Once: the narrower base (not beyond the sheet's right edge, no guard around the sensor), which the calibration and the view fall back
+    // to, still gives a range that begins above the sheet's top edge; and the rows that both cameras see are told for the log (2.4 mm inside
+    // the cover at the top and at the bottom).
+    if(tag=="a1-b1"){
+        const m2e::LayerTwoStrainDesignV3 layer_two{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
+        const auto& bound=made.loaded->profile;
+        rc::RangeAnewSeen seen{};
+        const auto narrow=rc::ProposeRasterAnewForCameras(condition,bound,made.profile_bytes,bound.parameters.camera_a,bound.parameters.camera_b,
+            rc::kRasterAnewLeftMarginMm,layer_two,rc::AnewBase::right_in_sheet,&seen);
+        CHECK(narrow.has_value());
+        if(narrow){
+            std::cout<<"  from the narrower base: raster mm left="<<MmOfUm(narrow->region_um.left)<<" top="<<MmOfUm(narrow->region_um.top)<<" right="
+                     <<MmOfUm(narrow->region_um.right)<<" bottom="<<MmOfUm(narrow->region_um.bottom)<<"\n";
+            CHECK(narrow->region_um.right<=kSheetWidthUm && narrow->dpi==r.dpi);
+            CHECK(MmOfUm(narrow->region_um.top)>=expect.top_mm-0.1 && MmOfUm(narrow->region_um.top)<expect.top_mm+expect.top_comes_in_mm);
+            CHECK(MmOfUm(narrow->region_um.bottom)>expect.bottom_mm-kPoseRangeComesInMm && MmOfUm(narrow->region_um.bottom)<=expect.bottom_mm+0.1);
+        }
+        CHECK(std::abs(seen.top_mm-(expect.top_mm+2.4))<0.5 && std::abs(seen.bottom_mm-(expect.bottom_mm-2.4))<0.5);
+    }
     // The same input makes the same condition.
     const auto again=m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
     CHECK(again.condition.has_value() && again.condition && again.condition->provisional_sha256==made.provisional_sha256);
@@ -1387,8 +1433,10 @@ void QuarterTurnChain(){
     CHECK(m2e::PlacementOfCondition(third_candidate->condition)==layout);
     CHECK(HasLine(again.outcome->log_lines,"recalibration_mat_range anew=1 fallback=-"));
     CHECK(third.dpi==second.dpi && third.region_um.top<second.region_um.top && third.region_um.bottom>second.region_um.bottom);
-    CHECK(MmOfUm(third.region_um.top)<2.0 && MmOfUm(third.region_um.bottom)>608.0-kPoseRangeComesInMm && MmOfUm(third.region_um.bottom)<=608.1);
-    CHECK(std::abs(MmOfUm(third.region_um.left)-379.6)<2.0 && MmOfUm(third.region_um.right)>925.6-kPoseRangeComesInMm && MmOfUm(third.region_um.right)<=925.7);
+    // The turned cameras see from 128 mm above the sheet's top edge: the range begins there (less the right camera's pose range), not at 0.
+    CHECK(MmOfUm(third.region_um.top)>=-128.1 && MmOfUm(third.region_um.top)<kPoseRangeComesInMm-128.0);
+    CHECK(MmOfUm(third.region_um.bottom)>608.0-kPoseRangeComesInMm && MmOfUm(third.region_um.bottom)<=608.1);
+    CHECK(std::abs(MmOfUm(third.region_um.left)-382.0)<2.0 && MmOfUm(third.region_um.right)>925.6-kPoseRangeComesInMm && MmOfUm(third.region_um.right)<=925.7);
     CHECK(SameRaster(third,third_candidate->binding.parameters.raster));
     CheckRangeAnew(third_candidate->condition,third_candidate->profile_bytes,"the second calibration");
     {
@@ -1410,8 +1458,11 @@ void QuarterTurnChain(){
     CHECK(m2e::PlacementOfCondition(fourth_candidate->condition)==m2e::RigPlacement{});
     CHECK(HasLine(back.outcome->log_lines,"recalibration_mat_range anew=1 fallback=-"));
     // The upright cameras see the rows down to 485.6 mm only (B's top side comes in by its pose range), and X from 252 mm (A) to 1048 mm (B).
-    CHECK(MmOfUm(fourth.region_um.top)<kPoseRangeComesInMm-5.6 && MmOfUm(fourth.region_um.bottom)>485.6-kPoseRangeComesInMm && MmOfUm(fourth.region_um.bottom)<=485.7);
-    CHECK(std::abs(MmOfUm(fourth.region_um.left)-257.2)<2.0 && MmOfUm(fourth.region_um.right)>1048.0-kPoseRangeComesInMm && MmOfUm(fourth.region_um.right)<=1048.1);
+    // (the revision before it, number 3, has a top edge above the sheet: it was written and read back for this run.)
+    CHECK(s3->loaded.condition.raster.region_um.top<0 && s3->loaded.condition.raster.region_um.top==third.region_um.top);
+    CHECK(MmOfUm(fourth.region_um.top)>=-5.7 && MmOfUm(fourth.region_um.top)<kPoseRangeComesInMm-5.6);
+    CHECK(MmOfUm(fourth.region_um.bottom)>485.6-kPoseRangeComesInMm && MmOfUm(fourth.region_um.bottom)<=485.7);
+    CHECK(std::abs(MmOfUm(fourth.region_um.left)-259.6)<2.0 && MmOfUm(fourth.region_um.right)>1048.0-kPoseRangeComesInMm && MmOfUm(fourth.region_um.right)<=1048.1);
     CheckRangeAnew(fourth_candidate->condition,fourth_candidate->profile_bytes,"the calibration back upright");
     {
         const auto cut=cut_of(back);
@@ -1419,8 +1470,10 @@ void QuarterTurnChain(){
     }
 }
 
-// A4 and A10: no range can be decided anew, and the path runs again with the rows of the revision before. At 400 DPI the whole sheet has more
-// pixels than a raster may have (18725 x 13244, over render::kMaximumDecodedPixels), so that the range decided anew does not exist; the
+// A4 and A10: no range can be decided anew, and the path runs again with the rows of the revision before. At 600 DPI the part of the plane
+// that the two turned cameras can see at all has more pixels than a raster may have (render::kMaximumDecodedPixels), with the guard around
+// the sensor (796.8 mm x 1104 mm, 18822 x 26078) and without it (551.2 mm x 736 mm, 13020 x 17385), so that the range decided anew does not
+// exist from either base; the
 // calibration that the rule before makes is still made, and the log says what the first run ended on. The line of the check is the whole
 // path's in millimetres (0.5 pixels at 254 DPI).
 void MatPathFallsBack(){
@@ -1429,8 +1482,8 @@ void MatPathFallsBack(){
     using rig_turn_cases_detail::B;
     using rig_turn_cases_detail::Placed;
     const auto layout=Placed(A,1,B,1);
-    const auto raster=ps::Raster(560000,100000,740000,260000,400);
-    const auto s=MakeSettingsOfRig("anew-fallback-settings",TurnRigText(),raster,kWholePathLinePx*400.0/254.0);
+    const auto raster=ps::Raster(560000,100000,740000,260000,600);
+    const auto s=MakeSettingsOfRig("anew-fallback-settings",TurnRigText(),raster,kWholePathLinePx*600.0/254.0);
     const RecalibrationJobRequest defaults;
     CHECK(rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(s.loaded.condition),defaults.raster,defaults.seam));
     // The view: the calibration's own start, to the byte.
@@ -1448,7 +1501,8 @@ void MatPathFallsBack(){
         if(l.rfind("recalibration_mat_range ",0)==0){
             ++said;
             std::cout<<"  "<<l<<"\n";
-            CHECK(l.rfind("recalibration_mat_range anew=0 fallback=",0)==0 && Has(l,":range-anew"));
+            // Both runs with a range decided anew ended on "range-anew": the first base, then the narrower one.
+            CHECK(l.rfind("recalibration_mat_range anew=0 fallback=",0)==0 && Has(l,":range-anew|") && Has(l,":range-anew base=-"));
         }
     CHECK(said==1);
     if(!o.candidate){
@@ -1503,9 +1557,10 @@ int main(int argc,char* argv[]){
             // #470: the range decided anew when a camera is turned a quarter.
             using namespace rig_turn_cases_detail;
             Guard("#470 view as before",[]{ViewRangeAsBefore();});
-            Guard("#470 view anew, A1-B1",[]{ViewRangeDecidedAnew("a1-b1",Placed(A,1,B,1),AnewEdges{379.6,925.6,608.0,2.0});});
-            Guard("#470 view anew, A0-B1",[]{ViewRangeDecidedAnew("a0-b1",Placed(A,0,B,1),AnewEdges{257.2,925.6,485.6,2.0});});
-            Guard("#470 view anew, A1-B0",[]{ViewRangeDecidedAnew("a1-b0",Placed(A,1,B,0),AnewEdges{379.6,1048.0,485.6,kPoseRangeComesInMm-5.6});});
+            Guard("#470 view anew, A1-B1",[]{ViewRangeDecidedAnew("a1-b1",Placed(A,1,B,1),AnewEdges{382.0,925.6,608.0,-128.0,kPoseRangeComesInMm});});
+            Guard("#470 view anew, A0-B1",[]{ViewRangeDecidedAnew("a0-b1",Placed(A,0,B,1),AnewEdges{259.6,925.6,485.6,-5.6,7.6});});
+            Guard("#470 view anew, A2-B1",[]{ViewRangeDecidedAnew("a2-b1",Placed(A,2,B,1),AnewEdges{259.6,925.6,485.6,-5.6,7.6});});
+            Guard("#470 view anew, A1-B0",[]{ViewRangeDecidedAnew("a1-b0",Placed(A,1,B,0),AnewEdges{382.0,1048.0,485.6,-5.6,kPoseRangeComesInMm});});
             Guard("#470 chain",[]{QuarterTurnChain();});
             Guard("#470 fallback",[]{MatPathFallsBack();});
         }

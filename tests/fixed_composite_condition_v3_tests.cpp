@@ -208,6 +208,18 @@ void MakeAndFormat(){
     CHECK(text.size()<kMaximumFixedCompositeConditionV3Bytes);
     // The strict reader gives the canonical text back, byte for byte.
     CHECK(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(text))==text);
+    // A range that begins before the origin of the document plane (it reaches beyond the sheet, #470) is read and written as it is;
+    // "-0" and an edge further than the record holds are refused.
+    {
+        const std::string region="\"regionUm\":{\"left\":100000,\"top\":100000,\"right\":110000,\"bottom\":108000}";
+        const auto beyond=Replace(text,region,"\"regionUm\":{\"left\":-5000,\"top\":-4000,\"right\":5000,\"bottom\":4000}");
+        CHECK(beyond!=text);
+        const auto back=ParseFixedCompositeConditionV3(beyond);
+        CHECK(back.raster.region_um.left==-5000 && back.raster.region_um.top==-4000 && back.raster.region_um.right==5000 && back.raster.region_um.bottom==4000);
+        CHECK(FormatFixedCompositeConditionV3(back)==beyond);
+        CHECK(Throws([&]{(void)ParseFixedCompositeConditionV3(Replace(text,region,"\"regionUm\":{\"left\":-0,\"top\":-4000,\"right\":10000,\"bottom\":4000}"));}));
+        CHECK(Throws([&]{(void)ParseFixedCompositeConditionV3(Replace(text,region,"\"regionUm\":{\"left\":-1000000001,\"top\":-4000,\"right\":-999990001,\"bottom\":4000}"));}));
+    }
     CHECK(FixedCompositeConditionSchemaOf(text.substr(0,0)+"{\"schema\":\"a0.fixed-composite-condition.v3\"}")=="a0.fixed-composite-condition.v3");
     // v2's scale limit is not carried (design 11.20.2).
     CHECK(text.find("scaleAutoCorrection")==std::string::npos);

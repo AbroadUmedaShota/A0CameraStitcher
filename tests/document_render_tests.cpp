@@ -206,6 +206,14 @@ void TestValidation() {
         OutputRaster{{0,0,std::numeric_limits<std::int64_t>::max(),100},65535,1,1}})
         Reject([&]{ValidateOutputRaster(invalid);}, "invalid raster ordering, arithmetic, dimensions or overflow");
     ValidateOutputRaster({{0,0,101,201},100,1,1}); // ceil(101*100/25400)=1; height also 1.
+    // A region may begin before the origin of the document plane (#470); an edge further than 1 km from it is refused.
+    ValidateOutputRaster({{-1600,-1200,0,0},254,16,12});
+    ValidateOutputRaster({{-800,-2000,800,-800},254,16,12});
+    for (auto invalid : {
+        OutputRaster{{-1000000001,0,-999998401,1200},254,16,12}, OutputRaster{{0,-1000000001,1600,-999998801},254,16,12},
+        OutputRaster{{999998401,0,1000000001,1200},254,16,12}, OutputRaster{{0,999998801,1600,1000000001},254,16,12}})
+        Reject([&]{ValidateOutputRaster(invalid);}, "an edge further than 1 km from the origin");
+    Check(true,"a region that begins before the origin");
     Check(true,"integer rational ceil dimensions are accepted");
     for (auto invalid : {
         Projection({0,0,0,0,0,0,0,0,1}), Projection({1,0,0,0,1,0,0,0,2}),

@@ -128,7 +128,11 @@ void ValidateRadialMonotonicity(const LensDistortion& lens, double maximum_radiu
 
 void ValidateOutputRaster(const OutputRaster& raster) {
     const auto& r = raster.region_um;
-    Require(r.left >= 0 && r.top >= 0 && r.right > r.left && r.bottom > r.top, "invalid micrometre region");
+    // A region may begin before the origin of the document plane (#470: a range that reaches beyond the sheet, where the cameras still see).
+    // Whether it may is the caller's own rule (the rig profile's Geometry); here the four edges only have to be representable.
+    constexpr std::int64_t kMaximumEdgeUm = 1'000'000'000;
+    Require(r.left >= -kMaximumEdgeUm && r.top >= -kMaximumEdgeUm && r.right <= kMaximumEdgeUm && r.bottom <= kMaximumEdgeUm &&
+        r.right > r.left && r.bottom > r.top, "invalid micrometre region");
     Require(raster.dpi > 0 && raster.dpi <= 65535, "DPI outside JFIF range");
     Require(raster.width_pixels == RequiredPixels(static_cast<std::uint64_t>(r.right - r.left), raster.dpi) &&
         raster.height_pixels == RequiredPixels(static_cast<std::uint64_t>(r.bottom - r.top), raster.dpi),

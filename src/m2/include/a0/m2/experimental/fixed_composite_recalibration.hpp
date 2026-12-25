@@ -67,6 +67,19 @@ enum class SeamPlacement {band_center,keep_previous};
 //                   seam column moved (never outwards). The default.
 //  keep             the active revision's raster.
 enum class RasterPlacement {follow_camera_b,keep};
+// What a range decided anew (#470) is cut out of.
+//  cameras         what the two cameras can see of the document plane, on the sheet or beyond any of its edges. The first choice.
+//  right_in_sheet  the same, not beyond the sheet's right edge and without the guard around the sensor (a smaller box to search). Tried when
+//                  the first leaves no candidate, so that what is gained above and below the sheet is not lost to a right edge too far out
+//                  or to a box of too many pixels.
+enum class AnewBase {cameras,right_in_sheet};
+// The top of the first row and the bottom of the last row, in millimetres of the document plane, on which the two cameras' covers share a
+// band wide enough for the seam at the calibration.
+struct RangeAnewSeen {double top_mm{},bottom_mm{};};
+// A camera sees a point, for a range decided anew, when its pixel lies this far inside every side of the sensor (raw pixels; two pixels of
+// the live view). The live view is drawn from a reduced picture that is turned with the camera: a range that ends on the sensor's very edge
+// has output pixels that fall half a pixel outside the turned live frame, and the joined live view is then not drawn at all.
+inline constexpr double kRasterAnewSensorEdgePx=24.0;
 
 // Why a proposal is not ready. More than one can be set.
 enum class Refusal {
@@ -118,8 +131,11 @@ struct Inputs {
     RasterPlacement raster{RasterPlacement::follow_camera_b};
     // The mat path decides the candidate's range anew from what the two cameras see (ProposeRasterAnewForCameras) instead of following the
     // active revision's rows (#470). The caller sets it with RasterIsDecidedAnew. Only ProposeFromMat and ProposeRecalibrationFromMat read it;
-    // ProposeRecalibrationFromMat runs the path again without it when it leaves no candidate.
+    // ProposeRecalibrationFromMat runs the path again when it leaves no candidate: first with the narrower base (`raster_anew_base`), and only
+    // then without it.
     bool raster_anew{};
+    // What the range decided anew is cut out of (read only with `raster_anew`).
+    AnewBase raster_anew_base{AnewBase::cameras};
     // The design constants of the strain bound of layer 2, as MakeFixedCompositeCreationCheckV3 takes them (required when the
     // condition enables layer 2).
     std::optional<LayerTwoStrainDesignV3> layer_two;
@@ -272,6 +288,9 @@ struct MatReport {
     long long given_up_top{},given_up_bottom{};
     // The range was asked to be decided anew from what the two cameras see (Inputs::raster_anew), whether or not that gave one (#470).
     bool range_anew{};
+    // With a range decided anew: the rows that both cameras see at the calibration, for the log (how much of them the range leaves out at the
+    // top and at the bottom is told from these and the candidate's raster). No line reads them.
+    std::optional<RangeAnewSeen> range_anew_seen;
     mat::RightEdgeResult right_edge;
     std::optional<PaperShift> paper_shift;      // what ProposeFromMat was given (the paper's shift of camera 1), and with it what was done
 };
@@ -414,8 +433,9 @@ struct Proposal {
     Verification verification;
     Display display;
     std::optional<MatReport> mat;           // set by ProposeFromMat only
-    // Set by ProposeRecalibrationFromMat when the path with the range decided anew left no candidate and this proposal is the one of the
-    // path run again with the active revision's range: the code of the refusal that ended the first run (no sentence, no path). Empty otherwise.
+    // Set by ProposeRecalibrationFromMat when a run of the path with the range decided anew left no candidate and this proposal is the one of
+    // a later run (the range decided anew from the narrower base, AnewBase::right_in_sheet, or the active revision's range): the code of the
+    // refusal that ended each run before it, joined by '|' (no sentence, no path). Empty otherwise.
     std::string range_anew_fallback;
 };
 
@@ -470,18 +490,25 @@ struct Proposal {
 // How far inside the left camera's first seen column the left edge of a range decided anew is put. A provisional value (the same as
 // kProvisionalLeftMarginMm of rig_placement.hpp).
 inline constexpr double kRasterAnewLeftMarginMm=5.0;
-// The range decided anew for two cameras (the left one, the reference, first): the largest rectangle of the profile's sheet, at the active
-// revision's DPI, that both cameras cover the way the creation check asks. The rows are those over which the two covers share a band wide
+// The range decided anew for two cameras (the left one, the reference, first): the largest rectangle of what the two cameras see of the
+// document plane (on the sheet or beyond its edges, by one sheet at most; with AnewBase::right_in_sheet not beyond the sheet's right edge), at
+// the active revision's DPI, that both cameras cover the way the creation check asks. A camera "sees" a point when its pixel lies
+// kRasterAnewSensorEdgePx inside every side of the sensor. The rows are those over which the two covers share a band wide
 // enough for the seam; the left edge is where the left camera's cover begins on its worst row plus `left_margin_mm` (the sheet's own edge
 // when the camera sees it); the right edge is where the right camera's cover ends over its pose range; the top and the bottom are the rows on
 // which the seam columns and the last column stay covered over the range. The result is returned only when the creation check itself
 // (MakeFixedCompositeCreationCheckV3 with `layer_two`) holds for it with the two cameras, the middle of its band as the seam and a zero base pose;
-// otherwise nullopt, and so for every failure on the way (no overlap, a mapping that cannot be made, a raster that is not valid). Nothing above
-// the sheet's top edge or left of its left edge can be part of it (a raster has no negative coordinates). `active` gives the DPI, the ranges
-// and the registration; its raster and seam are not read. Throws nothing.
+// otherwise nullopt, and so for every failure on the way (no overlap, a mapping that cannot be made, a raster that is not valid, a base of
+// more pixels than one image may hold). The range may begin above the sheet's top edge or left of its left edge: its region then has negative
+// coordinates. `active` gives the DPI, the ranges and the registration; its seam is not read, and its raster only for the lift's cap.
+// `seen`, when given, is set whenever the two covers share a band on some row (also when no range is returned). Throws nothing.
 [[nodiscard]] std::optional<render::OutputRaster> ProposeRasterAnewForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     std::string_view profile_bytes,const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,
-    const std::optional<LayerTwoStrainDesignV3>& layer_two);
+    const std::optional<LayerTwoStrainDesignV3>& layer_two,AnewBase base=AnewBase::cameras,RangeAnewSeen* seen=nullptr);
+// Whether `raster` stays inside the sheet of the profile, or inside `parent` at an edge where that one already lies beyond the sheet (a
+// revision whose range was decided anew). The range of a condition that is not decided anew is held to this (#470): such a range was never
+// beyond the sheet before, and is not now. False also for a profile that cannot be read.
+[[nodiscard]] bool RasterWithinSheetOrParent(const render::OutputRaster& raster,const render::OutputRaster& parent,std::string_view profile_bytes);
 
 // R1 for two cameras given by themselves (the left one, the reference, first), without a condition: the pictures are stored in each body's
 // own order, turned upright by the placement's counts, matched over the whole range of overlaps, and the pose is the rigid shift of the right

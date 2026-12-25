@@ -154,6 +154,25 @@ void RoundTrip(){
         CHECK(back.registration.level.level==level);
         CHECK(back.registration.geometry_hash==r.registration.geometry_hash && back.registration.gate.geometry_hash==r.registration.geometry_hash);
     }
+    // #470: a range that begins before the origin of the document plane (it reaches beyond the sheet) is written and read back as it is.
+    {
+        auto r=Record(ex::GeometryLevel::g1);
+        const auto inside_hash=r.registration.geometry_hash;
+        r.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{-100000,-50000,154000,77000},100,1000,500};
+        ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+        const auto text=ReportText(r);
+        const std::string region="\"regionUm\":{\"left\":-100000,\"top\":-50000,\"right\":154000,\"bottom\":77000}";
+        const auto at=text.find(region);
+        CHECK(at!=std::string::npos && r.registration.geometry_hash!=inside_hash);
+        CHECK(Reads(text));
+        if(at!=std::string::npos && Reads(text)){
+            const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+            CHECK(ReportText(back)==text && back.raster.region_um.left==-100000 && back.raster.region_um.top==-50000);
+            // An edge further out than the record holds is refused.
+            auto far=text;far.replace(at,region.size(),"\"regionUm\":{\"left\":-1000000001,\"top\":-50000,\"right\":-999746001,\"bottom\":77000}");
+            CHECK(!Reads(far));
+        }
+    }
     // G1 applies layer 2; G2 does not, and says so.
     const auto g1=Record(ex::GeometryLevel::g1),g2=Record(ex::GeometryLevel::g2);
     CHECK(g1.registration.level.applied.parallax && !g2.registration.level.applied.parallax);

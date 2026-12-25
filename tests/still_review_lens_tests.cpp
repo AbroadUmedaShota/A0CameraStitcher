@@ -663,6 +663,19 @@ void Tamper(const Rig& rig,const Settings& other_profile){
     rejected("\"profile\":{\"file\":\"","\"profile\":{\"file\":\"..\\\\");
     std::snprintf(text,sizeof text,"\"usedTiles\":%u",k.used_tiles);
     rejected(text,"\"usedTiles\":4000");
+    // #470: a range may begin before the origin of the document plane (it reaches beyond the sheet). The reader takes such a region as it is
+    // written; that it is not this profile's is the profile's to tell, and an edge further out than the report holds is refused.
+    {
+        const std::string region="\"regionUm\":{\"left\":560000,\"top\":10000,\"right\":740000,\"bottom\":60000}";
+        CHECK(loads(changed(region,"\"regionUm\":{\"left\":560000,\"top\":-20000,\"right\":740000,\"bottom\":30000}")));
+        try{
+            const auto record=LoadSavedStillReview(report);
+            CHECK(record.fixed_composite_lens && record.fixed_composite_lens->raster.region_um.top==-20000 && record.fixed_composite_lens->raster.region_um.bottom==30000);
+            REJECT(VerifySavedFixedCompositeLens(record,rig.settings.loaded.profile));
+        }catch(const std::exception& error){std::cerr<<"  a region that begins above the sheet was not read: "<<error.what()<<'\n';CHECK(false);}
+        rejected(region,"\"regionUm\":{\"left\":560000,\"top\":-1000000001,\"right\":740000,\"bottom\":-999950001}");
+        CHECK(loads(o.text));
+    }
     // Values that are self-consistent cannot be told by the report alone; the profile tells them.
     const auto& r=*o.saved.fixed_composite_lens;
     const auto swapped=changed(r.profile_file_sha256,std::string(64,'1'));

@@ -1182,12 +1182,15 @@ void FillNew(Display& display,const Plan& plan){
 // The raster held inside the sheet that the profile describes. A camera that sits further out than at the calibration before sees past the sheet's right
 // edge (or its bottom edge), and the raster that follows it would go beyond the sheet. The columns and the rows beyond the sheet are given up; the left and
 // the top edge stay. Nothing is refused for it: an output region stays inside the sheet, and the calibration is still made (#468).
+// `parent`: the raster of the revision before. Where that one already ends beyond the sheet (a range decided anew, #470), its own edge is the
+// line: what the revision before held is not given up. With a parent inside the sheet the line is the sheet's edge, as before.
 // `cut_right_mm`, `cut_bottom_mm`: how much was given up at each edge (zero when nothing was).
-render::OutputRaster RasterInsideSheet(const render::OutputRaster& raster,const ParentFacts& facts,double& cut_right_mm,double& cut_bottom_mm){
+render::OutputRaster RasterInsideSheet(const render::OutputRaster& raster,const render::OutputRaster& parent,const ParentFacts& facts,double& cut_right_mm,
+    double& cut_bottom_mm){
     cut_right_mm=cut_bottom_mm=0.0;
     const auto dpi=static_cast<std::int64_t>(raster.dpi);
-    const auto sheet_right_um=static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0));
-    const auto sheet_bottom_um=static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0));
+    const auto sheet_right_um=std::max(static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0)),parent.region_um.right);
+    const auto sheet_bottom_um=std::max(static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0)),parent.region_um.bottom);
     auto out=raster;
     if(out.region_um.bottom>sheet_bottom_um){
         // The rows whose bottom edge is inside the sheet.
@@ -1212,7 +1215,7 @@ Plan MakePlan(const Inputs& in,const FixedCompositeProfileBinding& parent,const 
     Display& display){
     const auto& active=in.active;
     const auto raster=[&]{
-        try{return RasterInsideSheet(ProposeRaster(active,parent,p_hat,in.raster,in.seam),facts,display.sheet_cut_right_mm,display.sheet_cut_bottom_mm);}
+        try{return RasterInsideSheet(ProposeRaster(active,parent,p_hat,in.raster,in.seam),active.raster,facts,display.sheet_cut_right_mm,display.sheet_cut_bottom_mm);}
         catch(const RecalibrationRefused& e){
             if(e.GetReason()==Refusal::band_uncovered)display.target_cover_shortfall=AllRowsUncovered(active.raster,true);
             throw;
@@ -1626,7 +1629,9 @@ render::OutputToCamera NearTheSensor(const render::OutputRaster& raster,const re
         if(!std::isfinite(w) || !(w>0))return false;
         const double u=(h[0]*x+h[1]*y+h[2])/(w*h[8]),v=(h[3]*x+h[4]*y+h[5])/(w*h[8]);
         if(!(u>=-kAnewSensorGuard*width && u<(1+kAnewSensorGuard)*width && v>=-kAnewSensorGuard*height && v<(1+kAnewSensorGuard)*height))return false;
-        return inner(output,raw);
+        if(!inner(output,raw))return false;
+        // Seen only kRasterAnewSensorEdgePx inside every side of the sensor.
+        return raw.x>=kRasterAnewSensorEdgePx && raw.x<=width-1.0-kRasterAnewSensorEdgePx && raw.y>=kRasterAnewSensorEdgePx && raw.y<=height-1.0-kRasterAnewSensorEdgePx;
     };
 }
 
@@ -1664,13 +1669,63 @@ std::optional<RowSpan> LongestRowsWithBand(const OverlapRuns& runs,long long nee
     return best;
 }
 
-// The rows and the columns first_column..last_column of the sheet's raster, as a raster: the left edge is the ceiling of the first column's
-// left side in micrometres, and the width is exact (RasterWithWidth).
-render::OutputRaster RasterCut(const render::OutputRaster& sheet,const RowSpan& rows,long long first_column,long long last_column){
-    auto strip=RasterOfRows(sheet,rows);
-    const auto dpi=static_cast<std::int64_t>(sheet.dpi);
-    strip.region_um.left=sheet.region_um.left+(first_column*25400+dpi-1)/dpi;
+// The rows and the columns first_column..last_column (not negative) of the base raster, as a raster: the left edge is the ceiling of the first
+// column's left side in micrometres, and the width is exact (RasterWithWidth).
+render::OutputRaster RasterCut(const render::OutputRaster& base,const RowSpan& rows,long long first_column,long long last_column){
+    auto strip=RasterOfRows(base,rows);
+    const auto dpi=static_cast<std::int64_t>(base.dpi);
+    strip.region_um.left=base.region_um.left+(first_column*25400+dpi-1)/dpi;
     return RasterWithWidth(strip,last_column-first_column+1);
+}
+
+// The base raster of the range decided anew: the part of the document plane that the two cameras can see at all, at `dpi`. A range is cut
+// out of it; it is not limited to the sheet, because the cameras see past the sheet's edges and what they see there belongs to the output
+// (#470). Its columns are those that either camera can see, its rows those that both can (a row needs the seam's band, and so both cameras).
+// "Can see" is the sensor widened by the guard of NearTheSensor, taken back to the document plane; the box is held within one sheet beyond
+// the sheet on every side, which is as far as the profile reads a range (RigProfileV2, the reading in sides).
+// With AnewBase::right_in_sheet the box is that of the sensor itself (no guard) and ends at the sheet's right edge at the latest.
+std::optional<render::OutputRaster> BaseOfTheTwoCameras(const ParentFacts& facts,std::uint32_t dpi_value,const render::CameraProjection& camera_a,
+    const render::CameraProjection& camera_b,AnewBase kind){
+    const auto dpi=static_cast<std::int64_t>(dpi_value);
+    const double sheet_width_um=std::floor(facts.sheet_width_mm*1000.0),sheet_height_um=std::floor(facts.sheet_height_mm*1000.0);
+    struct Box {double left{},top{},right{},bottom{};};
+    const double guard=kind==AnewBase::cameras?kAnewSensorGuard:0.0;
+    const auto box_of=[guard](const render::CameraProjection& camera)->std::optional<Box>{
+        const auto& h=camera.document_to_image;
+        const auto back=render::Invert(h);
+        const double width=static_cast<double>(kD810SensorWidthPixels),height=static_cast<double>(kD810SensorHeightPixels);
+        Box box{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity()};
+        for(const double u:{-guard*width,(1+guard)*width})for(const double v:{-guard*height,(1+guard)*height}){
+            Point at{};
+            if(!render::TryTransform(back,Point{u,v},at))return std::nullopt;
+            // The corner has to lie on the camera's side of the plane's horizon (the same sign as in NearTheSensor).
+            const double w=(h[6]*at.x+h[7]*at.y+h[8])/h[8];
+            if(!std::isfinite(w) || !(w>0))return std::nullopt;
+            box.left=std::min(box.left,at.x);box.right=std::max(box.right,at.x);box.top=std::min(box.top,at.y);box.bottom=std::max(box.bottom,at.y);
+        }
+        return box;
+    };
+    const auto a=box_of(camera_a),b=box_of(camera_b);
+    if(!a || !b)return std::nullopt;
+    // Millimetres of the plane to whole micrometres, held within one sheet beyond the sheet.
+    const double left_um=std::max(-sheet_width_um,std::floor(std::min(a->left,b->left)*1000.0));
+    const double right_um=std::min(kind==AnewBase::cameras?2*sheet_width_um:sheet_width_um,std::ceil(std::max(a->right,b->right)*1000.0));
+    const double top_um=std::max(-sheet_height_um,std::floor(std::max(a->top,b->top)*1000.0));
+    const double bottom_um=std::min(2*sheet_height_um,std::ceil(std::min(a->bottom,b->bottom)*1000.0));
+    if(!std::isfinite(left_um) || !std::isfinite(right_um) || !std::isfinite(top_um) || !std::isfinite(bottom_um) || !(right_um>left_um) || !(bottom_um>top_um))
+        return std::nullopt;
+    const auto left=static_cast<std::int64_t>(left_um),top=static_cast<std::int64_t>(top_um);
+    // The whole columns and rows of the box, from its top left corner.
+    const std::int64_t width=(static_cast<std::int64_t>(right_um)-left)*dpi/25400,height=(static_cast<std::int64_t>(bottom_um)-top)*dpi/25400;
+    const auto limit=static_cast<std::int64_t>(render::kMaximumImageDimension);
+    if(width<1 || height<1 || width>limit || height>limit)return std::nullopt;
+    // A box of more pixels than one image may hold is not searched: there is no range decided anew then.
+    if(static_cast<std::uint64_t>(width)*static_cast<std::uint64_t>(height)>render::kMaximumDecodedPixels)return std::nullopt;
+    const render::OutputRaster base(render::DocumentRegionUm{left,top,left+width*25400/dpi,top+height*25400/dpi},dpi_value,static_cast<std::uint32_t>(width),
+        static_cast<std::uint32_t>(height));
+    render::ValidateOutputRaster(base);
+    return base;
 }
 
 // Whether the creation check itself holds for the two cameras over `parameters.raster`, with `seam` as the middle of the band and a zero base
@@ -1686,33 +1741,42 @@ bool CreationCheckHolds(const FixedCompositeConditionV3& active,const FixedCompo
 }
 
 std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,std::string_view profile_bytes,
-    const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,const std::optional<LayerTwoStrainDesignV3>& layer_two){
+    const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,const std::optional<LayerTwoStrainDesignV3>& layer_two,
+    AnewBase kind,RangeAnewSeen* seen){
     if(!std::isfinite(left_margin_mm) || left_margin_mm<0)return std::nullopt;
     const auto facts=FactsOf(profile_bytes);
     const auto dpi=static_cast<std::int64_t>(active.raster.dpi);
     if(dpi<1 || !std::isfinite(facts.sheet_width_mm) || !std::isfinite(facts.sheet_height_mm) || !(facts.sheet_width_mm>0) || !(facts.sheet_height_mm>0) ||
         facts.sheet_width_mm>1.0e6 || facts.sheet_height_mm>1.0e6)return std::nullopt;
-    // The whole columns and rows of the sheet, from its top left corner.
-    const std::int64_t width=static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0))*dpi/25400;
-    const std::int64_t height=static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0))*dpi/25400;
-    const auto limit=static_cast<std::int64_t>(render::kMaximumImageDimension);
-    if(width<1 || height<1 || width>limit || height>limit)return std::nullopt;
-    const render::OutputRaster sheet(render::DocumentRegionUm{0,0,width*25400/dpi,height*25400/dpi},active.raster.dpi,static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
-    render::ValidateOutputRaster(sheet);
+    // What the two cameras can see at all, whether on the sheet or beyond it.
+    const auto found=BaseOfTheTwoCameras(facts,active.raster.dpi,camera_a,camera_b,kind);
+    if(!found)return std::nullopt;
+    const auto& base=*found;
+    const auto width=static_cast<std::int64_t>(base.width_pixels),height=static_cast<std::int64_t>(base.height_pixels);
 
     // Where the two covers overlap on each row, at the calibration.
-    const auto map_a=NearTheSensor(sheet,camera_a),map_b=NearTheSensor(sheet,camera_b);
-    const auto runs=OverlapOfRows(map_a,map_b,sheet.width_pixels,sheet.height_pixels);
+    const auto map_a=NearTheSensor(base,camera_a),map_b=NearTheSensor(base,camera_b);
+    const auto runs=OverlapOfRows(map_a,map_b,base.width_pixels,base.height_pixels);
     const long long last_column=width-1;
     const double half=static_cast<double>((kSeamBlendDesign.width_pixels+1)/2-1);
     const double cap=LiftCapPx(active,parent,render::DocumentRenderParameters(active.raster,camera_a,camera_b,parent.parameters.layout,parent.parameters.resampling));
     // What the creation check asks around the seam column, and the narrowest band that can hold it.
     const long long reach=static_cast<long long>(std::ceil(half+cap))+kAnewGuardPx;
     const long long need=2*reach+2;
-    long long widest=0;
+    long long widest=0,first_seen=-1,last_seen=-1;
     for(std::size_t k=0;k<runs.ok.size();++k)
-        if(runs.ok[k])widest=std::max(widest,runs.end[k]-runs.first[k]);
+        if(runs.ok[k]){
+            widest=std::max(widest,runs.end[k]-runs.first[k]);
+            if(runs.end[k]-runs.first[k]>=need){
+                if(first_seen<0)first_seen=static_cast<long long>(k);
+                last_seen=static_cast<long long>(k);
+            }
+        }
     if(widest<need)return std::nullopt;
+    if(seen && first_seen>=0){
+        const double pitch=25.4/static_cast<double>(dpi),top=static_cast<double>(base.region_um.top)/1000.0;
+        *seen=RangeAnewSeen{top+static_cast<double>(first_seen)*pitch,top+static_cast<double>(last_seen+1)*pitch};
+    }
     // The rows whose overlap is at least half the widest one share the band: a row on which the overlap tapers off (a corner of a cover) is left out,
     // so that the middle of the band is the middle of the overlap and not of a corner.
     auto rows=LongestRowsWithBand(runs,std::max(need,widest/2));
@@ -1731,22 +1795,23 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
     for(int round=0;round<kAnewRounds;++round){
         const auto band=BandOfRows(runs,*rows);
         if(band.end-band.first<need)return std::nullopt;
-        const auto strip=RasterOfRows(sheet,*rows);
+        const auto strip=RasterOfRows(base,*rows);
         const auto kept=rows_of_seam(strip,static_cast<std::uint32_t>((band.first+band.end)/2),reach);
         if(!kept)return std::nullopt;
         if(kept->first==0 && kept->last==static_cast<long long>(strip.height_pixels)-1)break;
         rows=RowSpan{rows->first+kept->first,rows->first+kept->last};
     }
 
-    // On each row: where the left camera's cover begins (the left edge is put `left_margin_mm` inside it, or on the sheet's own edge when the camera
-    // sees that), and where the right camera's cover ends.
+    // On each row: where the left camera's cover begins (the left edge is put `left_margin_mm` inside it; where the base is held at one sheet
+    // beyond the sheet and the cover reaches that line, on the line itself), and where the right camera's cover ends.
+    const bool left_at_bound=base.region_um.left<=-static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0));
     const auto margin=static_cast<long long>(std::ceil(left_margin_mm*static_cast<double>(dpi)/25.4));
     std::vector<long long> left(static_cast<std::size_t>(height),0),right(static_cast<std::size_t>(height),-1);
     for(long long y=rows->first;y<=rows->last;++y){
         const auto k=static_cast<std::size_t>(y);
         const double row=static_cast<double>(y);
         const long long begin=OutermostCovered([&](long long x){return Covered(map_a,static_cast<double>(x),row);},runs.first[k],-1,0,last_column);
-        left[k]=begin==0?0:begin+margin+kAnewGuardPx;
+        left[k]=begin==0 && left_at_bound?0:begin+margin+kAnewGuardPx;
         right[k]=OutermostCovered([&](long long x){return Covered(map_b,static_cast<double>(x),row);},runs.end[k]-1,+1,0,last_column);
     }
     // The right camera's right side comes in when the camera is anywhere in its pose range: by how much, on every kAnewSampleRows-th row. A row
@@ -1754,7 +1819,7 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
     {
         const auto band=BandOfRows(runs,*rows);
         const long long seam=(band.first+band.end)/2;
-        const auto strip=RasterOfRows(sheet,*rows);
+        const auto strip=RasterOfRows(base,*rows);
         std::vector<render::OutputToCamera> maps;
         maps.reserve(pose_only.size());
         for(const auto& offset:pose_only){
@@ -1810,7 +1875,14 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
     auto cut=*best;
     for(int round=0;round<2*kAnewRounds;++round){
         if(cut.rows.last<cut.rows.first || cut.last_column-cut.first_column+1<need)return std::nullopt;
-        const auto raster=RasterCut(sheet,cut.rows,cut.first_column,cut.last_column);
+        const auto raster=RasterCut(base,cut.rows,cut.first_column,cut.last_column);
+        const auto pull_in=[&cut]{cut.rows.first+=kAnewPullInPx;cut.rows.last-=kAnewPullInPx;cut.first_column+=kAnewPullInPx;cut.last_column-=kAnewPullInPx;};
+        // What the profile asks of a raster for each camera (the four corners in front of the camera, the lens model monotonic up to them): a
+        // raster that does not hold it is pulled in like one that the creation check refuses.
+        bool projects=true;
+        try{render::ValidateCameraProjection(camera_a,raster);render::ValidateCameraProjection(camera_b,raster);}
+        catch(const std::invalid_argument&){projects=false;}
+        if(!projects){pull_in();continue;}
         const render::DocumentRenderParameters parameters(raster,camera_a,camera_b,parent.parameters.layout,parent.parameters.resampling);
         const std::uint32_t seam=FixedCompositeProvisionalSeamColumn(parameters);
         auto kept=rows_of_seam(raster,seam,reach-1);
@@ -1821,7 +1893,7 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
             continue;
         }
         if(CreationCheckHolds(active,parent,parameters,seam,layer_two))return raster;
-        cut.rows.first+=kAnewPullInPx;cut.rows.last-=kAnewPullInPx;cut.first_column+=kAnewPullInPx;cut.last_column-=kAnewPullInPx;
+        pull_in();
     }
     return std::nullopt;
 }
@@ -1829,10 +1901,20 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
 
 std::optional<render::OutputRaster> ProposeRasterAnewForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     std::string_view profile_bytes,const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,
-    const std::optional<LayerTwoStrainDesignV3>& layer_two){
+    const std::optional<LayerTwoStrainDesignV3>& layer_two,AnewBase base,RangeAnewSeen* seen){
     // RecalibrationRefused is a std::invalid_argument: a raster that cannot be cut, a mapping that cannot be made and a band that is not there all end here.
-    try{return RasterAnew(active,parent,profile_bytes,camera_a,camera_b,left_margin_mm,layer_two);}
+    try{return RasterAnew(active,parent,profile_bytes,camera_a,camera_b,left_margin_mm,layer_two,base,seen);}
     catch(const std::invalid_argument&){return std::nullopt;}
+}
+
+bool RasterWithinSheetOrParent(const render::OutputRaster& raster,const render::OutputRaster& parent,std::string_view profile_bytes){
+    try{
+        const auto facts=FactsOf(profile_bytes);
+        const auto sheet_right=static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0)),sheet_bottom=static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0));
+        const auto& r=raster.region_um;const auto& p=parent.region_um;
+        return r.left>=std::min<std::int64_t>(0,p.left) && r.top>=std::min<std::int64_t>(0,p.top) && r.right<=std::max(sheet_right,p.right) &&
+            r.bottom<=std::max(sheet_bottom,p.bottom);
+    }catch(const std::invalid_argument&){return false;}
 }
 
 // ---- The candidate of the mat ----
@@ -1921,10 +2003,14 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
             // A camera turned a quarter sees a range of another shape: the range is decided anew from the two new matrices (#470), and not from
             // the rows of the revision before. ProposeRecalibrationFromMat runs the path again with those rows when this leaves no candidate.
             report.range_anew=true;
-            const auto anew=ProposeRasterAnewForCameras(in.active,parent,in.profile_bytes,camera_a_after,camera_b_after,kRasterAnewLeftMarginMm,in.layer_two);
+            RangeAnewSeen seen{};
+            const auto anew=ProposeRasterAnewForCameras(in.active,parent,in.profile_bytes,camera_a_after,camera_b_after,kRasterAnewLeftMarginMm,in.layer_two,
+                in.raster_anew_base,&seen);
+            if(seen.bottom_mm>seen.top_mm)report.range_anew_seen=seen;
             if(!anew){Refuse(out,Refusal::creation_check_failed,"the range could not be decided anew from what the two cameras see","range-anew");return;}
-            raster=RasterInsideSheet(*anew,facts,out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
-        }else raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),facts,
+            // Nothing of it is cut at the sheet's edges: where the two cameras see past the sheet, the range reaches there.
+            raster=*anew;
+        }else raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),in.active.raster,facts,
             out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
         out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
     }catch(const RecalibrationRefused& e){
@@ -2334,18 +2420,32 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
     // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
     // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
+    // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
+    // base of too many pixels, does not cost what was gained above and below the sheet.
+    const auto ended_on=[](const Proposal& p){
+        if(p.refusals.empty())return std::string("no-candidate");
+        std::string code(RefusalCode(p.refusals.front()));
+        if(const auto reason=p.refusal_reason.find(p.refusals.front());reason!=p.refusal_reason.end() && !reason->second.empty())code+=":"+reason->second;
+        return code;
+    };
+    const auto goes_on=[&](const Proposal& p){
+        const bool stopped=Stopped(in) || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
+        return !p.candidate && !stopped && p.mat && p.mat->range_anew;
+    };
     auto anew=rest(in,mi);
-    const bool stopped=Stopped(in) || std::find(anew.refusals.begin(),anew.refusals.end(),Refusal::stopped)!=anew.refusals.end();
-    if(anew.candidate || stopped || !anew.mat || !anew.mat->range_anew)return anew;
+    if(!goes_on(anew))return anew;
+    std::string fallback=ended_on(anew);
+    if(in.raster_anew_base==AnewBase::cameras){
+        Inputs narrower=in;
+        narrower.raster_anew_base=AnewBase::right_in_sheet;
+        auto second=rest(narrower,mi);
+        if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
+        fallback+="|"+ended_on(second);
+    }
     Inputs follow=in;
     follow.raster_anew=false;
     auto again=rest(follow,mi);
-    again.range_anew_fallback="no-candidate";
-    if(!anew.refusals.empty()){
-        again.range_anew_fallback=std::string(RefusalCode(anew.refusals.front()));
-        if(const auto reason=anew.refusal_reason.find(anew.refusals.front());reason!=anew.refusal_reason.end() && !reason->second.empty())
-            again.range_anew_fallback+=":"+reason->second;
-    }
+    again.range_anew_fallback=fallback;
     return again;
 }
 

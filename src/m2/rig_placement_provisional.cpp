@@ -116,10 +116,14 @@ CarriedCameras CarryToPlacement(const FixedCompositeConditionV3& n, std::string_
 }
 
 // A provisional condition for two cameras (`slots`, the left one first) over `new_raster`, written out from `base`: the record that gives
-// the seam and the rest. `in_force` is used for the parent's hash only, which is always the revision on disk.
+// the seam and the rest. `in_force` gives the parent's hash, which is always the revision on disk, and the range that a raster not decided
+// anew is held to. `range_anew`: the raster is one decided anew from what the cameras see (#470) and may reach beyond the sheet; every other
+// raster that leaves the sheet (further than the revision on disk already does) is refused as before, with "profile-over-raster".
 ProvisionalOutcome ProvisionalOverRaster(const LoadedFixedCompositeConditionV3& in_force, const FixedCompositeConditionV3& base,
     std::string_view in_force_profile_bytes, const RigPlacement& placement, const std::array<render::CameraProjection, 2>& slots,
-    const render::OutputRaster& new_raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash) {
+    const render::OutputRaster& new_raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash, bool range_anew = false) {
+    if (!range_anew && !recalibration::RasterWithinSheetOrParent(new_raster, in_force.condition.raster, in_force_profile_bytes))
+        return Refused(ProvisionalRefusal::invalid, "profile-over-raster");
     // The profile text: N's text with the two matrices under their aliases and the placement's order and version.
     std::string profile_text;
     try {
@@ -211,13 +215,16 @@ std::optional<ProvisionalOutcome> ProvisionalWithRangeAnew(const LoadedFixedComp
     // The design constants of layer 2's strain bound, as the calibration gives them to the creation check.
     const LayerTwoStrainDesignV3 layer_two{parallax_correction::kParallaxDesignDraft.weight_falloff_px,
         parallax_correction::kParallaxDesignDraft.maximum_strain};
-    const auto anew = recalibration::ProposeRasterAnewForCameras(base, n_profile, in_force_profile_bytes, slots[0], slots[1],
-        recalibration::kRasterAnewLeftMarginMm, layer_two);
-    if (!anew) return std::nullopt;
-    auto outcome = ProvisionalOverRaster(in_force, base, in_force_profile_bytes, placement, slots, *anew,
-        recalibration::SeamPlacement::band_center, hash);
-    if (!outcome.condition) return std::nullopt;
-    return outcome;
+    // From what the two cameras see; when that gives no condition, from the narrower base (the calibration tries the two in the same order).
+    for (const auto base_of_range : {recalibration::AnewBase::cameras, recalibration::AnewBase::right_in_sheet}) {
+        const auto anew = recalibration::ProposeRasterAnewForCameras(base, n_profile, in_force_profile_bytes, slots[0], slots[1],
+            recalibration::kRasterAnewLeftMarginMm, layer_two, base_of_range);
+        if (!anew) continue;
+        auto outcome = ProvisionalOverRaster(in_force, base, in_force_profile_bytes, placement, slots, *anew,
+            recalibration::SeamPlacement::band_center, hash, true);
+        if (outcome.condition) return outcome;
+    }
+    return std::nullopt;
 }
 
 }  // namespace

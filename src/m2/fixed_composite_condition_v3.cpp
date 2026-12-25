@@ -502,7 +502,7 @@ FixedCompositeConditionV3 ParseFixedCompositeConditionV3(std::string_view text){
     }
     const auto& raster=Object(At(root,"outputRaster"),"outputRaster",{"regionUm","dpi","widthPixels","heightPixels"});
     const auto& region=Object(At(raster,"regionUm"),"regionUm",{"left","top","right","bottom"});
-    const auto um=[&](const char* f){return static_cast<std::int64_t>(Whole(At(region,f),f,0,kMaximumRegionUm));};
+    const auto um=[&](const char* f){return static_cast<std::int64_t>(Whole(At(region,f),f,-kMaximumRegionUm,kMaximumRegionUm));};
     const auto left=um("left"),top=um("top"),right=um("right"),bottom=um("bottom");
     c.raster=render::OutputRaster{render::DocumentRegionUm{left,top,right,bottom},
         static_cast<std::uint32_t>(Whole(At(raster,"dpi"),"dpi",1,65535)),

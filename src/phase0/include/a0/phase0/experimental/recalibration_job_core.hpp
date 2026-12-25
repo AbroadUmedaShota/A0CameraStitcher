@@ -1211,9 +1211,20 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         }();
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
         // How the mat path decided the range: anew from what the cameras see, and the code of the refusal when that run was dropped for the revision's range.
-        if(in.raster_anew)
-            log_line(std::string("recalibration_mat_range anew=")+(proposal.mat && proposal.mat->range_anew?"1":"0")+" fallback="+
-                (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback));
+        // `base`: what the range decided anew was cut out of (the narrower base when the first run was dropped). The second line says the rows
+        // that both cameras see and the rows that the candidate holds, so that what is left out at the top and at the bottom can be told.
+        if(in.raster_anew){
+            const bool anew=proposal.mat && proposal.mat->range_anew;
+            log_line(std::string("recalibration_mat_range anew=")+(anew?"1":"0")+" fallback="+
+                (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback)+" base="+
+                (!anew?"-":proposal.range_anew_fallback.empty()?"cameras":"right-in-sheet"));
+            if(anew && proposal.mat->range_anew_seen && proposal.candidate){
+                const auto& region=proposal.candidate->condition.raster.region_um;
+                log_line("recalibration_mat_range_rows seen_top_mm="+std::to_string(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+
+                    std::to_string(proposal.mat->range_anew_seen->bottom_mm)+" top_mm="+std::to_string(static_cast<double>(region.top)/1000.0)+
+                    " bottom_mm="+std::to_string(static_cast<double>(region.bottom)/1000.0));
+            }
+        }
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 
         out.facts.display=proposal.display;

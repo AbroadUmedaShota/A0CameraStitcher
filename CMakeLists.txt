@@ -2524,7 +2524,7 @@ if(BUILD_TESTING)
         target_include_directories(a0_recalibration_rig_layout_tests PRIVATE src/phase0/include src/common/include)
         target_link_libraries(a0_recalibration_rig_layout_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration
             a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve
-            a0_recalibration_grid_reading)
+            a0_recalibration_grid_reading a0_m2_seam_blend a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
         target_compile_definitions(a0_recalibration_rig_layout_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_recalibration_rig_layout_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
