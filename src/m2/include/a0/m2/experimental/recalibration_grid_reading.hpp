@@ -24,6 +24,11 @@ namespace a0::m2::experimental::recalibration {
 // its projection from the profile in force.
 [[nodiscard]] MatGridReading ReadMatGrid(const render::BgrImage& picture, std::string_view camera, const render::CameraProjection& projection);
 
+// The settings that ReadMatGrid measures with: the working settings of the grid sheet tilt measurement, with the two lines that the calibration
+// reads past (the spread of the three ways of getting the tilt up to kMatGridMethodSpreadLimitDeg, the points' distance to the fitted lattice
+// up to kMatGridFitRmsLimitPx; the job offers such a reading with a warning). The level display keeps the working settings as they are.
+[[nodiscard]] grid_sheet_tilt::GridSheetTiltSettings MatGridReadingSettings();
+
 // The same with the settings given (the tests draw small pictures and scale the numbers that count pixels).
 [[nodiscard]] MatGridReading ReadMatGridWith(const render::BgrImage& picture, std::string_view camera, const render::CameraProjection& projection,
     const grid_sheet_tilt::GridSheetTiltSettings& settings);

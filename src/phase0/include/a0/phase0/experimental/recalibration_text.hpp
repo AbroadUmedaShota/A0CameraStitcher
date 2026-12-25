@@ -575,7 +575,7 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="stopped")return {"中止しました","何も書いていません。前の校正のままです"};
     // The sample and its gate. The first group is "too little to measure": nothing was found wrong. The second is a sign that it does not fit.
     // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. With a candidate it is offered with a warning
-    // (FoundWrongPolicy::offer; `next` then says to decide on the sample), and refused under FoundWrongPolicy::reject.
+    // (FoundWrongPolicy::offer_with_warning; `next` then says to decide on the sample), and refused under FoundWrongPolicy::reject.
     if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました",next("技術担当へ知らせてください")};
     if(c=="gate-nothing-measured")return {"継ぎ目の上に測れる所が無く、継ぎ目のずれを確かめられませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-content-unmeasured")return {"継ぎ目の上の文字や線の多くを測れず、継ぎ目のずれを確かめきれませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};

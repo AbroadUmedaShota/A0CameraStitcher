@@ -480,6 +480,22 @@ inline constexpr std::array<double,5> kNarrowedAlignmentShares{0.7,0.5,0.35,0.25
 // A candidate of a narrowed share whose range holds at least this part of the rows that both cameras see is taken without trying a smaller share.
 inline constexpr double kNarrowedShareRowsEnough=0.9;
 
+// The choice among the shares of the registration's ranges on the mat path, apart from the path itself (ProposeRecalibrationFromMat gives it
+// its own runs; a test gives it runs that are told what to answer). `asked_share` is Inputs::alignment_range_share: below 1 it is the only
+// share tried. With 1 the ranges whole are tried, and when that ends on the range of the output or on the creation check, the shares of
+// kNarrowedAlignmentShares in turn; the candidate of a share carries the share (Proposal::alignment_range_share).
+struct ShareRuns {
+    // The path at a share of the ranges (1: whole).
+    std::function<Proposal(double share)> run;
+    // Whether a run inside the last call of `run` ended on the range of the output or on the creation check.
+    std::function<bool()> ended_on_the_ranges;
+    // Whether the numbering has been moved by the paper's content so far (FindNumberingByPaper).
+    std::function<bool()> numbering_moved;
+    // Whether a stop was asked for.
+    std::function<bool()> stop_asked;
+};
+[[nodiscard]] Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share);
+
 // The lower-level reason of a refusal (see Proposal::refusal_reason), or empty.
 [[nodiscard]] inline std::string RefusalReasonOf(const Proposal& proposal,Refusal refusal){
     const auto found=proposal.refusal_reason.find(refusal);

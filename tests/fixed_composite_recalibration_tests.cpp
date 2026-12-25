@@ -3589,6 +3589,131 @@ void MatNarrowedRange(){
     }
 }
 
+// #470: the choice among the shares of the registration's ranges (ChooseAmongShares), with runs that are told what to answer. The candidates are a
+// real one of the mat path with the raster's height and rows set, so that only the choice is under test.
+void MatShareChoice(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the shares",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat shares: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    // A candidate whose range decided anew is `rows_mm` tall out of 100 mm that both cameras see; `held_back`: the rule before #470 dropped it.
+    const auto candidate=[&](double rows_mm,bool held_back){
+        rc::Proposal p=real;
+        p.kept_despite_check=held_back;
+        auto& made=p.candidate->condition.raster;
+        made.region_um.top=0;made.region_um.bottom=static_cast<std::int64_t>(rows_mm*1000.0);
+        made.height_pixels=static_cast<unsigned>(rows_mm*10.0);
+        if(!p.mat)p.mat.emplace();
+        p.mat->range_anew=true;p.mat->range_anew_seen=rc::RangeAnewSeen{0.0,100.0};
+        return p;
+    };
+    const auto refused=[](rc::Refusal r){rc::Proposal p;p.refusals={r};return p;};
+    const auto on_ranges=[&]{return refused(rc::Refusal::creation_check_failed);};
+    const auto rows_of=[](const rc::Proposal& p){return p.candidate?p.candidate->condition.raster.height_pixels/10.0:-1.0;};
+    // One scene: what each share answers (a share that is not listed ends on the ranges), which share moves the numbering (0: none), what the ranges
+    // whole answer when asked again, and at which call a stop is asked for (0: never).
+    struct Scene {
+        std::vector<std::pair<double,rc::Proposal>> answers;
+        double numbering_moves_at{};
+        std::optional<rc::Proposal> whole_again;
+        int stop_at_call{};
+        bool moved_from_the_start{};
+    };
+    struct Ran {rc::Proposal answer;std::vector<double> shares;};
+    const auto choose=[&](const Scene& scene,double asked=1.0){
+        Ran ran;
+        bool moved=scene.moved_from_the_start,ended=false,stop=false;
+        int whole_calls=0;
+        rc::ShareRuns runs;
+        runs.run=[&](double share){
+            ran.shares.push_back(share);
+            if(scene.stop_at_call>0 && static_cast<int>(ran.shares.size())>=scene.stop_at_call){stop=true;return refused(rc::Refusal::stopped);}
+            if(scene.numbering_moves_at>0 && share==scene.numbering_moves_at)moved=true;
+            rc::Proposal p=on_ranges();
+            if(share==1.0 && ++whole_calls>1 && scene.whole_again)p=*scene.whole_again;
+            else for(const auto& answer:scene.answers)if(answer.first==share)p=answer.second;
+            ended=!p.candidate && !p.refusals.empty() && p.refusals.front()==rc::Refusal::creation_check_failed;
+            return p;
+        };
+        runs.ended_on_the_ranges=[&]{return ended;};
+        runs.numbering_moved=[&]{return moved;};
+        runs.stop_asked=[&]{return stop;};
+        ran.answer=rc::ChooseAmongShares(runs,asked);
+        return ran;
+    };
+    const std::vector<double> all{1.0,0.7,0.5,0.35,0.25,0.15};
+    {   // The ranges whole hold: the answer is theirs, no share is tried, and it carries no share.
+        const auto r=choose({{{1.0,candidate(95,false)}}});
+        Check(r.shares==std::vector<double>{1.0} && r.answer.candidate.has_value() && r.answer.alignment_range_share==1.0,"mat shares: the ranges whole hold, no share is tried");
+    }
+    {   // The ranges whole end on something else than the ranges: no share is tried.
+        const auto r=choose({{{1.0,refused(rc::Refusal::mat_refused)}}});
+        Check(r.shares==std::vector<double>{1.0} && !r.answer.candidate && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused},"mat shares: another refusal of the ranges whole is the answer");
+    }
+    {   // A share given by the caller is the only one tried.
+        const auto r=choose({},0.5);
+        Check(r.shares==std::vector<double>{0.5} && !r.answer.candidate,"mat shares: a share given by the caller is the only one tried");
+    }
+    {   // The largest share that holds most of the rows is taken at once, and the candidate carries the share.
+        const auto r=choose({{{0.5,candidate(95,false)},{0.35,candidate(99,false)}}});
+        Check(r.shares==std::vector<double>({1.0,0.7,0.5}) && r.answer.candidate.has_value() && r.answer.alignment_range_share==0.5 && rows_of(r.answer)==95,
+            "mat shares: the largest share that holds most rows is taken at once and says its share");
+    }
+    {   // No share holds most of the rows: every share is tried, and the tallest candidate is the answer.
+        const auto r=choose({{{0.7,candidate(40,false)},{0.35,candidate(70,false)},{0.15,candidate(60,false)}}});
+        Check(r.shares==all && r.answer.alignment_range_share==0.35 && rows_of(r.answer)==70,"mat shares: without a share that holds most rows, the tallest candidate is the answer");
+    }
+    {   // A candidate that used to be dropped goes behind a checked one, however tall; alone, it is the answer.
+        const auto r=choose({{{0.7,candidate(80,true)},{0.35,candidate(50,false)}}});
+        Check(r.shares==all && r.answer.alignment_range_share==0.35 && !r.answer.kept_despite_check,"mat shares: a held-back candidate goes behind a checked one");
+        const auto alone=choose({{{0.7,candidate(80,true)},{0.25,candidate(60,true)}}});
+        Check(alone.answer.alignment_range_share==0.7 && alone.answer.kept_despite_check,"mat shares: held-back candidates alone, the tallest is the answer");
+        const auto most=choose({{{0.7,candidate(95,true)},{0.35,candidate(99,false)}}});
+        Check(most.shares==std::vector<double>({1.0,0.7}) && most.answer.alignment_range_share==0.7,"mat shares: a held-back candidate that holds most rows is taken at once");
+    }
+    {   // No candidate at any share: a run that ended on something else is the answer (with its share); when every run ended on the ranges, the whole's.
+        const auto r=choose({{{0.5,refused(rc::Refusal::mat_refused)},{0.25,refused(rc::Refusal::no_overlap)}}});
+        Check(r.shares==all && !r.answer.candidate && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && r.answer.alignment_range_share==0.5,
+            "mat shares: without a candidate, the first run that ended elsewhere is the answer");
+        const auto none=choose({});
+        Check(none.shares==all && !none.answer.candidate && none.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::creation_check_failed} && none.answer.alignment_range_share==1.0,
+            "mat shares: every run on the ranges, the answer is the one of the ranges whole");
+    }
+    {   // A stop while the shares are tried ends at once as stopped.
+        Scene scene{{{0.35,candidate(95,false)}}};
+        scene.stop_at_call=3;
+        const auto r=choose(scene);
+        Check(r.shares.size()==3 && !r.answer.candidate && std::find(r.answer.refusals.begin(),r.answer.refusals.end(),rc::Refusal::stopped)!=r.answer.refusals.end(),
+            "mat shares: a stop while the shares are tried ends as stopped");
+    }
+    {   // The numbering is moved by a run of a share: the ranges whole are asked once more, and a checked candidate of them is the answer, without a share.
+        Scene scene{{{0.7,candidate(95,false)}}};
+        scene.numbering_moves_at=0.7;scene.whole_again=candidate(98,false);
+        const auto r=choose(scene);
+        Check(r.shares==std::vector<double>({1.0,0.7,1.0}) && r.answer.alignment_range_share==1.0 && rows_of(r.answer)==98,"mat shares: after the numbering moved, the ranges whole are asked again and taken");
+        // They still do not hold: the share's candidate is the answer, and they are not asked a third time.
+        Scene still{{{0.7,candidate(40,false)},{0.5,candidate(95,false)}}};
+        still.numbering_moves_at=0.7;
+        const auto s=choose(still);
+        Check(s.shares==std::vector<double>({1.0,0.7,1.0,0.5}) && s.answer.alignment_range_share==0.5,"mat shares: the ranges whole are asked again once only");
+        // A held-back candidate of the ranges whole goes behind a checked candidate of a share, and before a held-back one of a share.
+        Scene behind{{{0.7,candidate(95,false)}}};
+        behind.numbering_moves_at=0.7;behind.whole_again=candidate(98,true);
+        const auto b=choose(behind);
+        Check(b.answer.alignment_range_share==0.7 && !b.answer.kept_despite_check,"mat shares: a held-back candidate of the ranges whole goes behind a checked one of a share");
+        Scene before{{{0.7,candidate(95,true)}}};
+        before.numbering_moves_at=0.7;before.whole_again=candidate(98,true);
+        const auto f=choose(before);
+        Check(f.answer.alignment_range_share==1.0 && f.answer.kept_despite_check && rows_of(f.answer)==98,"mat shares: a held-back candidate of the ranges whole goes before a held-back one of a share");
+        // The numbering was moved before the shares: the ranges whole were already asked with it.
+        Scene early{{{0.7,candidate(95,false)}}};
+        early.moved_from_the_start=true;early.whole_again=candidate(98,false);
+        const auto e=choose(early);
+        Check(e.shares==std::vector<double>({1.0,0.7}) && e.answer.alignment_range_share==0.7,"mat shares: a numbering moved before the shares does not ask the ranges whole again");
+    }
+}
+
 // #470: a calibration in a placement whose range follows the revision, with the right camera moved so far that the range it follows no longer holds
 // (it collapses). The range is then decided anew as the last stage, from what the two cameras see, and the candidate says where the follow run ended
 // (Proposal::range_anew_fallback begins with "follow:"). The ranges of the registration stay whole: no share is needed.
@@ -3672,6 +3797,7 @@ int main(int argc,char** argv){
         run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
         run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
+        run("mat-narrowed",MatShareChoice,"the choice among the shares of the registration's ranges");
         run("mat-last-stage",MatLastStageAnew,"the range decided anew as the last stage, after the follow run ended on the range");
         run("mat-numbering",MatNumberingByPaper,"the numbering of the mat that the paper's content agrees with");
         run("mat",MatPath,"the path of the mat");

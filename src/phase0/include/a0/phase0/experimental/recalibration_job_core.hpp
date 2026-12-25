@@ -19,7 +19,7 @@
 //
 // What is checked and what is not (the owner's decision on Q3): findings are of three classes (recalibration_text.hpp).
 //   no_candidate / rejected  the calibration is not offered, whatever the policy (a code of OfferedWhenFoundWrong is turned to
-//                            `unverified` when a candidate exists and the policy is FoundWrongPolicy::offer, #470).
+//                            `unverified` when a candidate exists and the policy is FoundWrongPolicy::offer_with_warning, #470).
 //   unverified               the check could not be made because there was too little to measure (too few marks), and nothing was
 //                            found wrong. With the policy `confirm_with_warning` the verdict is `usable_unverified` and the person may
 //                            confirm after seeing the warning; with `refuse_to_confirm` it is `unusable`. The policy is the constant
@@ -182,8 +182,9 @@ inline constexpr std::string_view kNumberingNotAgreedReason="not-agreed";
             finding.klass=FindingClass::no_candidate;break;
         case rc::Refusal::mat_refused:
             // Every code of the mat stage (the eighteen of recalibration_mat.hpp) is rejected, and its own code is the reason. Most are measured
-            // refusals; mat-paper-shift-not-measured comes from a shortage of marks (neither the paper's shift nor the check of the new profile
-            // could be made, so nothing confirms the numbering) and is refused the same way. None of them can be confirmed, with a warning or without.
+            // refusals. None of them can be confirmed, with a warning or without. (mat-paper-shift-not-measured, a shortage of marks for both the
+            // paper's shift and the check of the new profile, no longer comes here with a candidate: the path keeps the candidate and the job offers
+            // it with `numbering-not-confirmed`, #470.)
             finding.klass=FindingClass::rejected;
             finding.reason=rc::RefusalReasonOf(proposal,refusal);
             break;

@@ -2415,6 +2415,83 @@ std::optional<std::pair<WideStart,mat::NumberingResult>> MatAgreedStart(const In
     return found;
 }
 
+namespace {
+// A candidate that the rule before #470 dropped after its check (Proposal::kept_despite_check), and one that it kept.
+bool HeldBackCandidate(const Proposal& p){return p.candidate.has_value() && p.kept_despite_check;}
+bool CheckedCandidate(const Proposal& p){return p.candidate.has_value() && !p.kept_despite_check;}
+// Whether a run of the path ended because the range of the output or the creation check could not hold over the registration's ranges.
+bool EndsOnTheRanges(const Proposal& p){
+    if(p.candidate || p.refusals.empty())return false;
+    const Refusal reason=p.refusals.front();
+    return reason==Refusal::creation_check_failed || reason==Refusal::band_uncovered || reason==Refusal::range_collapsed;
+}
+}
+
+// The ranges of the registration whole first. When that leaves no candidate because the range of the output or the creation check cannot
+// hold over them (two cameras whose covers overlap by little: the seam cannot stay inside the overlap wherever the right camera may be in
+// its whole range), the path is run again with the ranges held to a share of themselves, the largest share first. A calibration is what a
+// person asks for after a camera was moved: it is not refused for the camera having moved. The candidate of such a run says the share
+// (Proposal::alignment_range_share) and the job offers it with that warning. Its record keeps the ranges whole; a mapping of a later
+// capture that leaves the overlap is told by the check of each capture (CheckRegisteredMappingCover), as for any mapping.
+Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share){
+    const auto was_stopped=[&](const Proposal& p){
+        return runs.stop_asked() || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
+    };
+    // `ended`: whether a run inside the call that gave `p` ended on the ranges, also when a later run of the same share ended on something else
+    // (a camera turned a quarter ends with the run that follows the revision before, which can end on the sheet or on the size of the range).
+    const auto on_the_ranges=[&](const Proposal& p,bool ended){
+        if(p.candidate || was_stopped(p))return false;
+        return EndsOnTheRanges(p) || ended;
+    };
+    auto whole=runs.run(asked_share);
+    if(asked_share<1.0 || !on_the_ranges(whole,runs.ended_on_the_ranges()))return whole;
+    // A larger share can hold on fewer rows than a smaller one (covers that overlap by less at one end): a candidate whose range decided anew
+    // holds most of the rows that both cameras see is taken at once; otherwise the smaller shares are tried too, and the candidate with the
+    // most rows is the answer. A run that ends on something else than the ranges is kept as the answer of last resort.
+    // A candidate of the kind that used to be dropped after its check is taken at once only when it holds most of the rows (the matrices do not
+    // depend on the share, so the check of a smaller share reads the same ones); otherwise a checked candidate of a smaller share goes before it.
+    const auto holds_most_rows=[](const Proposal& p){
+        if(!p.mat || !p.mat->range_anew || !p.mat->range_anew_seen)return true;
+        const auto& region=p.candidate->condition.raster.region_um;
+        return static_cast<double>(region.bottom-region.top)/1000.0>=kNarrowedShareRowsEnough*(p.mat->range_anew_seen->bottom_mm-p.mat->range_anew_seen->top_mm);
+    };
+    std::optional<Proposal> most_rows,most_rows_weak,other;
+    const auto taller=[](const Proposal& p,const std::optional<Proposal>& than){
+        return !than || p.candidate->condition.raster.height_pixels>than->candidate->condition.raster.height_pixels;
+    };
+    // The runs over the ranges whole may have ended on the ranges before the paper's shift was measured. When a run of a share is the first to
+    // move the numbering by the paper's content (FindNumberingByPaper), the ranges whole are asked once more with that numbering before a share
+    // is taken: a numbering that was off, and not covers that overlap by little, may be all that kept them from holding.
+    // A candidate of that run of the kind that used to be dropped after its check goes behind a checked candidate of a share, as everywhere on this path.
+    bool whole_asked_again=runs.numbering_moved();
+    std::optional<Proposal> whole_again_weak;
+    for(const double share:kNarrowedAlignmentShares){
+        auto narrowed=runs.run(share);
+        const bool ended=runs.ended_on_the_ranges();
+        if(was_stopped(narrowed))return narrowed;
+        if(!whole_asked_again && runs.numbering_moved()){
+            whole_asked_again=true;
+            auto again=runs.run(1.0);
+            if(was_stopped(again) || CheckedCandidate(again) || (HeldBackCandidate(again) && !CheckedCandidate(narrowed)))return again;
+            if(HeldBackCandidate(again))whole_again_weak=std::move(again);
+        }
+        if(on_the_ranges(narrowed,ended))continue;
+        narrowed.alignment_range_share=share;
+        if(!narrowed.candidate){
+            if(!other)other=std::move(narrowed);
+            continue;
+        }
+        if(holds_most_rows(narrowed))return narrowed;
+        if(HeldBackCandidate(narrowed)){if(taller(narrowed,most_rows_weak))most_rows_weak=std::move(narrowed);}
+        else if(taller(narrowed,most_rows))most_rows=std::move(narrowed);
+    }
+    if(most_rows)return std::move(*most_rows);
+    if(whole_again_weak)return std::move(*whole_again_weak);
+    if(most_rows_weak)return std::move(*most_rows_weak);
+    if(other)return std::move(*other);
+    return whole;
+}
+
 Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
     if(!(in.alignment_range_share>0) || in.alignment_range_share>1.0)Reject("the share of the registration's ranges is not in (0, 1]");
@@ -2522,7 +2599,7 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
 
         // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
         // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so) only when the paper's shift was measured;
-        // every other way not to pass drops it, and so does that one when the paper's shift was not measured either (mat-paper-shift-not-measured).
+        // since #470 every other way not to pass keeps it too, marked as held back (JudgeMatCheck: Proposal::kept_despite_check), for the job to offer with a warning.
         Announce(run,Stage::verify);
         second.verification=VerifyCandidate(run,*second.candidate);
         const auto& v=second.verification;
@@ -2544,16 +2621,12 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     // A candidate that the rule before #470 dropped after its check (Proposal::kept_despite_check), and one that it kept. Where the path is run
     // more than once, a run that gives the second kind is the answer as it always was; the first kind is held back and is the answer only when
     // no later run gives the second (it used to end with no candidate there).
-    const auto weak=[](const Proposal& p){return p.candidate.has_value() && p.kept_despite_check;};
-    const auto strong=[](const Proposal& p){return p.candidate.has_value() && !p.kept_despite_check;};
+    const auto weak=[](const Proposal& p){return HeldBackCandidate(p);};
+    const auto strong=[](const Proposal& p){return CheckedCandidate(p);};
     // Whether a run of the path ended because the range of the output or the creation check could not hold over the registration's ranges,
     // also when a later run of the same share ended on something else (a camera turned a quarter ends with the run that follows the revision
     // before, which can end on the sheet or on the size of the range).
-    const auto ends_on_the_ranges=[](const Proposal& p){
-        if(p.candidate || p.refusals.empty())return false;
-        const Refusal reason=p.refusals.front();
-        return reason==Refusal::creation_check_failed || reason==Refusal::band_uncovered || reason==Refusal::range_collapsed;
-    };
+    const auto ends_on_the_ranges=[](const Proposal& p){return EndsOnTheRanges(p);};
     bool ended_on_the_ranges=false;
     const auto ranged_rest=[&](const Inputs& run)->Proposal{
         auto p=rest(run,mi);
@@ -2622,63 +2695,18 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     return again;
     };
 
-    // The ranges of the registration whole first. When that leaves no candidate because the range of the output or the creation check cannot
-    // hold over them (two cameras whose covers overlap by little: the seam cannot stay inside the overlap wherever the right camera may be in
-    // its whole range), the path is run again with the ranges held to a share of themselves, the largest share first. A calibration is what a
-    // person asks for after a camera was moved: it is not refused for the camera having moved. The candidate of such a run says the share
-    // (Proposal::alignment_range_share) and the job offers it with that warning. Its record keeps the ranges whole; a mapping of a later
-    // capture that leaves the overlap is told by the check of each capture (CheckRegisteredMappingCover), as for any mapping.
-    const auto on_the_ranges=[&](const Proposal& p){
-        if(p.candidate || was_stopped(p))return false;
-        return ends_on_the_ranges(p) || ended_on_the_ranges;
-    };
-    auto whole=at_share(in);
-    if(in.alignment_range_share<1.0 || !on_the_ranges(whole))return whole;
-    // A larger share can hold on fewer rows than a smaller one (covers that overlap by less at one end): a candidate whose range decided anew
-    // holds most of the rows that both cameras see is taken at once; otherwise the smaller shares are tried too, and the candidate with the
-    // most rows is the answer. A run that ends on something else than the ranges is kept as the answer of last resort.
-    // A candidate of the kind that used to be dropped after its check is taken at once only when it holds most of the rows (the matrices do not
-    // depend on the share, so the check of a smaller share reads the same ones); otherwise a checked candidate of a smaller share goes before it.
-    const auto holds_most_rows=[](const Proposal& p){
-        if(!p.mat || !p.mat->range_anew || !p.mat->range_anew_seen)return true;
-        const auto& region=p.candidate->condition.raster.region_um;
-        return static_cast<double>(region.bottom-region.top)/1000.0>=kNarrowedShareRowsEnough*(p.mat->range_anew_seen->bottom_mm-p.mat->range_anew_seen->top_mm);
-    };
-    std::optional<Proposal> most_rows,most_rows_weak,other;
-    const auto taller=[](const Proposal& p,const std::optional<Proposal>& than){
-        return !than || p.candidate->condition.raster.height_pixels>than->candidate->condition.raster.height_pixels;
-    };
-    // The runs over the ranges whole may have ended on the ranges before the paper's shift was measured. When a run of a share is the first to
-    // move the numbering by the paper's content (FindNumberingByPaper), the ranges whole are asked once more with that numbering before a share
-    // is taken: a numbering that was off, and not covers that overlap by little, may be all that kept them from holding.
-    bool whole_asked_again=numbering_by_paper.has_value();
-    for(const double share:kNarrowedAlignmentShares){
+    // The choice among the shares of the registration's ranges (ChooseAmongShares): the ranges whole first, then the shares.
+    ShareRuns runs;
+    runs.run=[&](double share){
         Inputs held=in;
         held.alignment_range_share=share;
         ended_on_the_ranges=false;
-        auto narrowed=at_share(held);
-        if(was_stopped(narrowed))return narrowed;
-        if(!whole_asked_again && numbering_by_paper){
-            whole_asked_again=true;
-            const bool ended=ended_on_the_ranges;
-            auto again=at_share(in);
-            if(was_stopped(again) || again.candidate)return again;
-            ended_on_the_ranges=ended;
-        }
-        if(on_the_ranges(narrowed))continue;
-        narrowed.alignment_range_share=share;
-        if(!narrowed.candidate){
-            if(!other)other=std::move(narrowed);
-            continue;
-        }
-        if(holds_most_rows(narrowed))return narrowed;
-        if(weak(narrowed)){if(taller(narrowed,most_rows_weak))most_rows_weak=std::move(narrowed);}
-        else if(taller(narrowed,most_rows))most_rows=std::move(narrowed);
-    }
-    if(most_rows)return std::move(*most_rows);
-    if(most_rows_weak)return std::move(*most_rows_weak);
-    if(other)return std::move(*other);
-    return whole;
+        return at_share(held);
+    };
+    runs.ended_on_the_ranges=[&]{return ended_on_the_ranges;};
+    runs.numbering_moved=[&]{return numbering_by_paper.has_value();};
+    runs.stop_asked=[&]{return Stopped(in);};
+    return ChooseAmongShares(runs,in.alignment_range_share);
 }
 
 // ===== The verification =====================================================================================================
