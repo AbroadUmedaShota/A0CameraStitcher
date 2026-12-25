@@ -36,7 +36,11 @@ MatGridReading ReadMatGridWith(const render::BgrImage& picture, std::string_view
 }
 
 MatGridReading ReadMatGrid(const render::BgrImage& picture, std::string_view camera, const render::CameraProjection& projection) {
-    return ReadMatGridWith(picture, camera, projection, grid_sheet_tilt::WorkingDraftSettings());
+    // The calibration is not stopped for the three ways of getting the tilt differing by more than the tilt display's line: the spread goes on as
+    // the tilt's uncertainty (the stop line of the tilt reads it), and the job says so above kMatGridMethodSpreadUsualDeg.
+    auto settings = grid_sheet_tilt::WorkingDraftSettings();
+    settings.acceptance.max_method_spread_deg = kMatGridMethodSpreadLimitDeg;
+    return ReadMatGridWith(picture, camera, projection, settings);
 }
 
 }   // namespace a0::m2::experimental::recalibration

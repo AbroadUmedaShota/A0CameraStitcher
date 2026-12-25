@@ -113,6 +113,13 @@ inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
 // edge, or the measurement's error is over its line). `reason` is the mat stage's code (mat-right-edge-too-few-nodes, mat-right-edge-unmeasurable).
 // The candidate is offered with the warning (#468). A right edge that was measured and is over its line is not this: it stops the candidate (mat-refused).
 inline constexpr std::string_view kRightEdgeNotConfirmedCode="right-edge-not-confirmed";
+// The mat path held the registration's ranges to a share of themselves for the range and the creation check to hold (the covers of the two
+// cameras overlap by little). The reason is the share in whole percent.
+inline constexpr std::string_view kAlignmentRangeNarrowedCode="alignment-range-narrowed";
+// Neither the paper's shift nor the check of the new profile could be made for want of marks on the paper: nothing on the paper confirms the numbering.
+inline constexpr std::string_view kNumberingNotConfirmedCode="numbering-not-confirmed";
+// The grid of the mat was read with the three ways of getting the tilt further apart than usual. The reason is the spread in degrees.
+inline constexpr std::string_view kMatGridMethodsDifferCode="mat-grid-methods-differ";
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -1213,11 +1220,12 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // How the mat path decided the range: anew from what the cameras see, and the code of the refusal when that run was dropped for the revision's range.
         // `base`: what the range decided anew was cut out of (the narrower base when the first run was dropped). The second line says the rows
         // that both cameras see and the rows that the candidate holds, so that what is left out at the top and at the bottom can be told.
-        if(in.raster_anew){
+        // A run that was not asked to decide the range anew writes the lines too when it came to that as its last stage (fallback begins with "follow:").
+        if(in.raster_anew || !proposal.range_anew_fallback.empty()){
             const bool anew=proposal.mat && proposal.mat->range_anew;
             log_line(std::string("recalibration_mat_range anew=")+(anew?"1":"0")+" fallback="+
                 (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback)+" base="+
-                (!anew?"-":proposal.range_anew_fallback.empty()?"cameras":"right-in-sheet"));
+                (!anew?"-":proposal.mat->range_anew_base==rc::AnewBase::cameras?"cameras":"right-in-sheet"));
             if(anew && proposal.mat->range_anew_seen && proposal.candidate){
                 const auto& region=proposal.candidate->condition.raster.region_um;
                 log_line("recalibration_mat_range_rows seen_top_mm="+std::to_string(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+
@@ -1245,14 +1253,13 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured;
             const bool check_only_unmade=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
-            if(check_only_unmade && shift_not_measured){
-                out.findings.clear();
-                find(FindingClass::rejected,"mat-refused",std::string(rc::mat::RefusalCode(rc::mat::Refusal::paper_shift_not_measured)));
-            }
+            // It is offered all the same, with the warning that says so (kNumberingNotConfirmedCode, below): a calibration is not stopped for want of
+            // marks on the paper.
+            const bool numbering_unconfirmed=check_only_unmade && shift_not_measured;
             // The check held and found a displacement over its line: the candidate that the computation kept is offered with that one finding (#468).
             const bool displacement_kept=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
-            const bool kept_unverified=(check_only_unmade && !shift_not_measured) || displacement_kept;
+            const bool kept_unverified=check_only_unmade || displacement_kept;
             if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
             if(!proposal.ready && !kept_unverified)candidate.reset();
             // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
@@ -1262,6 +1269,22 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             // The reason is the mat stage's own code of the first finding.
             if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.findings.empty())
                 find(FindingClass::unverified,kRightEdgeNotConfirmedCode.data(),std::string(rc::mat::RefusalCode(proposal.mat->right_edge.findings.front().refusal)));
+            if(candidate && numbering_unconfirmed)find(FindingClass::unverified,kNumberingNotConfirmedCode.data());
+            // The grid of the mat read with the three ways of getting the tilt further apart than usual: the candidate is offered, and says so.
+            if(candidate){
+                double spread=0;
+                for(const auto& reading:*mat_readings)if(reading.measured && std::isfinite(reading.method_spread_deg))spread=std::max(spread,reading.method_spread_deg);
+                if(spread>rc::kMatGridMethodSpreadUsualDeg){
+                    char text[32];
+                    std::snprintf(text,sizeof text,"%.2f",spread);
+                    find(FindingClass::unverified,kMatGridMethodsDifferCode.data(),text);
+                }
+            }
+            // The covers of the two cameras overlap by too little for the seam to stay inside the overlap over the registration's whole ranges: the
+            // candidate was made with the ranges held to a share of themselves. It is offered, and says so.
+            if(proposal.alignment_range_share<1.0)log_line("recalibration_alignment_range share="+Num(proposal.alignment_range_share)+" candidate="+(candidate?"1":"0"));
+            if(candidate && proposal.alignment_range_share<1.0)
+                find(FindingClass::unverified,kAlignmentRangeNarrowedCode.data(),std::to_string(static_cast<int>(std::lround(proposal.alignment_range_share*100.0))));
         }else{
         only_unverified=OnlyUnverifiedCheck(proposal,limits);
         if(proposal.ready && !candidate){find(FindingClass::rejected,"profile-invalid");}

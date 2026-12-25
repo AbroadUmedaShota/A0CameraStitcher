@@ -1468,6 +1468,30 @@ void QuarterTurnChain(){
         const auto cut=cut_of(back);
         CHECK(cut.has_value() && cut && cut->first==0.0 && cut->second==first.region_um.bottom);
     }
+    const auto s4=confirm(back,4);
+    if(!s4)return;
+
+    // 4. upright once more, the right camera turned a little since. No camera is turned a quarter, so the range follows revision 4, and that
+    // one holds every row that the cameras could give: where it cannot be followed, the range is decided anew as the last stage. A candidate
+    // either way, never a calibration that ends without one.
+    for(const double rz_deg:{0.5,1.0}){
+        cr::PoseParameters pose;
+        pose.rz_deg=rz_deg;
+        const std::array<render::CameraProjection,2> moved{upright[0],rc::CameraMovedBy(upright[1],pose)};
+        RealMatRun once_more{*s4,std::nullopt};
+        RunRealMatPathWith(once_more,rz_deg<0.75?"chain-moved-half":"chain-moved-one",m2e::RigPlacement{},moved,0.0,0);
+        const auto* fifth_candidate=candidate_of(once_more);
+        if(!fifth_candidate)continue;
+        const auto fifth=fifth_candidate->condition.raster;
+        say(rz_deg<0.75?"upright, right camera turned 0.5 deg":"upright, right camera turned 1 deg",fifth);
+        CHECK(fifth_candidate->condition.revision.sequence==5 && fifth_candidate->condition.revision.parent_sha256==std::optional<std::string>(s4->loaded.file_sha256));
+        CHECK(m2e::PlacementOfCondition(fifth_candidate->condition)==m2e::RigPlacement{});
+        const bool last_stage=HasLine(once_more.outcome->log_lines,"recalibration_mat_range anew=1 fallback=follow:");
+        std::cout<<"  decided anew as the last stage="<<last_stage<<"\n";
+        // Not asked to decide the range anew: without the last stage the job writes no line of the range at all.
+        CHECK(last_stage || !HasLine(once_more.outcome->log_lines,"recalibration_mat_range "));
+        if(last_stage)CheckRangeAnew(fifth_candidate->condition,fifth_candidate->profile_bytes,"the calibration with the right camera turned a little");
+    }
 }
 
 // A4 and A10: no range can be decided anew, and the path runs again with the rows of the revision before. At 600 DPI the part of the plane

@@ -1897,6 +1897,18 @@ std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& 
     }
     return std::nullopt;
 }
+
+// The record with the ranges of the registration (the envelope of the right camera's pose and the range of the paper's surface) held to
+// `share` of themselves, for the decisions that ask what holds over those ranges: the range of the output and the creation check. The
+// candidate's own record keeps the ranges whole. A share of 1 (or more) gives the record itself.
+FixedCompositeConditionV3 ConditionHeldTo(const FixedCompositeConditionV3& condition,double share){
+    if(!(share<1.0))return condition;
+    auto held=condition;
+    auto& envelope=held.registration.envelope;
+    envelope.position_mm*=share;envelope.rotation_deg*=share;envelope.tilt_deg*=share;envelope.height_percent*=share;
+    if(held.registration.surface_envelope){held.registration.surface_envelope->height_mm*=share;held.registration.surface_envelope->tilt_deg*=share;}
+    return held;
+}
 }
 
 std::optional<render::OutputRaster> ProposeRasterAnewForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
@@ -1998,19 +2010,21 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
 
     // 2. the raster
     render::OutputRaster raster=in.active.raster;
+    // What the range is decided over: the registration's ranges whole, or held to a share of themselves (Inputs::alignment_range_share).
+    const auto ranged=ConditionHeldTo(in.active,in.alignment_range_share);
     try{
         if(in.raster_anew){
             // A camera turned a quarter sees a range of another shape: the range is decided anew from the two new matrices (#470), and not from
             // the rows of the revision before. ProposeRecalibrationFromMat runs the path again with those rows when this leaves no candidate.
-            report.range_anew=true;
+            report.range_anew=true;report.range_anew_base=in.raster_anew_base;
             RangeAnewSeen seen{};
-            const auto anew=ProposeRasterAnewForCameras(in.active,parent,in.profile_bytes,camera_a_after,camera_b_after,kRasterAnewLeftMarginMm,in.layer_two,
+            const auto anew=ProposeRasterAnewForCameras(ranged,parent,in.profile_bytes,camera_a_after,camera_b_after,kRasterAnewLeftMarginMm,in.layer_two,
                 in.raster_anew_base,&seen);
             if(seen.bottom_mm>seen.top_mm)report.range_anew_seen=seen;
             if(!anew){Refuse(out,Refusal::creation_check_failed,"the range could not be decided anew from what the two cameras see","range-anew");return;}
             // Nothing of it is cut at the sheet's edges: where the two cameras see past the sheet, the range reaches there.
             raster=*anew;
-        }else raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),in.active.raster,facts,
+        }else raster=RasterInsideSheet(ProposeRasterForCameras(ranged,parent,camera_a_after,camera_b_after,in.raster,in.seam),in.active.raster,facts,
             out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
         out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
     }catch(const RecalibrationRefused& e){
@@ -2082,7 +2096,13 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     CreationCheckDetailsV3 details;
     std::optional<FixedCompositeConditionV3> condition;
     try{
-        condition=MakeFixedCompositeConditionV3(request,in.now,in.hash,MakeFixedCompositeCreationCheckV3(&details,CreationCheckOptionsV3{in.layer_two}));
+        // The record is made with the ranges whole; the check looks at it with the ranges held to the share that the range was decided over.
+        FixedCompositeCreationCheckV3 check=MakeFixedCompositeCreationCheckV3(&details,CreationCheckOptionsV3{in.layer_two});
+        if(in.alignment_range_share<1.0)
+            check=[whole=std::move(check),share=in.alignment_range_share](const FixedCompositeConditionV3& made,const FixedCompositeProfileBinding& binding){
+                whole(ConditionHeldTo(made,share),binding);
+            };
+        condition=MakeFixedCompositeConditionV3(request,in.now,in.hash,check);
     }catch(const std::invalid_argument& e){
         std::string what=e.what();
         // A profile or a record that the readers refuse is not the check's failure.
@@ -2315,15 +2335,9 @@ void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_regi
     const std::string checked="verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+reasons+"]";
     const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
         content_registration::AssessEvidenceShortage(v.reasons,v.evidence,limits).shortage_only;
-    if(shortage_only && shift.state!=PaperShiftState::measured){
-        // The numbering is the one that R1's pose gave, and nothing on the paper confirms it: neither the paper's shift (a whole cell off would show there) nor the
-        // check of the new profile could be made. The candidate is not offered.
-        const std::string code(mat::RefusalCode(mat::Refusal::paper_shift_not_measured));
-        if(proposal.mat)proposal.mat->findings.push_back(mat::Finding{mat::Refusal::paper_shift_not_measured,-1});
-        Refuse(proposal,Refusal::mat_refused,"the mat path refused: "+code+"; "+checked,code);
-        proposal.candidate.reset();
-        return;
-    }
+    // With neither the paper's shift measured nor this check made, the numbering is the one that R1's pose gave and nothing on the paper confirms it
+    // (a whole cell off would show there). The candidate stays all the same: a calibration is not stopped for want of marks on the paper. The job offers
+    // it with the warning that says so, and the person looks at the seam of the sample.
     Refuse(proposal,Refusal::reestimate_not_verified,checked);
     if(!shortage_only)proposal.candidate.reset();
 }
@@ -2350,6 +2364,7 @@ std::optional<std::pair<WideStart,mat::NumberingResult>> MatAgreedStart(const In
 
 Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
+    if(!(in.alignment_range_share>0) || in.alignment_range_share>1.0)Reject("the share of the registration's ranges is not in (0, 1]");
     for(const auto& sha:mat_original_sha256)
         if(!fixed_composite_detail::IsLowerHex64(sha))Reject("the SHA-256 of a photograph on the mat is not 64 lower-case hex digits");
     auto mi=MatInputsFromReadings(readings);
@@ -2415,38 +2430,89 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         JudgeMatCheck(second,shift,run.active.registration.limits);
         return second;
     };
-    if(!in.raster_anew)return rest(in,mi);
-
-    // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
-    // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
-    // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
-    // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
-    // base of too many pixels, does not cost what was gained above and below the sheet.
     const auto ended_on=[](const Proposal& p){
         if(p.refusals.empty())return std::string("no-candidate");
         std::string code(RefusalCode(p.refusals.front()));
         if(const auto reason=p.refusal_reason.find(p.refusals.front());reason!=p.refusal_reason.end() && !reason->second.empty())code+=":"+reason->second;
         return code;
     };
-    const auto goes_on=[&](const Proposal& p){
-        const bool stopped=Stopped(in) || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
-        return !p.candidate && !stopped && p.mat && p.mat->range_anew;
+    const auto was_stopped=[&](const Proposal& p){
+        return Stopped(in) || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
     };
-    auto anew=rest(in,mi);
+    // Everything below this line for one share of the registration's ranges (`held` is `in` with that share).
+    const auto at_share=[&](const Inputs& held)->Proposal{
+    if(!held.raster_anew){
+        // The range that follows the revision before. A revision whose range was decided anew holds every row that the cameras could give
+        // then, so a camera that has moved a little since cannot follow it: when this run ends without a candidate on the range itself (not
+        // on the mat, the estimate or a stop), the range is decided anew as the last stage (#470), from the two bases in turn. A candidate of
+        // that stage passed the same checks as any other; when it gives none either, the refusal of the first run is the answer.
+        auto follow=rest(held,mi);
+        const auto on_the_range=[](const Proposal& p){
+            if(p.refusals.empty())return false;
+            switch(p.refusals.front()){
+                case Refusal::band_uncovered: case Refusal::range_collapsed: case Refusal::raster_too_large:
+                case Refusal::raster_outside_sheet: case Refusal::creation_check_failed: return true;
+                default: return false;
+            }
+        };
+        if(follow.candidate || was_stopped(follow) || !on_the_range(follow) || !RasterMayBeDecidedAnew(held.raster,held.seam))return follow;
+        std::string fallback="follow:"+ended_on(follow);
+        for(const AnewBase base:{AnewBase::cameras,AnewBase::right_in_sheet}){
+            Inputs last=held;
+            last.raster_anew=true;last.raster_anew_base=base;
+            auto anew=rest(last,mi);
+            if(anew.candidate || was_stopped(anew)){anew.range_anew_fallback=fallback;return anew;}
+            fallback+="|"+ended_on(anew);
+        }
+        follow.range_anew_fallback=fallback;
+        return follow;
+    }
+
+    // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
+    // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
+    // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
+    // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
+    // base of too many pixels, does not cost what was gained above and below the sheet.
+    const auto goes_on=[&](const Proposal& p){return !p.candidate && !was_stopped(p) && p.mat && p.mat->range_anew;};
+    auto anew=rest(held,mi);
     if(!goes_on(anew))return anew;
     std::string fallback=ended_on(anew);
-    if(in.raster_anew_base==AnewBase::cameras){
-        Inputs narrower=in;
+    if(held.raster_anew_base==AnewBase::cameras){
+        Inputs narrower=held;
         narrower.raster_anew_base=AnewBase::right_in_sheet;
         auto second=rest(narrower,mi);
         if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
         fallback+="|"+ended_on(second);
     }
-    Inputs follow=in;
+    Inputs follow=held;
     follow.raster_anew=false;
     auto again=rest(follow,mi);
     again.range_anew_fallback=fallback;
     return again;
+    };
+
+    // The ranges of the registration whole first. When that leaves no candidate because the range of the output or the creation check cannot
+    // hold over them (two cameras whose covers overlap by little: the seam cannot stay inside the overlap wherever the right camera may be in
+    // its whole range), the path is run again with the ranges held to a share of themselves, the largest share first. A calibration is what a
+    // person asks for after a camera was moved: it is not refused for the camera having moved. The candidate of such a run says the share
+    // (Proposal::alignment_range_share) and the job offers it with that warning. Its record keeps the ranges whole; a mapping of a later
+    // capture that leaves the overlap is told by the check of each capture (CheckRegisteredMappingCover), as for any mapping.
+    const auto on_the_ranges=[&](const Proposal& p){
+        if(p.candidate || was_stopped(p) || p.refusals.empty())return false;
+        const Refusal reason=p.refusals.front();
+        return reason==Refusal::creation_check_failed || reason==Refusal::band_uncovered || reason==Refusal::range_collapsed;
+    };
+    auto whole=at_share(in);
+    if(in.alignment_range_share<1.0 || !on_the_ranges(whole))return whole;
+    for(const double share:kNarrowedAlignmentShares){
+        Inputs held=in;
+        held.alignment_range_share=share;
+        auto narrowed=at_share(held);
+        if(on_the_ranges(narrowed))continue;
+        narrowed.alignment_range_share=share;
+        return narrowed;
+    }
+    return whole;
 }
 
 // ===== The verification =====================================================================================================

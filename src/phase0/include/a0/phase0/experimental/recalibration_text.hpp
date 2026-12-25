@@ -435,6 +435,17 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
     if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
+    if(c=="numbering-not-confirmed")
+        return RecalibrationSentence{"図面の写真に目印が足りず、2 台の位置合わせを図面で確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分ずれているかもしれません",
+            "見本の継ぎ目を見て、使うかどうかを決めてください。確かめるには、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください"};
+    if(c=="mat-grid-methods-differ")
+        return RecalibrationSentence{"マットの方眼の傾きを測る 3 通りの方法の差が、ふだんより大きめでした（約 "+finding.reason+"°）",
+            "見本を見て、使うかどうかを決めてください"};
+    if(c=="alignment-range-narrowed"){
+        // The covers of the two cameras overlap by little: the calibration is offered with the registration's ranges held to a share (the reason, in percent).
+        return RecalibrationSentence{"2 台のカメラの重なりが狭いので、撮るたびの自動の合わせ込みは、ずれが小さい時にだけ効きます（ふだんの幅の約 "+finding.reason+" %）",
+            "見本を見て、使うかどうかを決めてください。カメラの間隔を詰めて重なりを広げ、マットだけの撮影（1/2）からやり直すと、ふだんの幅に戻ります"};
+    }
     if(c=="right-edge-not-confirmed"){
         // The right edge of the range could not be measured on the grid of the mat; the calibration is offered and says so (#468). `reason` is the mat stage's code.
         const std::string decide="見本の右の端を見て、使うかどうかを決めてください";
