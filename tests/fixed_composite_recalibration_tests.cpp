@@ -3412,8 +3412,8 @@ void MatNumberingByPaper(){
             auto other=shift;other.state=state;
             Check(!rc::FindNumberingByPaper(in,mi,other,cell,exact).has_value(),"mat numbering: a shift that was not measured moves nothing");
         }
-        auto far=shift;far.pose.tx_mm=(rc::kMatNumberingMoveMostCells+1)*cell;
-        Check(!rc::FindNumberingByPaper(in,mi,far,cell,exact).has_value(),"mat numbering: a shift past the most cells moves nothing");
+        auto beyond=shift;beyond.pose.tx_mm=(rc::kMatNumberingMoveMostCells+1)*cell;
+        Check(!rc::FindNumberingByPaper(in,mi,beyond,cell,exact).has_value(),"mat numbering: a shift past the most cells moves nothing");
         const auto never=[&](const mat::NumberChoice&,const std::array<Mat,2>&){rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.9*cell;return s;};
         Check(!rc::FindNumberingByPaper(in,mi,shift,cell,never).has_value(),"mat numbering: no numbering is taken when none agrees");
         const auto unmeasured=[&](const mat::NumberChoice&,const std::array<Mat,2>&){return rc::PaperShift{};};
