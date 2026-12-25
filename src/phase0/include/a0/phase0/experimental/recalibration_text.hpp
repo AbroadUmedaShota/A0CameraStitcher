@@ -399,20 +399,22 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationMatRangeSentence(const RecalibrationFinding& finding){
     const auto& c=finding.code;
     const auto& r=finding.reason;
-    const std::string back="カメラの位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
+    // The sentences say what the two cameras see now and what to do about it. They do not say that a camera moved from where it was: a
+    // calibration is what a person runs after moving one (the owner, 2026-12-25).
+    const std::string back="2 台のカメラに写る範囲の重なりが広がるように、カメラの位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください";
     if(c=="band-uncovered"){
-        const std::string vertical="カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
-        if(r=="bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の下の端が、片方のカメラに写っていません",vertical};
-        if(r=="top")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上の端が、片方のカメラに写っていません",vertical};
-        if(r=="top-and-bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上と下の端が、片方のカメラに写っていません",vertical};
-        if(r=="all-rows")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲のどの行にも、片方のカメラが写っていません",back};
-        if(r=="no-common-column")return RecalibrationSentence{"カメラが回っていて、上から下まで両方のカメラに写る縦の帯が取れません","カメラの回りを元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+        const std::string vertical="2 台のカメラの上下の位置をそろえてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
+        if(r=="bottom")return RecalibrationSentence{"合成の範囲の下の端が、片方のカメラに写っていません",vertical};
+        if(r=="top")return RecalibrationSentence{"合成の範囲の上の端が、片方のカメラに写っていません",vertical};
+        if(r=="top-and-bottom")return RecalibrationSentence{"合成の範囲の上と下の端が、片方のカメラに写っていません",vertical};
+        if(r=="all-rows")return RecalibrationSentence{"合成の範囲のどの行にも、片方のカメラが写っていません",back};
+        if(r=="no-common-column")return RecalibrationSentence{"2 台のカメラの回りが違っていて、上から下まで両方のカメラに写る縦の帯が取れません","2 台のカメラの回りをそろえてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
         return RecalibrationSentence{"合成の範囲の一部が、片方のカメラに写っていません",back};
     }
-    if(c=="range-collapsed")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲の幅が無くなります",back+"。続く時は技術担当へ知らせてください"};
+    if(c=="range-collapsed")return RecalibrationSentence{"2 台のカメラに写る範囲が重なっておらず、合成の範囲の幅が取れません",back+"。続く時は技術担当へ知らせてください"};
     if(c=="creation-check-failed"){
         if(r=="left-edge-uncovered")return RecalibrationSentence{"左のカメラが、合成の範囲の左の端を写していません",back};
-        return RecalibrationSentence{"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+        return RecalibrationSentence{"2 台のカメラに写る範囲の重なりが足りず、継ぎ目を作れません",back};
     }
     return std::nullopt;
 }

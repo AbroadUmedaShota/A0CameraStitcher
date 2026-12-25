@@ -2333,13 +2333,14 @@ void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_regi
     std::string reasons;
     for(const auto& x:v.reasons)reasons+=(reasons.empty()?"":",")+x;
     const std::string checked="verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+reasons+"]";
-    const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
-        content_registration::AssessEvidenceShortage(v.reasons,v.evidence,limits).shortage_only;
+    // Neither the paper's shift nor the limits are read any more: what the check found is classed by the job (ClassifyProposal).
+    static_cast<void>(shift);static_cast<void>(limits);
     // With neither the paper's shift measured nor this check made, the numbering is the one that R1's pose gave and nothing on the paper confirms it
     // (a whole cell off would show there). The candidate stays all the same: a calibration is not stopped for want of marks on the paper. The job offers
     // it with the warning that says so, and the person looks at the seam of the sample.
+    // A check that did not pass for another reason than a shortage of marks keeps the candidate as well: whether such a candidate is offered is the
+    // job's decision (its policy for a finding that says "checked and it looked wrong"), not the computation's.
     Refuse(proposal,Refusal::reestimate_not_verified,checked);
-    if(!shortage_only)proposal.candidate.reset();
 }
 
 // The start that the grid of the mat agrees with, among every start that the rough search tried (#468). The search chooses the start with the most agreeing

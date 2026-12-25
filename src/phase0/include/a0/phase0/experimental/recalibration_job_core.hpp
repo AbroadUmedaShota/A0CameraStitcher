@@ -97,11 +97,24 @@ enum class SuspectContentPolicy {reject,allow_with_warning};
 // What a seam over the gate's line means when both estimates are verified (see "line not met" above). `reject` gives the earlier behaviour
 // (a seam over the line is `gate-fail`, never confirmed); `allow_with_warning` offers it with the number, for the person to decide.
 enum class LineNotMetPolicy {reject,allow_with_warning};
+// What a finding that says "checked and it looked wrong" or "the check did not work" means when a candidate was made (the owner, 2026-12-25:
+// a calibration is not stopped outright; it is offered with what was found, for the person to decide on the sample). `reject` gives the
+// earlier behaviour (never confirmed). The findings that it covers are those of OfferedWhenFoundWrong: the check of the new profile and the
+// sample's estimate and seam gate. A job that could not make a candidate or a sample, a record that cannot be read, and the stop lines of
+// the mat stage (the tilt, the bottom cut, the right edge) are not among them.
+enum class FoundWrongPolicy {reject,offer_with_warning};
+[[nodiscard]] inline bool OfferedWhenFoundWrong(std::string_view code){
+    for(const char* offered:{"reestimate-not-verified","reestimate-doubtful","sample-estimate-doubtful","sample-estimate-out-of-envelope","gate-not-run",
+            "gate-fail","gate-undetermined","gate-unconfirmed-content","gate-one-sided-content","gate-transition-outside-band","gate-unknown"})
+        if(code==offered)return true;
+    return false;
+}
 inline constexpr a0::m2::experimental::recalibration::SeamPlacement kRecalibrationSeamPlacement=a0::m2::experimental::recalibration::SeamPlacement::band_center;
 inline constexpr a0::m2::experimental::recalibration::RasterPlacement kRecalibrationRasterPlacement=a0::m2::experimental::recalibration::RasterPlacement::follow_camera_b;
 inline constexpr UnverifiedPolicy kRecalibrationUnverifiedPolicy=UnverifiedPolicy::confirm_with_warning;
 inline constexpr SuspectContentPolicy kRecalibrationSuspectContentPolicy=SuspectContentPolicy::reject;
 inline constexpr LineNotMetPolicy kRecalibrationLineNotMetPolicy=LineNotMetPolicy::allow_with_warning;
+inline constexpr FoundWrongPolicy kRecalibrationFoundWrongPolicy=FoundWrongPolicy::offer_with_warning;
 // The time the sample composite may take (the stages it holds are all run). Not a line of acceptance; the 180-second window of a pair
 // capture is for the shutter and is not used here (the design, 2.4).
 inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
@@ -448,6 +461,7 @@ struct RecalibrationJobRequest {
     UnverifiedPolicy unverified_policy=kRecalibrationUnverifiedPolicy;
     SuspectContentPolicy suspect_content_policy=kRecalibrationSuspectContentPolicy;
     LineNotMetPolicy line_not_met_policy=kRecalibrationLineNotMetPolicy;
+    FoundWrongPolicy found_wrong_policy=kRecalibrationFoundWrongPolicy;
     a0::m2::experimental::FixedCompositeSha256 hash;
     // The caller says that the live view is stopped for the length of the job. Refused otherwise.
     bool live_view_stopped{false};
@@ -959,6 +973,16 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
     std::array<std::string,2> shas{request.sha_a,request.sha_b};
 
     const auto finish=[&]()->RecalibrationJobOutcome{
+        // A candidate that was made is offered with what was found (FoundWrongPolicy): the findings of that kind count as warnings.
+        if(request.found_wrong_policy==FoundWrongPolicy::offer_with_warning && out.candidate){
+            std::string offered;
+            for(auto& finding:out.findings)
+                if(finding.klass==FindingClass::rejected && OfferedWhenFoundWrong(finding.code)){
+                    finding.klass=FindingClass::unverified;
+                    offered+=(offered.empty()?"":",")+finding.code;
+                }
+            if(!offered.empty())log_line("recalibration_offered_with_warning codes="+offered);
+        }
         out.verdict=DecideVerdict(out.findings,request.unverified_policy,out.candidate.has_value());
         out.ready=out.verdict!=RecalibrationVerdict::unusable;
         out.seconds=seconds();
@@ -1261,7 +1285,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
             const bool kept_unverified=check_only_unmade || displacement_kept;
             if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
-            if(!proposal.ready && !kept_unverified)candidate.reset();
+            // A candidate that the computation kept with a check that did not pass for another reason goes on to the sample when such findings are offered.
+            if(!proposal.ready && !kept_unverified && request.found_wrong_policy!=FoundWrongPolicy::offer_with_warning)candidate.reset();
             // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
             if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
                 find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
