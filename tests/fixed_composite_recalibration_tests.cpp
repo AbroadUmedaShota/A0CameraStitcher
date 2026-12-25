@@ -3449,9 +3449,9 @@ std::array<rc::MatGridReading,2> ReadingsOfTruth(const MatRig& rig,const std::ar
     return readings;
 }
 
-// How far camera B is moved apart in the scene of MatNarrowedRange: far enough for the seam not to hold over the ranges whole, near enough for it to
-// hold over a share of them.
-constexpr double kNarrowOverlapShiftMm=60.0;
+// How many cells further out camera B's grid is numbered in the scene of MatNarrowedRange: far enough for the seam not to hold over the ranges whole,
+// near enough for it to hold over a share of them.
+constexpr int kNarrowOverlapCells=3;
 
 // The whole of the mat path on rendered pictures: the paper is a texture seen by both cameras, camera B has moved 30 mm, and the mat's grid is read exactly. The path finds
 // the true numbering from the paper, makes a candidate that puts camera B where it is, and checks it.
@@ -3512,80 +3512,88 @@ void MatWholePath(){
 }
 
 // #470: two cameras whose covers overlap by little. Over the registration's whole ranges the seam cannot stay inside the overlap, and the path used to end
-// there with no candidate. Now the range and the creation check are made again with the ranges held to a share of themselves, and the candidate of
-// that share is given with the share it was made at. Its record keeps the ranges whole.
+// there with no candidate. The range and the creation check can be made with the ranges held to a share of themselves (Inputs::alignment_range_share), and
+// the candidate of a share keeps the ranges whole in its record. The scene is the one of the paper's shift with camera B's grid numbered whole cells
+// further out, which is where the grid would put a camera B that stands that much further away (no picture is read on this path).
 void MatNarrowedRange(){
-    const Texture texture(7919317);
-    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
-    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
-    const MatRig rig("mat: a narrow overlap",false,RigText(false),raster,0.5);
-    double shift_mm=kNarrowOverlapShiftMm;
-    {   // (exploration only) another shift from the environment
-        char* value=nullptr;size_t length=0;
-        if(_dupenv_s(&value,&length,"A0_RECAL_NARROW_SHIFT")==0 && value!=nullptr){shift_mm=std::atof(value);std::free(value);}
-    }
-    const Case c{"mat-narrow-overlap",shift_mm,0,0,false};
-    const auto truth=TruthOf(c);
-    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
-    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
-    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
-    const auto say=[&](const char* name,const rc::Proposal& p){
-        std::cerr<<"mat narrowed ("<<shift_mm<<" mm) "<<name<<": candidate="<<p.candidate.has_value()<<" share="<<p.alignment_range_share<<" fallback=["<<p.range_anew_fallback<<"] refusals";
-        for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
-        if(p.candidate)std::cerr<<" width "<<p.candidate->condition.raster.width_pixels<<" height "<<p.candidate->condition.raster.height_pixels;
-        std::cerr<<" detail: "<<p.detail<<'\n';
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: a narrow overlap",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    const auto at=[&](int cells,double share,bool anew){
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        in.alignment_range_share=share;in.raster_anew=anew;
+        return rc::ProposeFromMat(in,MatInputsOf(rig,truth,mat::NumberChoice{1,10+cells,-19}),"{}");
     };
-    // The ranges all but whole (a share given by the caller is the only one tried): the path ends on the range or the creation check, with no candidate.
-    auto nearly=MakeInputs(rig.active,&image_a,&image_b);
-    nearly.alignment_range_share=0.999999;
-    const auto whole=rc::ProposeRecalibrationFromMat(nearly,readings,mat_sha,raster.region_um.bottom);
-    say("ranges whole",whole);
-    const bool on_the_range=!whole.refusals.empty() && (whole.refusals.front()==rc::Refusal::creation_check_failed || whole.refusals.front()==rc::Refusal::band_uncovered ||
-        whole.refusals.front()==rc::Refusal::range_collapsed);
-    Check(!whole.candidate.has_value() && on_the_range,"mat narrowed: over the ranges whole the path ends on the range or the creation check");
-    // As the job calls it: the shares are tried in turn, and the candidate says which one it was made at.
-    auto in=MakeInputs(rig.active,&image_a,&image_b);
-    int fits=0;
-    in.progress=[&](rc::Stage s){if(s==rc::Stage::fine_fit)++fits;};
-    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,raster.region_um.bottom);
-    say("shares tried",p);
-    Check(p.candidate.has_value(),"mat narrowed: a candidate is made at a share of the ranges");
-    Check(p.alignment_range_share<1.0 && std::find(rc::kNarrowedAlignmentShares.begin(),rc::kNarrowedAlignmentShares.end(),p.alignment_range_share)!=rc::kNarrowedAlignmentShares.end(),
-        "mat narrowed: the share is one of the list");
-    Check(fits>=2,"mat narrowed: the path ran again for the share");
-    if(p.candidate){
-        const auto& made=p.candidate->condition.registration;
-        const auto& active=rig.active.condition.registration;
-        Check(made.envelope.position_mm==active.envelope.position_mm && made.envelope.rotation_deg==active.envelope.rotation_deg && made.envelope.tilt_deg==active.envelope.tilt_deg &&
-            made.envelope.height_percent==active.envelope.height_percent,"mat narrowed: the candidate's record keeps the pose ranges whole");
-        Check(made.surface_envelope.has_value()==active.surface_envelope.has_value() && (!made.surface_envelope || (made.surface_envelope->height_mm==active.surface_envelope->height_mm &&
-            made.surface_envelope->tilt_deg==active.surface_envelope->tilt_deg)),"mat narrowed: the candidate's record keeps the paper's ranges whole");
-        // The candidate is of the narrowed kind: the creation check over the ranges whole does not hold for it.
+    const auto code=[](const rc::Proposal& p){
+        if(p.candidate)return std::string("candidate ")+std::to_string(p.candidate->condition.raster.width_pixels)+"x"+std::to_string(p.candidate->condition.raster.height_pixels);
+        std::string text;
+        for(const auto r:p.refusals)text+=std::string(text.empty()?"":" ")+std::string(rc::RefusalCode(r));
+        return text+" ["+(p.refusals.empty()?std::string():rc::RefusalReasonOf(p,p.refusals.front()))+"]";
+    };
+    {   // (exploration only) every numbering and share, when the environment asks
+        char* value=nullptr;size_t length=0;
+        if(_dupenv_s(&value,&length,"A0_RECAL_NARROW_EXPLORE")==0 && value!=nullptr){
+            std::free(value);
+            for(int cells=-9;cells<=9;++cells)
+                for(const bool anew:{false,true}){
+                    std::cerr<<"mat narrowed explore: cells "<<cells<<" anew "<<anew;
+                    for(const double share:{1.0,0.7,0.5,0.35,0.25,0.15})std::cerr<<" | "<<share<<": "<<code(at(cells,share,anew));
+                    std::cerr<<'\n';
+                }
+            return;
+        }
+    }
+    const int cells=kNarrowOverlapCells;
+    const auto whole=at(cells,1.0,false);
+    std::cerr<<"mat narrowed: ranges whole: "<<code(whole)<<'\n';
+    const bool on_the_ranges=!whole.candidate && !whole.refusals.empty() && (whole.refusals.front()==rc::Refusal::creation_check_failed ||
+        whole.refusals.front()==rc::Refusal::band_uncovered || whole.refusals.front()==rc::Refusal::range_collapsed);
+    Check(on_the_ranges,"mat narrowed: over the ranges whole the path ends on the range or the creation check");
+    // The largest share of the list that gives a candidate.
+    std::optional<rc::Proposal> held;double share_held=0;
+    for(const double share:rc::kNarrowedAlignmentShares){
+        auto p=at(cells,share,false);
+        std::cerr<<"mat narrowed: share "<<share<<": "<<code(p)<<'\n';
+        if(p.candidate && !held){held=std::move(p);share_held=share;}
+    }
+    Check(held.has_value(),"mat narrowed: a share of the list gives a candidate");
+    if(!held)return;
+    Check(held->refusals.empty() && held->mat.has_value(),"mat narrowed: the candidate of a share has no refusal");
+    // Its record keeps the ranges whole: the share is how the range and the check were made, not what the revision allows.
+    const auto& made=held->candidate->condition.registration;
+    const auto& active=rig.active.condition.registration;
+    Check(made.envelope.position_mm==active.envelope.position_mm && made.envelope.rotation_deg==active.envelope.rotation_deg && made.envelope.tilt_deg==active.envelope.tilt_deg &&
+        made.envelope.height_percent==active.envelope.height_percent,"mat narrowed: the candidate's record keeps the pose ranges whole");
+    Check(made.surface_envelope.has_value()==active.surface_envelope.has_value() && (!made.surface_envelope || (made.surface_envelope->height_mm==active.surface_envelope->height_mm &&
+        made.surface_envelope->tilt_deg==active.surface_envelope->tilt_deg)),"mat narrowed: the candidate's record keeps the paper's ranges whole");
+    // It is of the narrowed kind: the creation check over the ranges whole does not hold for it.
+    {
+        const auto in=MakeInputs(rig.active,nullptr,nullptr);
         bool refused=false;
-        try{MakeFixedCompositeCreationCheckV3(nullptr,CreationCheckOptionsV3{in.layer_two})(p.candidate->condition,p.candidate->binding);}
+        try{MakeFixedCompositeCreationCheckV3(nullptr,CreationCheckOptionsV3{in.layer_two})(held->candidate->condition,held->candidate->binding);}
         catch(const std::invalid_argument&){refused=true;}
         Check(refused,"mat narrowed: over the ranges whole the candidate's creation check does not hold");
-        // Read back from its text, it is the same revision.
-        const auto read=ParseFixedCompositeConditionV3(p.candidate->text);
-        Check(FormatFixedCompositeConditionV3(read)+"\n"==p.candidate->text,"mat narrowed: the candidate reads back from its text");
     }
-    // A share that is not in (0, 1] is a mistake of the caller.
-    for(const double bad:{0.0,-0.5,1.5,std::numeric_limits<double>::quiet_NaN()}){
-        auto wrong=MakeInputs(rig.active,&image_a,&image_b);
-        wrong.alignment_range_share=bad;
-        bool threw=false;
-        try{(void)rc::ProposeRecalibrationFromMat(wrong,readings,mat_sha,raster.region_um.bottom);}catch(const std::invalid_argument&){threw=true;}
-        Check(threw,"mat narrowed: a share outside (0, 1] is refused as a mistake");
-    }
-    // A stop that is asked for while the shares are tried ends the run as stopped, with no candidate.
+    // Read back from its text, it is the same revision.
+    Check(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(held->candidate->text))+"\n"==held->candidate->text,"mat narrowed: the candidate reads back from its text");
+    // A share just under the whole is not the whole: it ends where the whole ends; and the same share twice gives the same bytes.
+    Check(!at(cells,0.999999,false).candidate.has_value(),"mat narrowed: the ranges all but whole end as the whole");
+    const auto again=at(cells,share_held,false);
+    Check(again.candidate.has_value() && again.candidate->text==held->candidate->text && again.candidate->profile_bytes==held->candidate->profile_bytes,"mat narrowed: the same share gives the same candidate");
+    // Where the whole ranges hold, the share changes nothing of a candidate but is not needed: the true numbering gives its candidate at the whole.
+    Check(at(0,1.0,false).candidate.has_value(),"mat narrowed: the scene with the true numbering holds over the ranges whole");
+    // A share that is not in (0, 1] is a mistake of the caller, on the whole path.
     {
-        auto stopped=MakeInputs(rig.active,&image_a,&image_b);
-        int seen=0;bool stop=false;
-        stopped.progress=[&](rc::Stage s){if(s==rc::Stage::fine_fit && ++seen>=2)stop=true;};
-        stopped.control.stop=[&]{return stop;};
-        const auto q=rc::ProposeRecalibrationFromMat(stopped,readings,mat_sha,raster.region_um.bottom);
-        say("stopped",q);
-        Check(!q.candidate.has_value() && std::find(q.refusals.begin(),q.refusals.end(),rc::Refusal::stopped)!=q.refusals.end(),"mat narrowed: a stop while the shares are tried ends as stopped");
+        const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+        const auto readings=ReadingsOfTruth(rig,truth);
+        for(const double bad:{0.0,-0.5,1.5,std::numeric_limits<double>::quiet_NaN()}){
+            auto wrong=MakeInputs(rig.active,nullptr,nullptr);
+            wrong.alignment_range_share=bad;
+            bool threw=false;
+            try{(void)rc::ProposeRecalibrationFromMat(wrong,readings,mat_sha,raster.region_um.bottom);}catch(const std::invalid_argument&){threw=true;}
+            Check(threw,"mat narrowed: a share outside (0, 1] is refused as a mistake");
+        }
     }
 }
 
