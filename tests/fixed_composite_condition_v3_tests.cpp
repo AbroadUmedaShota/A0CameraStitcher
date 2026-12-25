@@ -739,7 +739,11 @@ void Binding(){
     REJECT(BindFixedCompositeProfileV3(c,std::string(kMaximumFixedCompositeProfileBytes+1,' '),kHash));
     auto garbage=c;garbage.source.profile_file_sha256=HashOf("not json");
     REJECT(BindFixedCompositeProfileV3(garbage,"not json",kHash));
-    auto outside=c;outside.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,1200000,108000},254,11000,80};
+    // A v3/v4 record's range may reach beyond the sheet, by one sheet at most (#470): 11 mm past the right edge binds, and a range that ends
+    // more than one sheet past it does not.
+    auto beyond=c;beyond.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,1200000,108000},254,11000,80};
+    CHECK(!Throws([&]{(void)BindFixedCompositeProfileV3(beyond,draft,kHash);}));
+    auto outside=c;outside.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,2400000,108000},254,23000,80};
     REJECT(BindFixedCompositeProfileV3(outside,draft,kHash));
     auto wrong_fingerprint=c;wrong_fingerprint.source.profile_fingerprint_sha256=std::string(64,'0');
     REJECT(BindFixedCompositeProfileV3(wrong_fingerprint,draft,kHash));
