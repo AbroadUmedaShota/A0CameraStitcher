@@ -3619,6 +3619,8 @@ void MatShareChoice(){
         std::optional<rc::Proposal> whole_again;
         int stop_at_call{};
         bool moved_from_the_start{};
+        // The shares whose call says that a run inside it ended on the ranges although its answer ended on something else (a later run of the same call).
+        std::vector<double> ended_inside;
     };
     struct Ran {rc::Proposal answer;std::vector<double> shares;};
     const auto choose=[&](const Scene& scene,double asked=1.0){
@@ -3633,7 +3635,8 @@ void MatShareChoice(){
             rc::Proposal p=on_ranges();
             if(share==1.0 && ++whole_calls>1 && scene.whole_again)p=*scene.whole_again;
             else for(const auto& answer:scene.answers)if(answer.first==share)p=answer.second;
-            ended=!p.candidate && !p.refusals.empty() && p.refusals.front()==rc::Refusal::creation_check_failed;
+            // The flag is the call's own: an answer that ends elsewhere does not set it, unless the scene says that a run inside the call ended on the ranges.
+            ended=std::find(scene.ended_inside.begin(),scene.ended_inside.end(),share)!=scene.ended_inside.end();
             return p;
         };
         runs.ended_on_the_ranges=[&]{return ended;};
@@ -3679,6 +3682,36 @@ void MatShareChoice(){
         const auto none=choose({});
         Check(none.shares==all && !none.answer.candidate && none.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::creation_check_failed} && none.answer.alignment_range_share==1.0,
             "mat shares: every run on the ranges, the answer is the one of the ranges whole");
+    }
+    {   // Each of the three ways of ending on the ranges sends the path to the shares, by the answer alone (the flag is not set in these scenes).
+        for(const auto way:{rc::Refusal::creation_check_failed,rc::Refusal::band_uncovered,rc::Refusal::range_collapsed}){
+            const auto r=choose({{{1.0,refused(way)},{0.7,candidate(95,false)}}});
+            Check(r.shares==std::vector<double>({1.0,0.7}) && r.answer.alignment_range_share==0.7,"mat shares: an answer that ends on the ranges sends the path to the shares");
+        }
+        // The ranges whole answer with something else, but a run inside that call ended on the ranges: the shares are tried all the same.
+        Scene inside{{{1.0,refused(rc::Refusal::mat_refused)},{0.5,candidate(95,false)}}};
+        inside.ended_inside={1.0};
+        const auto i=choose(inside);
+        Check(i.shares==std::vector<double>({1.0,0.7,0.5}) && i.answer.alignment_range_share==0.5,"mat shares: a run inside the call that ended on the ranges sends the path to the shares");
+        // The same for a share: its answer ends elsewhere, a run inside it ended on the ranges, so it is not the answer of last resort.
+        Scene share_inside{{{0.7,refused(rc::Refusal::mat_refused)},{0.35,refused(rc::Refusal::no_overlap)}}};
+        share_inside.ended_inside={0.7};
+        const auto s=choose(share_inside);
+        Check(s.shares==all && s.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::no_overlap} && s.answer.alignment_range_share==0.35,
+            "mat shares: a share whose call ended on the ranges inside is passed over");
+    }
+    {   // The flag that is read for a share is the one of its own call, not the one of the ranges whole asked again after it.
+        Scene scene{{{0.7,refused(rc::Refusal::mat_refused)}}};
+        scene.numbering_moves_at=0.7;scene.ended_inside={1.0};
+        const auto r=choose(scene);
+        Check(r.shares==std::vector<double>({1.0,0.7,1.0,0.5,0.35,0.25,0.15}) && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && r.answer.alignment_range_share==0.7,
+            "mat shares: asking the ranges whole again does not change what the share's own call said");
+        // A stop while the ranges whole are asked again ends as stopped.
+        Scene stopped{{{0.7,candidate(95,false)}}};
+        stopped.numbering_moves_at=0.7;stopped.stop_at_call=3;
+        const auto q=choose(stopped);
+        Check(q.shares==std::vector<double>({1.0,0.7,1.0}) && !q.answer.candidate && std::find(q.answer.refusals.begin(),q.answer.refusals.end(),rc::Refusal::stopped)!=q.answer.refusals.end(),
+            "mat shares: a stop while the ranges whole are asked again ends as stopped");
     }
     {   // A stop while the shares are tried ends at once as stopped.
         Scene scene{{{0.35,candidate(95,false)}}};

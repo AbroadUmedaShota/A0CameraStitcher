@@ -2462,7 +2462,8 @@ Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share){
     // The runs over the ranges whole may have ended on the ranges before the paper's shift was measured. When a run of a share is the first to
     // move the numbering by the paper's content (FindNumberingByPaper), the ranges whole are asked once more with that numbering before a share
     // is taken: a numbering that was off, and not covers that overlap by little, may be all that kept them from holding.
-    // A candidate of that run of the kind that used to be dropped after its check goes behind a checked candidate of a share, as everywhere on this path.
+    // A candidate of that run of the kind that used to be dropped after its check is not taken before a checked candidate of the share that moved
+    // the numbering (that one is then judged as any share's candidate).
     bool whole_asked_again=runs.numbering_moved();
     std::optional<Proposal> whole_again_weak;
     for(const double share:kNarrowedAlignmentShares){
@@ -2599,7 +2600,8 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
 
         // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
         // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so) only when the paper's shift was measured;
-        // since #470 every other way not to pass keeps it too, marked as held back (JudgeMatCheck: Proposal::kept_despite_check), for the job to offer with a warning.
+        // since #470 the other ways not to pass keep it too (JudgeMatCheck), for the job to offer with a warning: marked as held back
+        // (Proposal::kept_despite_check) where the rule before dropped it; a seam that still moves keeps it without the mark, as since #468.
         Announce(run,Stage::verify);
         second.verification=VerifyCandidate(run,*second.candidate);
         const auto& v=second.verification;

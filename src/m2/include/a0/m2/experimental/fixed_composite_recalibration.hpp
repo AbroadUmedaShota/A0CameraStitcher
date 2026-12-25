@@ -483,7 +483,8 @@ inline constexpr double kNarrowedShareRowsEnough=0.9;
 // The choice among the shares of the registration's ranges on the mat path, apart from the path itself (ProposeRecalibrationFromMat gives it
 // its own runs; a test gives it runs that are told what to answer). `asked_share` is Inputs::alignment_range_share: below 1 it is the only
 // share tried. With 1 the ranges whole are tried, and when that ends on the range of the output or on the creation check, the shares of
-// kNarrowedAlignmentShares in turn; the candidate of a share carries the share (Proposal::alignment_range_share).
+// kNarrowedAlignmentShares in turn; the candidate of such a share carries the share (Proposal::alignment_range_share). The answer of a share
+// that the caller asked for is given as the run gave it (the share is not written into it).
 struct ShareRuns {
     // The path at a share of the ranges (1: whole).
     std::function<Proposal(double share)> run;
