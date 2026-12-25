@@ -917,10 +917,10 @@ void CheckLiveOpenCaptureText() {
         "a form of the liveClosedCapture sentence is longer than a text of the pipe");
 }
 
-// The room on the disk of the PC (#469): the refusal of a press that no pair fits for, in the form of each press, and the warning with the
-// number of pairs. Each is a displayed sentence of the pipe, names no camera, no run and no size, and is the sentence that was agreed.
+// The room on the disk of the PC (#469): the reason of the capture buttons while no pair fits, the refusal row of a calibration shot that was
+// pressed then, and the warning with the number of pairs. Each is a displayed sentence of the pipe, names no camera, no run and no size, and
+// is the sentence that was agreed.
 void CheckCaptureRoomText() {
-    using Press = text::StorageFullPress;
     const auto check_sentence = [](const std::string& actual, std::string_view expected) {
         CheckText(actual, expected);
         Require(IsWpdAgentV3DisplayText(actual) && IsWpdAgentV2NonEmptyText(actual) && actual.size() <= kWpdAgentMaxTextBytes,
@@ -928,12 +928,13 @@ void CheckCaptureRoomText() {
         for (const std::string_view hidden : {"CAM-", "run-", "MB", "GB", "MiB", "GiB", "バイト", "\\"})
             Require(actual.find(hidden) == std::string::npos, "a sentence about the room on the disk names a camera, a run, a size or a path");
     };
-    check_sentence(text::DescribeStorageFull(Press::Pair),
-        "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、もう一度［撮影］を押してください。");
-    check_sentence(text::DescribeStorageFull(Press::CalibrationShot),
+    // The reason is shown before any press as well, so it does not say that a capture was not made, and it names no button.
+    const std::string reason{text::kStorageFullReasonText};
+    check_sentence(reason, "PC の保存先の空きが足りないため、撮影できません。PC の空きを増やしてください。");
+    Require(reason.find("しませんでした") == std::string::npos && reason.find("［") == std::string::npos,
+        "the reason of a full disk speaks of a press that was made, or names a button");
+    check_sentence(text::DescribeStorageFullCalibrationShot(),
         "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、校正の画面に戻って、もう一度撮影してください。");
-    check_sentence(text::DescribeStorageFull(Press::OneCamera),
-        "PC の保存先の空きが足りないため、撮影しませんでした。シャッターは送っていません。PC の空きを増やしてから、もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください。");
 
     for (const auto& [pairs, number] : std::vector<std::pair<std::uint32_t, std::string>>{{1U, "1"}, {42U, "42"}, {99U, "99"}}) {
         const auto row = text::DescribeCaptureRoomLow(pairs);

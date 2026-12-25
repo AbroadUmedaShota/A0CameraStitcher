@@ -1298,6 +1298,10 @@ void TestSourceBoundaries(const fs::path& source) {
     const std::string product_body{std::istreambuf_iterator<char>(product), std::istreambuf_iterator<char>()};
     Check(product_body.find("boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };") !=
         std::string::npos, "the product boundary hands the return press and its seen serial to the stage 2 session");
+    // The room on the disk (#469): the product asks the store for the free room of the disk that holds the capture records. Without this line
+    // the session asks nothing, says nothing and takes every press, also with a full disk.
+    Check(product_body.find("boundaries.capture_room = [root] { return record_store::RecordVolumeFreeBytes(root); };") != std::string::npos,
+        "the product boundary asks the store for the free room of the capture records' disk");
     // "自動調整" the same way: the stage 2 session's button with the serial the press carries, judged by the stage 2 session's own word on whether an
     // estimate can be asked for; and the capture's rows name the button exactly when the stage 2 session has the entrance of the estimate.
     Check(product_body.find("boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };") !=
@@ -3326,9 +3330,9 @@ std::vector<std::string> RoomLines(const std::vector<std::string>& lines, std::s
 // The one case that stops a press: the disk is known to have no room for one pair. The press is refused before anything changes, its sentence
 // is said in every place that says why a capture is not allowed, and the next press goes on as soon as there is room again.
 void TestFullDiskRefusesBeforeAnythingChanges() {
-    using capture_stage_text::StorageFullPress;
-    const auto pair_sentence = capture_stage_text::DescribeStorageFull(StorageFullPress::Pair);
-    const auto one_sentence = capture_stage_text::DescribeStorageFull(StorageFullPress::OneCamera);
+    // One sentence for the pair and for each camera: it is shown whether or not a press was just refused, so it names no press.
+    const std::string pair_sentence{capture_stage_text::kStorageFullReasonText};
+    const std::string one_sentence = pair_sentence;
     const std::string refused_line = "capture_pair stage=request outcome=refused reason=pc_storage_full";
     OneCameraRig rig(true, true, false, true);
     rig.script = PairCompletionOf;
@@ -3369,7 +3373,7 @@ void TestFullDiskRefusesBeforeAnythingChanges() {
     const auto answer = rig.Answer();
     Check(answer.cameras.size() == 2 && std::ranges::all_of(answer.cameras, [&](const auto& camera) {
         return !camera.capture_allowed && camera.capture_reason == one_sentence;
-    }), "the button of each camera says the sentence with its own press");
+    }), "the button of each camera says the same sentence");
     Check(RowsOfKind(state.capture.rows, kRoomKind) == 0U, "the sentence is not said a second time as a row");
 
     rig.room = RoomForPairs(500);
@@ -3379,7 +3383,7 @@ void TestFullDiskRefusesBeforeAnythingChanges() {
 
 // Every other reason that holds a capture back is said before the room on the disk, by the press and by the state.
 void TestFullDiskIsTheLastReason() {
-    const auto pair_sentence = capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::Pair);
+    const std::string pair_sentence{capture_stage_text::kStorageFullReasonText};
     OneCameraRig rig(true, true, false, true);
     // Later than the number that the states of the rig's start kept.
     rig.frozen_now = WpdAgentStillClock::now() + std::chrono::seconds{10};
@@ -3416,8 +3420,8 @@ void TestLittleRoomWarnsAndGoesOn() {
         rig.frozen_now.reset();
         const auto lines_before = rig.diagnostics.size();
         Check(!rig.Send(Press::CapturePair) && rig.pair_freezes == 1, "the capture is taken");
-        Check(RoomLines(rig.diagnostics, lines_before) == std::vector<std::string>{"capture_pair stage=room outcome=low pairs_left=5"},
-            "the press says the warning once in the log");
+        Check(RoomLines(rig.diagnostics, lines_before) == std::vector<std::string>{"capture_pair stage=room outcome=low"},
+            "the press says the warning once in the log, without the number of pairs");
         Check(RowsOfKind(State(*rig.dispatcher).capture.rows, kRoomKind) == 0U, "a capture that runs shows its own rows only");
         rig.room = RoomForPairs(3);
         const auto ended = rig.Settle();
@@ -3704,7 +3708,7 @@ void TestRecalibrationSession() {
     const auto lines_before = room_lines.size();
     Refused(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, 60), Code::CompositeNotReady);
     Check(!frozen && live.stop_count == 1 && live.camera == WpdAgentCameraState::Live && probe.open &&
-        probe.shot_sentence == capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot),
+        probe.shot_sentence == capture_stage_text::DescribeStorageFullCalibrationShot(),
         "a shot of the calibration that the disk has no room for begins nothing and brings its sentence");
     Check(room_lines.size() == lines_before + 1 && room_lines.back() == "capture_pair stage=request outcome=refused reason=pc_storage_full",
         "the log says once why the shot was refused");

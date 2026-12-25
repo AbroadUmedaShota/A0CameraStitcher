@@ -286,6 +286,8 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal("書き出しました", rig.Stage.Notice);
         Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg") && rig.WasWrittenFromTheComposite("chosen-full.jpg"),
             "With room again both presses write the composite.");
+        Check.True(rig.Saved.Count == 2 && rig.Saved.Contains(destination),
+            "Both files are told to the shell's list and count, the one of the window route as well.");
         Console.WriteLine("  wpd-export-destination a full destination is said on both presses and nothing is written");
     }
 

@@ -447,7 +447,7 @@ endforeach()
 # 6. One removing call in the whole store (#469): transport_retire.cpp takes the copy of a verified photograph away through the handle that it
 # compared, once. No source and no header of the store names any other call that takes a file or a folder away, and the name of the copy is
 # made in that file from the checked alias.
-set(removing_words "DeleteFile|RemoveDirectory|remove_all|(fs|filesystem)[ \t\n]*::[ \t\n]*remove|_w?unlink|_w?remove[ \t\n]*[(]|FILE_FLAG_DELETE_ON_CLOSE|SHFileOperation|IFileOperation")
+set(removing_words "DeleteFile|RemoveDirectory|remove_all|(fs|filesystem)[ \t\n]*::[ \t\n]*remove|_w?unlink|_w?remove[ \t\n]*[(]|[^A-Za-z0-9_]remove[ \t\n]*[(]|FILE_FLAG_DELETE_ON_CLOSE|SHFileOperation|IFileOperation")
 function(a0_removing_calls name source out)
     set(found "")
     if("${source}" MATCHES "${removing_words}")

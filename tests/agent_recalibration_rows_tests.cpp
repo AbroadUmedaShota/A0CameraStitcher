@@ -155,7 +155,7 @@ void RowsScenes() {
 
     // #469: a refusal that brings its own sentence (the PC has no room; the code is the one of a composite that is not ready) shows that
     // sentence in the refusal row, and the flow stays in the guide as well.
-    const std::string full_disk = capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot);
+    const std::string full_disk = capture_stage_text::DescribeStorageFullCalibrationShot();
     const WpdAgentRecalibrationBeginShot full = [&full_disk](WpdAgentCapturePurpose) -> WpdAgentRecalibrationShotBegin {
         return {Code::CompositeNotReady, full_disk};
     };

@@ -999,7 +999,8 @@ public:
     //    capture since, it is not set by hand, and the press of the button 自動調整 is allowed now (with no estimate to ask for, the press
     //    would be refused and the row would advise it in vain);
     //  - captureRoomLow: no capture runs or is shown and the PC has little room for photographs (#469). Not said when the capture is already
-    //    refused with the sentence of that reason, and not beside a result, which has the row itself.
+    //    refused with the sentence of that reason, and not beside a result: the result of a capture of the pair or of one camera has the
+    //    row itself, and the result of a calibration's composite and a remade version say nothing of the room (the next press does).
     // The order is the order of these five.
     void AddLiveAndSwapRows(WpdAgentV3StatePayload& state) {
         namespace text = capture_stage_text;
@@ -1044,7 +1045,7 @@ public:
         if (!capture_ && nothing_shown) {
             const auto room = CaptureRoomNow(RoomRead::for_view);
             const bool said = room.room == CaptureRoom::full && !state.capture.allowed.allowed &&
-                state.capture.allowed.reason == CaptureRoomFullReason(CaptureKind::pair);
+                state.capture.allowed.reason == capture_stage_text::kStorageFullReasonText;
             if (!said) wpd_agent_v3_session_detail::AddCaptureRoomRow(state.capture.rows, room);
         }
     }
@@ -1651,7 +1652,7 @@ public:
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
         if (const auto refusal = CaptureRefusal(*live, holds, placement.serial, placement, CaptureKind::pair)) return refusal;
         if (CaptureRoomRefusesPress())
-            return {Code::CompositeNotReady, capture_stage_text::DescribeStorageFull(capture_stage_text::StorageFullPress::CalibrationShot)};
+            return {Code::CompositeNotReady, capture_stage_text::DescribeStorageFullCalibrationShot()};
         // The result before this shot is cleared when the shot is accepted; a refusal leaves it as it was.
         auto previous_result = std::move(capture_result_);
         const auto previous_purpose = result_purpose_;
@@ -2722,7 +2723,7 @@ private:
         // the capture back. Its code is that of a composite that is not ready, so its sentence is given here and not looked up from the code.
         if (!say.refusal && CaptureRoomNow(RoomRead::for_view).room == CaptureRoom::full) {
             say.refusal = Code::CompositeNotReady;
-            say.reason = CaptureRoomFullReason(kind);
+            say.reason = std::string(capture_stage_text::kStorageFullReasonText);
             return say;
         }
         say.reason = std::string(say.refusal == Code::LiveNotRunning
@@ -2782,11 +2783,6 @@ private:
         }
     }
 
-    static std::string CaptureRoomFullReason(CaptureKind kind) {
-        using capture_stage_text::StorageFullPress;
-        return capture_stage_text::DescribeStorageFull(kind == CaptureKind::pair ? StorageFullPress::Pair : StorageFullPress::OneCamera);
-    }
-
     // Asked by every press that begins a capture, after CaptureRefusal let it pass and right before BeginCapture. True: the disk is known to
     // have no room for one pair, so the press is refused here, before a run id, a freeze, a hold, a stop of Live View or a change of the result
     // before. Otherwise the capture goes on; little room, or a number that cannot be read, is said once in the log for the press.
@@ -2799,10 +2795,8 @@ private:
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "pc_storage_full"}});
             return true;
         case CaptureRoom::low:
-            try {
-                const auto pairs = std::to_string(seen.pairs_left);
-                LogWpdCapture(boundaries_.capture_log, {{"stage", "room"}, {"outcome", "low"}, {"pairs_left", pairs}});
-            } catch (...) {}
+            // The number of pairs that are left is not written: it is a measured value of this PC, and the log holds none.
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "room"}, {"outcome", "low"}});
             return false;
         case CaptureRoom::unknown:
             LogWpdCapture(boundaries_.capture_log, {{"stage", "room"}, {"outcome", "unknown"}});
