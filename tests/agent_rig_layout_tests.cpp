@@ -27,7 +27,7 @@
 //  - a partial file that a write of the record left does not stop the next press from writing the record (#464 M-2);
 //  - after ForgetRigCondition the view reads the condition again, so a condition written for the placement now is said calibrated without a
 //    start of Live (#465 Q2).
-// The maker of the provisional condition is the product's: MakeProvisionalCondition with the raster and the seam of the calibration.
+// The maker of the provisional condition is the product's: MakeProvisionalConditionForView with the raster and the seam of the calibration.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 
@@ -43,7 +43,7 @@ const m2::RigPlacement kBLeft = m2::SwapSides(kToday);
 // The maker that the product's boundaries give (wpd_agent_product_recalibration.hpp, RigLayoutPartsOf).
 AgentProvisionalConditionMaker Maker() {
     return [](const m2::LoadedFixedCompositeConditionV3& in_force, std::string_view profile_bytes, const m2::RigPlacement& placement) {
-        return m2::MakeProvisionalCondition(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, kHash);
+        return m2::MakeProvisionalConditionForView(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, kHash);
     };
 }
 

@@ -152,7 +152,8 @@ struct ReadPlaces {
     }
     parts.provisional = [hash](const m2e::LoadedFixedCompositeConditionV3& in_force, std::string_view profile_bytes,
                             const m2e::RigPlacement& placement) {
-        return m2e::MakeProvisionalCondition(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, hash);
+        // The view's condition: the range is decided anew when a camera is turned a quarter (#470), and is MakeProvisionalCondition's otherwise.
+        return m2e::MakeProvisionalConditionForView(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, hash);
     };
     return parts;
 }

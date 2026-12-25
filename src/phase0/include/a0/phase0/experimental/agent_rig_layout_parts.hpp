@@ -37,8 +37,8 @@ using AgentRigLayoutReader = std::function<AgentRigLayoutFolder()>;
 // The one writer of the layout record: the host's boundary to the record store (PublishRigLayoutExclusive behind a trusted root). It takes the
 // number of the record and the text of the record, and says whether the record was placed. An empty one places nothing.
 using AgentRigLayoutWriter = std::function<bool(std::uint32_t number, const std::string& record_text)>;
-// The maker of the condition of a placement that is not the condition's own (MakeProvisionalCondition of rig_placement.hpp, with the raster
-// and the seam that the calibration makes its revisions with). It lives in the library of the calibration, which only the build with the
+// The maker of the condition of a placement that is not the condition's own (MakeProvisionalConditionForView of rig_placement.hpp, with the
+// raster and the seam that the calibration makes its revisions with; a camera turned a quarter has its range decided anew, #470). It lives in the library of the calibration, which only the build with the
 // calibration links: the host that has it gives it, and an empty one makes nothing (such a placement is then layout_uncovered).
 using AgentProvisionalConditionMaker = std::function<a0::m2::experimental::ProvisionalOutcome(
     const a0::m2::experimental::LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,

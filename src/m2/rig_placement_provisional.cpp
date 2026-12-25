@@ -2,10 +2,13 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_creation.hpp"
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
+#include "a0/m2/experimental/parallax_correction.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -112,26 +115,11 @@ CarriedCameras CarryToPlacement(const FixedCompositeConditionV3& n, std::string_
     return result;
 }
 
-// A provisional condition for two cameras (`slots`, the left one first), written out from `base`: the record that gives the raster, the
-// seam and the rest. `in_force` is used for the parent's hash only, which is always the revision on disk.
-ProvisionalOutcome ProvisionalFromCameras(const LoadedFixedCompositeConditionV3& in_force, const FixedCompositeConditionV3& base,
-    const FixedCompositeProfileBinding& n_profile, std::string_view in_force_profile_bytes, const RigPlacement& placement,
-    const std::array<render::CameraProjection, 2>& slots, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam,
-    const FixedCompositeSha256& hash) {
-    // The raster, decided again for the two cameras with the calibration's own rules.
-    render::OutputRaster new_raster = base.raster;
-    try {
-        new_raster = recalibration::ProposeRasterForCameras(base, n_profile, slots[0], slots[1], raster, seam);
-    } catch (const recalibration::RecalibrationRefused& refused) {
-        // The code of a refusal that already names the raster (raster-too-large, raster-outside-sheet) is not prefixed again.
-        std::string detail(recalibration::RefusalCode(refused.GetReason()));
-        if (!detail.starts_with("raster-")) detail = "raster-" + detail;
-        if (!refused.GetSubReason().empty()) detail += "-" + refused.GetSubReason();
-        return Refused(ProvisionalRefusal::uncovered, detail);
-    } catch (const std::invalid_argument&) {
-        return Refused(ProvisionalRefusal::uncovered, "raster");
-    }
-
+// A provisional condition for two cameras (`slots`, the left one first) over `new_raster`, written out from `base`: the record that gives
+// the seam and the rest. `in_force` is used for the parent's hash only, which is always the revision on disk.
+ProvisionalOutcome ProvisionalOverRaster(const LoadedFixedCompositeConditionV3& in_force, const FixedCompositeConditionV3& base,
+    std::string_view in_force_profile_bytes, const RigPlacement& placement, const std::array<render::CameraProjection, 2>& slots,
+    const render::OutputRaster& new_raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash) {
     // The profile text: N's text with the two matrices under their aliases and the placement's order and version.
     std::string profile_text;
     try {
@@ -195,6 +183,43 @@ ProvisionalOutcome ProvisionalFromCameras(const LoadedFixedCompositeConditionV3&
     return outcome;
 }
 
+// A provisional condition for two cameras whose raster follows `base`'s with the calibration's own rules (ProposeRasterForCameras).
+ProvisionalOutcome ProvisionalFromCameras(const LoadedFixedCompositeConditionV3& in_force, const FixedCompositeConditionV3& base,
+    const FixedCompositeProfileBinding& n_profile, std::string_view in_force_profile_bytes, const RigPlacement& placement,
+    const std::array<render::CameraProjection, 2>& slots, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam,
+    const FixedCompositeSha256& hash) {
+    render::OutputRaster new_raster = base.raster;
+    try {
+        new_raster = recalibration::ProposeRasterForCameras(base, n_profile, slots[0], slots[1], raster, seam);
+    } catch (const recalibration::RecalibrationRefused& refused) {
+        // The code of a refusal that already names the raster (raster-too-large, raster-outside-sheet) is not prefixed again.
+        std::string detail(recalibration::RefusalCode(refused.GetReason()));
+        if (!detail.starts_with("raster-")) detail = "raster-" + detail;
+        if (!refused.GetSubReason().empty()) detail += "-" + refused.GetSubReason();
+        return Refused(ProvisionalRefusal::uncovered, detail);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::uncovered, "raster");
+    }
+    return ProvisionalOverRaster(in_force, base, in_force_profile_bytes, placement, slots, new_raster, seam, hash);
+}
+
+// A provisional condition for two cameras whose range is decided anew from what they see (#470), or nothing when that range cannot be
+// decided or the record cannot be made over it. The seam is the middle of the new band (the rule is band_center when this is asked).
+std::optional<ProvisionalOutcome> ProvisionalWithRangeAnew(const LoadedFixedCompositeConditionV3& in_force,
+    const FixedCompositeConditionV3& base, const FixedCompositeProfileBinding& n_profile, std::string_view in_force_profile_bytes,
+    const RigPlacement& placement, const std::array<render::CameraProjection, 2>& slots, const FixedCompositeSha256& hash) {
+    // The design constants of layer 2's strain bound, as the calibration gives them to the creation check.
+    const LayerTwoStrainDesignV3 layer_two{parallax_correction::kParallaxDesignDraft.weight_falloff_px,
+        parallax_correction::kParallaxDesignDraft.maximum_strain};
+    const auto anew = recalibration::ProposeRasterAnewForCameras(base, n_profile, in_force_profile_bytes, slots[0], slots[1],
+        recalibration::kRasterAnewLeftMarginMm, layer_two);
+    if (!anew) return std::nullopt;
+    auto outcome = ProvisionalOverRaster(in_force, base, in_force_profile_bytes, placement, slots, *anew,
+        recalibration::SeamPlacement::band_center, hash);
+    if (!outcome.condition) return std::nullopt;
+    return outcome;
+}
+
 }  // namespace
 
 ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
@@ -207,6 +232,23 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
 
     const auto carried = CarryToPlacement(n, in_force_profile_bytes, placement, hash);
     if (carried.refused) return *carried.refused;
+    return ProvisionalFromCameras(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
+}
+
+ProvisionalOutcome MakeProvisionalConditionForView(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
+    const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash) {
+    if (!hash) throw std::invalid_argument("provisional condition: no SHA-256 provider");
+    if (!IsValidPlacement(placement)) throw std::invalid_argument("provisional condition: the placement names one camera on both sides");
+    const FixedCompositeConditionV3& n = in_force.condition;
+    const RigPlacement placed_in_n = PlacementOfCondition(n);
+    if (placement == placed_in_n) throw std::invalid_argument("provisional condition: the placement is the one of the revision in force");
+
+    const auto carried = CarryToPlacement(n, in_force_profile_bytes, placement, hash);
+    if (carried.refused) return *carried.refused;
+    if (recalibration::RasterIsDecidedAnew(placement, placed_in_n, raster, seam)) {
+        if (auto anew = ProvisionalWithRangeAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, hash))
+            return *anew;
+    }
     return ProvisionalFromCameras(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
 }
 
@@ -254,8 +296,20 @@ ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedComp
     // The raster: the left edge is pulled in until the left camera sees every row, and the seam's column moves with it, because the
     // column counts pixels of the raster.
     const auto seen = recalibration::RasterSeenFromTheLeftBy(n.raster, slots[0], kProvisionalLeftMarginMm);
-    if (!seen) return fail(ProvisionalRefusal::uncovered, "left-edge-unseen");
-    if (seen->removed_columns > n.seam.column) return fail(ProvisionalRefusal::uncovered, "left-edge-past-seam");
+    if (!seen || seen->removed_columns > n.seam.column) {
+        // N's range cannot be pulled in for the left camera (a range made for cameras turned a quarter, for instance, is taller and narrower
+        // than what they see now). When the range is one that is decided anew, the start is made over that range (#470).
+        if (recalibration::RasterIsDecidedAnew(placement, PlacementOfCondition(n), raster, seam)) {
+            if (auto anew = ProvisionalWithRangeAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement,
+                    std::array<render::CameraProjection, 2>{slots[0], right}, hash)) {
+                out.left_trim_mm = std::max(0.0,
+                    static_cast<double>(anew->condition->loaded->condition.raster.region_um.left - n.raster.region_um.left) / 1000.0);
+                out.outcome = std::move(*anew);
+                return out;
+            }
+        }
+        return fail(ProvisionalRefusal::uncovered, !seen ? "left-edge-unseen" : "left-edge-past-seam");
+    }
     FixedCompositeConditionV3 base = n;
     base.raster = seen->raster;
     base.seam.column = n.seam.column - seen->removed_columns;

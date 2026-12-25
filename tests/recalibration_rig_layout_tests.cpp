@@ -29,6 +29,8 @@
 #include "a0/m2/experimental/fixed_composite_profile_common.hpp"
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/parallax_correction.hpp"
+#include "a0/m2/optical_planner.hpp"
 #include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/recalibration_grid_reading.hpp"
 #include "a0/m2/experimental/rig_placement.hpp"
@@ -854,12 +856,14 @@ struct RealMatRun {
 };
 // `nudge` is the scale of DrawMat's nudge for both photographs of each body (0: the cameras stand where the condition says), `about` the quarters
 // its axes are turned by. `cameras` are the cameras of the two bodies in alias order; without a placement the job runs on today's.
+// `adjust` may replace a part of the computation before the job runs (the reading and the proposal are the product's without it).
 void RunRealMatPathWith(RealMatRun& run,const std::string& tag,const std::optional<m2e::RigPlacement>& layout,
-    const std::array<render::CameraProjection,2>& cameras,double nudge,int about){
+    const std::array<render::CameraProjection,2>& cameras,double nudge,int about,const std::function<void(RecalibrationJobRequest&)>& adjust={}){
     const auto mat=ps::WriteFrames(NewFolder("real-mat-"+tag),DrawMat(cameras[0],nudge,about),DrawMat(cameras[1],nudge,about));
     const auto pair=ps::WriteFrames(NewFolder("real-pair-"+tag),DrawDocument(NudgedCamera(cameras[0],nudge,about)),DrawDocument(NudgedCamera(cameras[1],nudge,about)));
     run.request=TurnRequest(run.settings,"real-"+tag,pair,mat,layout,run.seen);
     run.request.computation=RealGridComputation(run.seen);   // the reading is the product's; the proposal is the default: ProposeRecalibrationFromMat
+    if(adjust)adjust(run.request);
     const auto before=Snapshot(run.settings.folder);
     try{run.outcome=RunRecalibrationJob(run.request);}
     catch(const std::exception& error){std::cerr<<"  the job threw: "<<error.what()<<'\n';}
@@ -882,6 +886,8 @@ void SayRealMatRun(const RealMatRun& run){
     else std::cerr<<"  the wide start did not run\n";
     for(const auto& l:o.log_lines)std::cerr<<"  log "<<l<<'\n';
 }
+void CheckRangeAnew(const m2e::FixedCompositeConditionV3& condition,const std::string& profile_bytes,const std::string& what);
+bool SameRaster(const render::OutputRaster& a,const render::OutputRaster& b);
 void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
     std::cout<<"H-3, the real path of the mat on a turned placement, "<<tag<<": "<<m2e::RigLayoutLogFields(layout)<<"\n";
     const auto s=MakeTurnRigSettings("real-settings-"+tag,kWholePathLinePx);
@@ -906,6 +912,21 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
     if(!CheckPassed(o))SayRealMatRun(run);
     CHECK(CheckPassed(o));
     CheckTurnedCandidate(s,layout,*run.provisional,run.request,o);
+    // #470: with a camera turned a quarter the candidate's range is decided anew from the two new matrices, and the job's log says so; with the
+    // bodies swapped and nothing turned it is the range that follows revision 1's rows, and the log has no line of it.
+    const auto& n=s.loaded.condition.raster;
+    const auto& r=o.candidate->condition.raster;
+    const bool anew=rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(s.loaded.condition),run.request.raster,run.request.seam);
+    std::cout<<"  candidate raster mm left="<<static_cast<double>(r.region_um.left)/1000.0<<" top="<<static_cast<double>(r.region_um.top)/1000.0
+             <<" right="<<static_cast<double>(r.region_um.right)/1000.0<<" bottom="<<static_cast<double>(r.region_um.bottom)/1000.0
+             <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" anew="<<anew<<"\n";
+    CHECK(HasLine(o.log_lines,"recalibration_mat_range ")==anew);
+    if(anew){
+        CHECK(HasLine(o.log_lines,"recalibration_mat_range anew=1 fallback=-"));
+        CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
+        CHECK(SameRaster(r,o.candidate->binding.parameters.raster));
+        CheckRangeAnew(o.candidate->condition,o.candidate->profile_bytes,"the candidate of "+tag);
+    }else CHECK(r.region_um.top>=n.region_um.top && r.region_um.bottom<=n.region_um.bottom);
 }
 // Measured only (no value here fails a check): the same path when each camera is turned about its own centre by DrawMat's nudge (0.4 and -0.3
 // degrees), so that the cameras do not stand where the provisional condition says. On these pictures (a texture of half-millimetre cells drawn
@@ -1156,6 +1177,292 @@ void DrawingStartWholePath(){
     }
 }
 
+// ==== #470: a camera turned a quarter sees a range of another shape; the range is decided anew from what the two cameras see ==============
+// Each camera of the turn rig covers 736 mm x 491.2 mm of the table (7360 x 4912 pixels at 10 pixels to the millimetre) about its principal
+// point (X = 620 mm for CAM-A, 680 mm for CAM-B, Y = 240 mm): X from 252 to 988 mm (A) or from 312 to 1048 mm (B), and Y from -5.6 to 485.6 mm.
+// Turned a quarter it covers 491.2 mm x 736 mm: X from 374.4 to 865.6 mm (A) or from 434.4 to 925.6 mm (B), and Y from -128 to 608 mm.
+// Revision 1's raster is the rows from 100 to 260 mm. The left edge is put 5 mm and two pixels inside the left camera's first column
+// (kRasterAnewLeftMarginMm). The right camera's sides come in by its pose range (10 mm, 2 degrees and 5 % about a centre at most 368 mm away,
+// and the tilt): by less than 60 mm. Every number in the checks is worked out by hand from these matrices; none is a measured value.
+constexpr std::int64_t kSheetWidthUm=1189000,kSheetHeightUm=841000;   // the fixture profile's documentPlane (A0, landscape)
+constexpr double kPoseRangeComesInMm=60.0;
+double MmOfUm(std::int64_t um){return static_cast<double>(um)/1000.0;}
+bool SeenBy(const render::OutputToCamera& map,std::uint32_t x,std::uint32_t y){
+    render::Point raw{};
+    try{if(!map({static_cast<double>(x),static_cast<double>(y)},raw))return false;}
+    catch(const std::invalid_argument&){return false;}
+    return std::isfinite(raw.x) && std::isfinite(raw.y) && raw.x>=0.0 && raw.y>=0.0 &&
+        raw.x<static_cast<double>(a0::m2::kD810SensorWidthPixels) && raw.y<static_cast<double>(a0::m2::kD810SensorHeightPixels);
+}
+// What a range decided anew has to hold (A3): it is inside the sheet; with the cameras of its own profile, every pixel up to the seam is seen
+// by the left camera and every pixel from the seam on by the right one (the four edges in full, the inside on every fifth row and column);
+// and the creation check holds for the record, with the design constants of layer 2 that the calibration gives it.
+void CheckRangeAnew(const m2e::FixedCompositeConditionV3& condition,const std::string& profile_bytes,const std::string& what){
+    const auto& r=condition.raster;
+    CHECK(r.region_um.left>=0 && r.region_um.top>=0 && r.region_um.right<=kSheetWidthUm && r.region_um.bottom<=kSheetHeightUm);
+    const auto binding=m2e::BindFixedCompositeProfileV3(condition,profile_bytes,kHash);
+    const auto left=render::DocumentOutputToCamera(r,binding.parameters.camera_a),right=render::DocumentOutputToCamera(r,binding.parameters.camera_b);
+    const std::uint32_t seam=condition.seam.column;
+    CHECK(seam>0 && seam<r.width_pixels);
+    const auto seen=[&](std::uint32_t x,std::uint32_t y){return (x>seam || SeenBy(left,x,y)) && (x<seam || SeenBy(right,x,y));};
+    std::size_t unseen=0;
+    for(std::uint32_t y=0;y<r.height_pixels;++y){
+        const bool edge=y==0 || y+1==r.height_pixels;
+        if(edge || y%5==0)for(std::uint32_t x=0;x<r.width_pixels;x+=edge?1:5)if(!seen(x,y))++unseen;
+        if(!seen(0,y))++unseen;
+        if(!seen(r.width_pixels-1,y))++unseen;
+    }
+    if(unseen)std::cerr<<"  "<<what<<": "<<unseen<<" of the pixels looked at are not seen\n";
+    CHECK(unseen==0);
+    const m2e::LayerTwoStrainDesignV3 layer_two{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
+    bool holds=true;
+    try{m2e::MakeFixedCompositeCreationCheckV3(nullptr,m2e::CreationCheckOptionsV3{layer_two})(condition,binding);}
+    catch(const std::invalid_argument& error){holds=false;std::cerr<<"  "<<what<<": the creation check refuses it: "<<error.what()<<'\n';}
+    CHECK(holds);
+}
+bool SameOutcome(const m2e::ProvisionalOutcome& a,const m2e::ProvisionalOutcome& b){
+    if(a.condition.has_value()!=b.condition.has_value() || a.refusal!=b.refusal || a.detail!=b.detail)return false;
+    return !a.condition || (a.condition->provisional_sha256==b.condition->provisional_sha256 && a.condition->profile_bytes==b.condition->profile_bytes &&
+        a.condition->parent_sha256==b.condition->parent_sha256);
+}
+
+// A7: where no range is decided anew, the condition that the view draws with is the one the calibration starts from, to the byte.
+void ViewRangeAsBefore(){
+    std::cout<<"#470, the view's condition is the calibration's own start where no range is decided anew\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto s=MakeTurnRigSettings("view-as-before");
+    const RecalibrationJobRequest defaults;
+    const auto n=m2e::PlacementOfCondition(s.loaded.condition);
+    const auto same=[&](const m2e::RigPlacement& layout,rc::RasterPlacement raster,rc::SeamPlacement seam){
+        return SameOutcome(m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,raster,seam,kHash),
+            m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,raster,seam,kHash));
+    };
+    // No side turned by an odd count, in the placement or against revision 1: the bodies swapped, a half turn of both or of one.
+    for(const auto& layout:{Placed(B,0,A,0),Placed(A,2,B,2),Placed(B,2,A,2),Placed(A,2,B,0),Placed(A,0,B,2)}){
+        CHECK(!rc::RasterIsDecidedAnew(layout,n,defaults.raster,defaults.seam));
+        CHECK(same(layout,defaults.raster,defaults.seam));
+    }
+    // A quarter turn with the raster kept or the seam kept: the calibration's own rules are not the ones asked, and nothing is decided anew.
+    const auto quarter=Placed(A,1,B,1);
+    const std::array<std::pair<rc::RasterPlacement,rc::SeamPlacement>,3> kept{{{rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous},
+        {rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::keep_previous},{rc::RasterPlacement::keep,rc::SeamPlacement::band_center}}};
+    for(const auto& k:kept){
+        CHECK(!rc::RasterIsDecidedAnew(quarter,n,k.first,k.second));
+        CHECK(same(quarter,k.first,k.second));
+    }
+    // The rule itself: a side with an odd count in the placement (also when the revision on disk has the same placement), or a side whose count
+    // differs from the revision's by an odd number (the cameras put back upright, or turned on from a quarter to a half).
+    CHECK(rc::RasterIsDecidedAnew(quarter,n,defaults.raster,defaults.seam) && rc::RasterIsDecidedAnew(Placed(A,1,B,0),n,defaults.raster,defaults.seam) &&
+        rc::RasterIsDecidedAnew(Placed(A,0,B,3),n,defaults.raster,defaults.seam));
+    CHECK(rc::RasterIsDecidedAnew(quarter,quarter,defaults.raster,defaults.seam) && rc::RasterIsDecidedAnew(n,quarter,defaults.raster,defaults.seam) &&
+        rc::RasterIsDecidedAnew(Placed(A,2,B,2),quarter,defaults.raster,defaults.seam));
+    CHECK(!rc::RasterIsDecidedAnew(Placed(A,2,B,2),n,defaults.raster,defaults.seam) && !rc::RasterIsDecidedAnew(n,Placed(B,2,A,2),defaults.raster,defaults.seam));
+}
+
+// A1 and A3: the view's range on a placement with a camera turned a quarter. `left_mm` is where the left edge is put, `right_mm` and `bottom_mm`
+// where the cover of the cameras ends, and `top_most_mm` the furthest down that the top edge may be (0 is the top of the sheet).
+struct AnewEdges {double left_mm,right_mm,bottom_mm,top_most_mm;};
+void ViewRangeDecidedAnew(const std::string& tag,const m2e::RigPlacement& layout,const AnewEdges& expect){
+    std::cout<<"#470, the range of the view decided anew, "<<tag<<": "<<m2e::RigLayoutLogFields(layout)<<"\n";
+    const auto s=MakeTurnRigSettings("view-anew-"+tag);
+    const RecalibrationJobRequest defaults;
+    CHECK(rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(s.loaded.condition),defaults.raster,defaults.seam));
+    const auto start=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    const auto began=std::chrono::steady_clock::now();
+    const auto view=m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    const std::chrono::duration<double,std::milli> took=std::chrono::steady_clock::now()-began;
+    std::cout<<"view_range_anew_time "<<m2e::RigLayoutLogFields(layout)<<" ms="<<took.count()<<"\n";
+    CHECK(start.condition.has_value() && view.condition.has_value() && !view.refusal.has_value());
+    if(!start.condition || !view.condition){std::cerr<<"  refused: '"<<start.detail<<"' '"<<view.detail<<"'\n";return;}
+    const auto& n=s.loaded.condition.raster;
+    const auto& kept=start.condition->loaded->condition.raster;
+    const auto& made=*view.condition;
+    const auto& condition=made.loaded->condition;
+    const auto& r=condition.raster;
+    std::cout<<"  raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)<<" bottom="<<MmOfUm(r.region_um.bottom)
+             <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" seam_column="<<condition.seam.column<<"\n";
+    // The calibration's own start keeps revision 1's rows (it only ever gives rows up); the view's range is another one.
+    CHECK(kept.region_um.top>=n.region_um.top && kept.region_um.bottom<=n.region_um.bottom);
+    CHECK(made.provisional_sha256!=start.condition->provisional_sha256 && made.provisional_sha256.size()==64);
+    CHECK(made.parent_sha256==s.loaded.file_sha256 && m2e::PlacementOfCondition(condition)==layout);
+    CHECK(condition.seam.origin==m2e::FixedSeamOrigin::band_center_provisional);
+    // It reaches above and below revision 1's rows: from the top that the cameras see (the sheet's own top where they see above it) to where
+    // their cover ends at the bottom, and from 5 mm inside the left camera's cover to the right camera's right side.
+    CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
+    CHECK(MmOfUm(r.region_um.top)<expect.top_most_mm);
+    CHECK(MmOfUm(r.region_um.bottom)>expect.bottom_mm-kPoseRangeComesInMm && MmOfUm(r.region_um.bottom)<=expect.bottom_mm+0.1);
+    CHECK(std::abs(MmOfUm(r.region_um.left)-expect.left_mm)<2.0);
+    CHECK(MmOfUm(r.region_um.right)>expect.right_mm-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=expect.right_mm+0.1);
+    CheckRangeAnew(condition,made.profile_bytes,"the view's range of "+tag);
+    // The same input makes the same condition.
+    const auto again=m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(again.condition.has_value() && again.condition && again.condition->provisional_sha256==made.provisional_sha256);
+}
+
+// The bottom cut that the job's report says and the root's bottom that it was counted from ("bottomCut":{"looked":true,"mm":<n>,"rootBottomUm":<n>}).
+std::optional<std::pair<double,std::int64_t>> BottomCutOfReport(const std::string& text){
+    const std::string head="\"bottomCut\":{\"looked\":true,\"mm\":",root=",\"rootBottomUm\":";
+    const auto at=text.find(head);
+    if(at==std::string::npos)return std::nullopt;
+    const auto comma=text.find(root,at),end=text.find('}',at);
+    if(comma==std::string::npos || end==std::string::npos || comma>end)return std::nullopt;
+    try{
+        return std::pair<double,std::int64_t>{std::stod(text.substr(at+head.size(),comma-at-head.size())),
+            static_cast<std::int64_t>(std::stoll(text.substr(comma+root.size(),end-comma-root.size())))};
+    }catch(const std::exception&){return std::nullopt;}
+}
+
+// A2, A5 and A6: three calibrations in a row on one settings folder, each confirmed before the next.
+//  1. Both cameras turned a quarter, calibrated by the rule before #470 (the proposal is the product's with Inputs::raster_anew cleared, which is
+//     what a build before #470 did): the candidate keeps revision 1's rows.
+//  2. The same placement calibrated again by the product's own proposal: the placement of the revision on disk has a side with an odd count,
+//     so the range is decided anew and reaches above and below the rows of revision 2.
+//  3. The cameras put back upright (the placement of revision 1): the range is decided anew again, now for the cover of the upright cameras.
+// The bottom cut is counted from revision 1's bottom every time, and is 0 once the range ends below it.
+void QuarterTurnChain(){
+    std::cout<<"#470, both cameras turned a quarter: calibrated by the rule before, calibrated again, and put back upright\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(A,1,B,1);
+    const auto s=MakeTurnRigSettings("anew-chain-settings",kWholePathLinePx);
+    const auto revisions=s.folder/std::string(m2e::kFixedCompositeRevisionFolderName);
+    const auto first=s.loaded.condition.raster;
+    const auto turned=CamerasByAlias(ProvisionalOf(s,layout),layout);   // where the two bodies stand, turned
+    const auto upright_binding=m2e::BindFixedCompositeProfileV3(s.loaded.condition,s.profile,kHash);
+    const std::array<render::CameraProjection,2> upright{upright_binding.parameters.camera_a,upright_binding.parameters.camera_b};
+    const auto candidate_of=[](RealMatRun& run)->const rc::Candidate*{
+        CHECK(run.outcome.has_value());
+        if(!run.outcome)return nullptr;
+        if(!run.outcome->candidate || !CheckPassed(*run.outcome))SayRealMatRun(run);
+        CHECK(run.outcome->candidate.has_value());
+        if(!run.outcome->candidate)return nullptr;
+        CHECK(CheckPassed(*run.outcome));
+        return &*run.outcome->candidate;
+    };
+    const auto confirm=[&](const RealMatRun& run,std::uint32_t sequence)->std::optional<ps::Settings>{
+        const auto confirmed=ConfirmRecalibration(*run.outcome,s.folder,kHash,{true});
+        if(!confirmed.written)std::cerr<<"  the confirmation stopped: "<<confirmed.reason<<'\n';
+        CHECK(confirmed.written && confirmed.sequence==sequence);
+        if(!confirmed.written)return std::nullopt;
+        auto loaded=m2e::LoadActiveFixedCompositeRevisionV3(revisions,kHash);
+        CHECK(loaded.has_value() && loaded && loaded->condition.revision.sequence==sequence);
+        if(!loaded)return std::nullopt;
+        return ps::Settings{s.folder,std::move(*loaded),run.outcome->candidate->profile_bytes};
+    };
+    const auto say=[](const char* what,const render::OutputRaster& r){
+        std::cout<<"  "<<what<<": raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)
+                 <<" bottom="<<MmOfUm(r.region_um.bottom)<<" px="<<r.width_pixels<<"x"<<r.height_pixels<<"\n";
+    };
+    const auto cut_of=[](const RealMatRun& run){return BottomCutOfReport(ReadAll(run.request.staging_folder/"recalibration-report.json"));};
+
+    // 1. by the rule before
+    RealMatRun before{s,std::nullopt};
+    RunRealMatPathWith(before,"chain-before",layout,turned,0.0,0,[](RecalibrationJobRequest& request){
+        request.computation.propose_from_mat=[](const rc::Inputs& in,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>& mat_sha,std::int64_t root_bottom_um){
+            auto as_before=in;
+            as_before.raster_anew=false;
+            return rc::ProposeRecalibrationFromMat(as_before,readings,mat_sha,root_bottom_um);
+        };
+    });
+    const auto* second_candidate=candidate_of(before);
+    if(!second_candidate)return;
+    const auto second=second_candidate->condition.raster;
+    say("by the rule before",second);
+    CHECK(second.region_um.top>=first.region_um.top && second.region_um.bottom<=first.region_um.bottom);
+    CHECK(HasLine(before.outcome->log_lines,"recalibration_mat_range anew=0 fallback=-"));
+    const auto s2=confirm(before,2);
+    if(!s2)return;
+
+    // 2. the same placement again
+    RealMatRun again{*s2,std::nullopt};
+    RunRealMatPathWith(again,"chain-again",layout,turned,0.0,0);
+    const auto* third_candidate=candidate_of(again);
+    if(!third_candidate)return;
+    const auto third=third_candidate->condition.raster;
+    say("calibrated again",third);
+    CHECK(third_candidate->condition.revision.sequence==3 && third_candidate->condition.revision.parent_sha256==std::optional<std::string>(s2->loaded.file_sha256));
+    CHECK(m2e::PlacementOfCondition(third_candidate->condition)==layout);
+    CHECK(HasLine(again.outcome->log_lines,"recalibration_mat_range anew=1 fallback=-"));
+    CHECK(third.dpi==second.dpi && third.region_um.top<second.region_um.top && third.region_um.bottom>second.region_um.bottom);
+    CHECK(MmOfUm(third.region_um.top)<2.0 && MmOfUm(third.region_um.bottom)>608.0-kPoseRangeComesInMm && MmOfUm(third.region_um.bottom)<=608.1);
+    CHECK(std::abs(MmOfUm(third.region_um.left)-379.6)<2.0 && MmOfUm(third.region_um.right)>925.6-kPoseRangeComesInMm && MmOfUm(third.region_um.right)<=925.7);
+    CHECK(SameRaster(third,third_candidate->binding.parameters.raster));
+    CheckRangeAnew(third_candidate->condition,third_candidate->profile_bytes,"the second calibration");
+    {
+        const auto cut=cut_of(again);
+        CHECK(cut.has_value() && cut && cut->first==0.0 && cut->second==first.region_um.bottom);
+    }
+    const auto s3=confirm(again,3);
+    if(!s3)return;
+
+    // 3. back upright
+    RealMatRun back{*s3,std::nullopt};
+    RunRealMatPathWith(back,"chain-back",m2e::RigPlacement{},upright,0.0,0);
+    if(back.outcome)std::cout<<"  back upright: provisional_from_drawing="<<back.outcome->provisional_from_drawing<<" made_from_drawing="<<back.seen.from_drawing<<"\n";
+    const auto* fourth_candidate=candidate_of(back);
+    if(!fourth_candidate)return;
+    const auto fourth=fourth_candidate->condition.raster;
+    say("back upright",fourth);
+    CHECK(fourth_candidate->condition.revision.sequence==4 && fourth_candidate->condition.revision.parent_sha256==std::optional<std::string>(s3->loaded.file_sha256));
+    CHECK(m2e::PlacementOfCondition(fourth_candidate->condition)==m2e::RigPlacement{});
+    CHECK(HasLine(back.outcome->log_lines,"recalibration_mat_range anew=1 fallback=-"));
+    // The upright cameras see the rows down to 485.6 mm only (B's top side comes in by its pose range), and X from 252 mm (A) to 1048 mm (B).
+    CHECK(MmOfUm(fourth.region_um.top)<kPoseRangeComesInMm-5.6 && MmOfUm(fourth.region_um.bottom)>485.6-kPoseRangeComesInMm && MmOfUm(fourth.region_um.bottom)<=485.7);
+    CHECK(std::abs(MmOfUm(fourth.region_um.left)-257.2)<2.0 && MmOfUm(fourth.region_um.right)>1048.0-kPoseRangeComesInMm && MmOfUm(fourth.region_um.right)<=1048.1);
+    CheckRangeAnew(fourth_candidate->condition,fourth_candidate->profile_bytes,"the calibration back upright");
+    {
+        const auto cut=cut_of(back);
+        CHECK(cut.has_value() && cut && cut->first==0.0 && cut->second==first.region_um.bottom);
+    }
+}
+
+// A4 and A10: no range can be decided anew, and the path runs again with the rows of the revision before. At 400 DPI the whole sheet has more
+// pixels than a raster may have (18725 x 13244, over render::kMaximumDecodedPixels), so that the range decided anew does not exist; the
+// calibration that the rule before makes is still made, and the log says what the first run ended on. The line of the check is the whole
+// path's in millimetres (0.5 pixels at 254 DPI).
+void MatPathFallsBack(){
+    std::cout<<"#470, no range can be decided anew: the path runs with the rows of the revision before\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(A,1,B,1);
+    const auto raster=ps::Raster(560000,100000,740000,260000,400);
+    const auto s=MakeSettingsOfRig("anew-fallback-settings",TurnRigText(),raster,kWholePathLinePx*400.0/254.0);
+    const RecalibrationJobRequest defaults;
+    CHECK(rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(s.loaded.condition),defaults.raster,defaults.seam));
+    // The view: the calibration's own start, to the byte.
+    const auto start=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(start.condition.has_value());
+    CHECK(SameOutcome(start,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash)));
+    if(!start.condition)return;
+    RealMatRun run{s,*start.condition};
+    RunRealMatPath(run,"fallback",layout,0.0);
+    CHECK(run.outcome.has_value());
+    if(!run.outcome)return;
+    const auto& o=*run.outcome;
+    std::size_t said=0;
+    for(const auto& l:o.log_lines)
+        if(l.rfind("recalibration_mat_range ",0)==0){
+            ++said;
+            std::cout<<"  "<<l<<"\n";
+            CHECK(l.rfind("recalibration_mat_range anew=0 fallback=",0)==0 && Has(l,":range-anew"));
+        }
+    CHECK(said==1);
+    if(!o.candidate){
+        SayRealMatRun(run);
+        CHECK(o.candidate.has_value());
+        return;
+    }
+    if(!CheckPassed(o))SayRealMatRun(run);
+    CHECK(CheckPassed(o));
+    const auto& r=o.candidate->condition.raster;
+    CHECK(r.dpi==raster.dpi && r.region_um.top>=raster.region_um.top && r.region_um.bottom<=raster.region_um.bottom);
+    CHECK(m2e::PlacementOfCondition(o.candidate->condition)==layout);
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -1191,6 +1498,16 @@ int main(int argc,char* argv[]){
             Guard("#468 provisional from the drawing, A1-B1",[]{ProvisionalFromTheDrawing("a1-b1",Placed(A,1,B,1),true);});
             Guard("#468 provisional from the drawing, A0-B1",[]{ProvisionalFromTheDrawing("a0-b1",Placed(A,0,B,1),false);});
             Guard("#468 whole path from the drawing",[]{DrawingStartWholePath();});
+        }
+        {
+            // #470: the range decided anew when a camera is turned a quarter.
+            using namespace rig_turn_cases_detail;
+            Guard("#470 view as before",[]{ViewRangeAsBefore();});
+            Guard("#470 view anew, A1-B1",[]{ViewRangeDecidedAnew("a1-b1",Placed(A,1,B,1),AnewEdges{379.6,925.6,608.0,2.0});});
+            Guard("#470 view anew, A0-B1",[]{ViewRangeDecidedAnew("a0-b1",Placed(A,0,B,1),AnewEdges{257.2,925.6,485.6,2.0});});
+            Guard("#470 view anew, A1-B0",[]{ViewRangeDecidedAnew("a1-b0",Placed(A,1,B,0),AnewEdges{379.6,1048.0,485.6,kPoseRangeComesInMm-5.6});});
+            Guard("#470 chain",[]{QuarterTurnChain();});
+            Guard("#470 fallback",[]{MatPathFallsBack();});
         }
         {
             using namespace rig_turn_cases_detail;

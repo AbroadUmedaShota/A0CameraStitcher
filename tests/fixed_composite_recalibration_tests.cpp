@@ -2742,11 +2742,20 @@ void MatCameraBUp(){
             Check(b.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded && b.display.mat_lines.bottom_cut_mm==35.001,(name+": the line is shown").c_str());
             Check(a.display.mat_lines.bottom_cut_state==rc::MatLineShown::inside && a.display.mat_lines.bottom_cut_mm==35.0,(name+": 35.000 mm is shown as inside").c_str());
         }
-        // a root that ends above the parent is not a chain of cuts
+        // A root that ends above the parent's range is not an error (#470: a range decided anew for a camera turned a quarter may end below the root's,
+        // and so may every revision that follows it). The cut is still counted from the root; once the new range ends below the root it is 0, never negative.
         {
-            auto broken=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
-            broken.root_bottom_um=raster.region_um.bottom-1;
-            REJECT(ProposeMat(rig,broken));
+            auto above_parent=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            above_parent.root_bottom_um=raster.region_um.bottom-1;
+            const auto a=ProposeMat(rig,above_parent);
+            Check(a.candidate.has_value() && a.refusals.empty() && a.mat.has_value() && a.mat->bottom_cut_looked,(name+": a root above the parent's range still gives a candidate").c_str());
+            if(a.mat)CheckNear(a.mat->bottom_cut_mm,given_up-0.001,1e-9,name+": the cut is what lies between the root's bottom and the new one");
+            auto above_new=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            above_new.root_bottom_um=r.region_um.bottom-1000;
+            const auto b=ProposeMat(rig,above_new);
+            Check(b.candidate.has_value() && b.refusals.empty() && b.mat.has_value() && b.mat->bottom_cut_looked && b.mat->bottom_cut_mm==0.0 &&
+                b.mat->root_bottom_um==r.region_um.bottom-1000,(name+": a root that ends above the new range cuts nothing").c_str());
+            Check(b.display.mat_lines.bottom_cut_state==rc::MatLineShown::inside && b.display.mat_lines.bottom_cut_mm==0.0,(name+": and the line shows 0").c_str());
         }
     }
 }

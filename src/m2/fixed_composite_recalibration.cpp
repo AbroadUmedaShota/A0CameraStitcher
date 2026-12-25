@@ -1602,6 +1602,239 @@ render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& ac
     return *by_width;
 }
 
+// ---- The range decided anew from what the two cameras see (#470) ----
+namespace {
+constexpr long long kAnewGuardPx=2;        // kept inside every edge that the search finds
+constexpr long long kAnewSampleRows=32;    // the right camera's right side is followed over its pose range on every 32nd row
+constexpr int kAnewRounds=4;               // how often the rows are narrowed, and how often the result is pulled in when the check refuses it
+constexpr long long kAnewPullInPx=8;       // by how much it is pulled in, on every side, each time
+constexpr double kAnewSensorGuard=0.25;    // a quarter of the sensor's size
+
+// The camera's map over the raster, without the document points whose image point before the lens is further outside the sensor than a quarter
+// of its size. Over a whole sheet the lens model is asked far outside the picture, where it need not be monotonic; such a point is not one that
+// the camera sees.
+render::OutputToCamera NearTheSensor(const render::OutputRaster& raster,const render::CameraProjection& camera){
+    auto inner=render::DocumentOutputToCamera(raster,camera);
+    const auto h=camera.document_to_image;
+    const double pitch=25.4/static_cast<double>(raster.dpi);
+    const double left=static_cast<double>(raster.region_um.left)/1000.0,top=static_cast<double>(raster.region_um.top)/1000.0;
+    const double width=static_cast<double>(kD810SensorWidthPixels),height=static_cast<double>(kD810SensorHeightPixels);
+    return [inner=std::move(inner),h,pitch,left,top,width,height](Point output,Point& raw){
+        const double x=left+(output.x+.5)*pitch,y=top+(output.y+.5)*pitch;
+        // The matrix need not be normalised (CameraMovedBy): the sign of the denominator is told against h22.
+        const double w=(h[6]*x+h[7]*y+h[8])/h[8];
+        if(!std::isfinite(w) || !(w>0))return false;
+        const double u=(h[0]*x+h[1]*y+h[2])/(w*h[8]),v=(h[3]*x+h[4]*y+h[5])/(w*h[8]);
+        if(!(u>=-kAnewSensorGuard*width && u<(1+kAnewSensorGuard)*width && v>=-kAnewSensorGuard*height && v<(1+kAnewSensorGuard)*height))return false;
+        return inner(output,raw);
+    };
+}
+
+// The band [first,end) of columns that both cameras cover on every row of the span.
+struct BandOfColumns {long long first{},end{};};
+BandOfColumns BandOfRows(const OverlapRuns& runs,const RowSpan& rows){
+    BandOfColumns band{std::numeric_limits<long long>::min(),std::numeric_limits<long long>::max()};
+    for(long long y=rows.first;y<=rows.last;++y){
+        const auto k=static_cast<std::size_t>(y);
+        band.first=std::max(band.first,runs.first[k]);band.end=std::min(band.end,runs.end[k]);
+    }
+    return band;
+}
+
+// The longest run of rows whose covers share a band of at least `need` columns. Of two runs of one length, the one nearer the middle of the
+// rows, and then the upper one.
+std::optional<RowSpan> LongestRowsWithBand(const OverlapRuns& runs,long long need){
+    const long long count=static_cast<long long>(runs.ok.size());
+    std::optional<RowSpan> best;
+    long long best_rows=0;
+    const auto off_middle=[&](const RowSpan& s){return std::llabs(s.first+s.last-(count-1));};
+    for(long long first=0;first<count && count-first>=best_rows;++first){
+        if(!runs.ok[static_cast<std::size_t>(first)])continue;
+        long long begin=std::numeric_limits<long long>::min(),end=std::numeric_limits<long long>::max(),last=-1;
+        for(long long y=first;y<count && runs.ok[static_cast<std::size_t>(y)];++y){
+            begin=std::max(begin,runs.first[static_cast<std::size_t>(y)]);end=std::min(end,runs.end[static_cast<std::size_t>(y)]);
+            if(end-begin<need)break;
+            last=y;
+        }
+        if(last<0)continue;
+        const RowSpan span{first,last};
+        const long long rows=last-first+1;
+        if(rows>best_rows || (rows==best_rows && off_middle(span)<off_middle(*best))){best=span;best_rows=rows;}
+    }
+    return best;
+}
+
+// The rows and the columns first_column..last_column of the sheet's raster, as a raster: the left edge is the ceiling of the first column's
+// left side in micrometres, and the width is exact (RasterWithWidth).
+render::OutputRaster RasterCut(const render::OutputRaster& sheet,const RowSpan& rows,long long first_column,long long last_column){
+    auto strip=RasterOfRows(sheet,rows);
+    const auto dpi=static_cast<std::int64_t>(sheet.dpi);
+    strip.region_um.left=sheet.region_um.left+(first_column*25400+dpi-1)/dpi;
+    return RasterWithWidth(strip,last_column-first_column+1);
+}
+
+// Whether the creation check itself holds for the two cameras over `parameters.raster`, with `seam` as the middle of the band and a zero base
+// pose: the record is the active one with the raster, the seam and the base pose replaced, and the binding the parent's with the parameters.
+bool CreationCheckHolds(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,const render::DocumentRenderParameters& parameters,
+    std::uint32_t seam,const std::optional<LayerTwoStrainDesignV3>& layer_two){
+    auto condition=active;
+    condition.raster=parameters.raster;condition.seam={seam,FixedSeamOrigin::band_center_provisional};condition.base_pose=PoseParameters{};
+    auto binding=parent;binding.parameters=parameters;
+    try{MakeFixedCompositeCreationCheckV3(nullptr,CreationCheckOptionsV3{layer_two})(condition,binding);}
+    catch(const std::invalid_argument&){return false;}
+    return true;
+}
+
+std::optional<render::OutputRaster> RasterAnew(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,std::string_view profile_bytes,
+    const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,const std::optional<LayerTwoStrainDesignV3>& layer_two){
+    if(!std::isfinite(left_margin_mm) || left_margin_mm<0)return std::nullopt;
+    const auto facts=FactsOf(profile_bytes);
+    const auto dpi=static_cast<std::int64_t>(active.raster.dpi);
+    if(dpi<1 || !std::isfinite(facts.sheet_width_mm) || !std::isfinite(facts.sheet_height_mm) || !(facts.sheet_width_mm>0) || !(facts.sheet_height_mm>0) ||
+        facts.sheet_width_mm>1.0e6 || facts.sheet_height_mm>1.0e6)return std::nullopt;
+    // The whole columns and rows of the sheet, from its top left corner.
+    const std::int64_t width=static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0))*dpi/25400;
+    const std::int64_t height=static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0))*dpi/25400;
+    const auto limit=static_cast<std::int64_t>(render::kMaximumImageDimension);
+    if(width<1 || height<1 || width>limit || height>limit)return std::nullopt;
+    const render::OutputRaster sheet(render::DocumentRegionUm{0,0,width*25400/dpi,height*25400/dpi},active.raster.dpi,static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
+    render::ValidateOutputRaster(sheet);
+
+    // Where the two covers overlap on each row, at the calibration.
+    const auto map_a=NearTheSensor(sheet,camera_a),map_b=NearTheSensor(sheet,camera_b);
+    const auto runs=OverlapOfRows(map_a,map_b,sheet.width_pixels,sheet.height_pixels);
+    const long long last_column=width-1;
+    const double half=static_cast<double>((kSeamBlendDesign.width_pixels+1)/2-1);
+    const double cap=LiftCapPx(active,parent,render::DocumentRenderParameters(active.raster,camera_a,camera_b,parent.parameters.layout,parent.parameters.resampling));
+    // What the creation check asks around the seam column, and the narrowest band that can hold it.
+    const long long reach=static_cast<long long>(std::ceil(half+cap))+kAnewGuardPx;
+    const long long need=2*reach+2;
+    long long widest=0;
+    for(std::size_t k=0;k<runs.ok.size();++k)
+        if(runs.ok[k])widest=std::max(widest,runs.end[k]-runs.first[k]);
+    if(widest<need)return std::nullopt;
+    // The rows whose overlap is at least half the widest one share the band: a row on which the overlap tapers off (a corner of a cover) is left out,
+    // so that the middle of the band is the middle of the overlap and not of a corner.
+    auto rows=LongestRowsWithBand(runs,std::max(need,widest/2));
+    if(!rows)return std::nullopt;
+
+    const PoseModel model_b(camera_b);
+    auto with_surface=CreationRangeVerticesV3(active,true);with_surface.insert(with_surface.begin(),CreationOffsetV3{});
+    auto pose_only=CreationRangeVerticesV3(active,false);pose_only.insert(pose_only.begin(),CreationOffsetV3{});
+    // The rows of `raster` on which the right camera covers the columns `by` to the left and to the right of `seam` over the whole range.
+    const auto rows_of_seam=[&](const render::OutputRaster& raster,std::uint32_t seam,long long by)->std::optional<RowSpan>{
+        const RowSpan all{0,static_cast<long long>(raster.height_pixels)-1};
+        auto kept=RowsCoveredOverRange(raster,camera_a,camera_b,model_b,PoseParameters{},with_surface,seam,static_cast<double>(seam)-static_cast<double>(by),all);
+        if(kept)kept=RowsCoveredOverRange(raster,camera_a,camera_b,model_b,PoseParameters{},with_surface,seam,static_cast<double>(seam)+static_cast<double>(by),*kept);
+        return kept;
+    };
+    for(int round=0;round<kAnewRounds;++round){
+        const auto band=BandOfRows(runs,*rows);
+        if(band.end-band.first<need)return std::nullopt;
+        const auto strip=RasterOfRows(sheet,*rows);
+        const auto kept=rows_of_seam(strip,static_cast<std::uint32_t>((band.first+band.end)/2),reach);
+        if(!kept)return std::nullopt;
+        if(kept->first==0 && kept->last==static_cast<long long>(strip.height_pixels)-1)break;
+        rows=RowSpan{rows->first+kept->first,rows->first+kept->last};
+    }
+
+    // On each row: where the left camera's cover begins (the left edge is put `left_margin_mm` inside it, or on the sheet's own edge when the camera
+    // sees that), and where the right camera's cover ends.
+    const auto margin=static_cast<long long>(std::ceil(left_margin_mm*static_cast<double>(dpi)/25.4));
+    std::vector<long long> left(static_cast<std::size_t>(height),0),right(static_cast<std::size_t>(height),-1);
+    for(long long y=rows->first;y<=rows->last;++y){
+        const auto k=static_cast<std::size_t>(y);
+        const double row=static_cast<double>(y);
+        const long long begin=OutermostCovered([&](long long x){return Covered(map_a,static_cast<double>(x),row);},runs.first[k],-1,0,last_column);
+        left[k]=begin==0?0:begin+margin+kAnewGuardPx;
+        right[k]=OutermostCovered([&](long long x){return Covered(map_b,static_cast<double>(x),row);},runs.end[k]-1,+1,0,last_column);
+    }
+    // The right camera's right side comes in when the camera is anywhere in its pose range: by how much, on every kAnewSampleRows-th row. A row
+    // between two of them takes the larger of the two (the side of a cover is one line between two corners, so the larger one holds for the rows between).
+    {
+        const auto band=BandOfRows(runs,*rows);
+        const long long seam=(band.first+band.end)/2;
+        const auto strip=RasterOfRows(sheet,*rows);
+        std::vector<render::OutputToCamera> maps;
+        maps.reserve(pose_only.size());
+        for(const auto& offset:pose_only){
+            RegisteredMapping mapping;
+            mapping.pose=CreationOffsetPoseV3(PoseParameters{},offset);mapping.surface=CreationOffsetSurfaceV3(offset);
+            maps.push_back(RegisteredDocumentOutputToCamera(strip,camera_a,camera_b,model_b,mapping,static_cast<std::uint32_t>(seam)));
+        }
+        const long long count=rows->last-rows->first+1;
+        std::vector<long long> samples;
+        for(long long t=0;t<count;t+=kAnewSampleRows)samples.push_back(t);
+        if(samples.back()!=count-1)samples.push_back(count-1);
+        std::vector<long long> comes_in(samples.size(),0);
+        for(std::size_t i=0;i<samples.size();++i){
+            const double row=static_cast<double>(samples[i]);
+            const long long at_calibration=right[static_cast<std::size_t>(rows->first+samples[i])];
+            long long worst=at_calibration;
+            for(const auto& map:maps){
+                const auto covers=[&](long long x){return Covered(map,static_cast<double>(x),row);};
+                // Nothing beyond the side at the calibration is asked for: only how far the side comes in matters.
+                const long long end=at_calibration<seam || !covers(seam)?seam-1:OutermostCovered(covers,seam,+1,seam,at_calibration);
+                worst=std::min(worst,end);
+            }
+            comes_in[i]=at_calibration-worst;
+        }
+        for(long long t=0;t<count;++t){
+            const auto i=static_cast<std::size_t>(t/kAnewSampleRows);
+            const auto j=std::min(i+1,samples.size()-1);
+            right[static_cast<std::size_t>(rows->first+t)]-=std::max(comes_in[i],comes_in[j])+kAnewGuardPx;
+        }
+    }
+
+    // The largest rectangle of those rows: for every first row, the rows below it are added one by one while the band between the two edges still
+    // holds the seam.
+    struct Cut {RowSpan rows;long long first_column{},last_column{};};
+    std::optional<Cut> best;
+    long long best_area=0;
+    for(long long first=rows->first;first<=rows->last;++first){
+        if((rows->last-first+1)*width<=best_area)break;   // no rectangle that begins here or below can be larger
+        long long edge_left=0,edge_right=last_column,band_first=std::numeric_limits<long long>::min(),band_end=std::numeric_limits<long long>::max();
+        for(long long y=first;y<=rows->last;++y){
+            const auto k=static_cast<std::size_t>(y);
+            edge_left=std::max(edge_left,left[k]);edge_right=std::min(edge_right,right[k]);
+            band_first=std::max(band_first,runs.first[k]);band_end=std::min(band_end,runs.end[k]);
+            if(std::min(band_end,edge_right+1)-std::max(band_first,edge_left)<need)break;
+            const long long area=(edge_right-edge_left+1)*(y-first+1);
+            if(area>best_area){best_area=area;best=Cut{RowSpan{first,y},edge_left,edge_right};}
+        }
+    }
+    if(!best)return std::nullopt;
+
+    // The rectangle as a raster, looked at once more on its own rows and columns (the seam is the middle of its own band), and then given to the
+    // creation check. Rows that do not hold are left out; a raster that the check refuses is pulled in on every side and asked again.
+    auto cut=*best;
+    for(int round=0;round<2*kAnewRounds;++round){
+        if(cut.rows.last<cut.rows.first || cut.last_column-cut.first_column+1<need)return std::nullopt;
+        const auto raster=RasterCut(sheet,cut.rows,cut.first_column,cut.last_column);
+        const render::DocumentRenderParameters parameters(raster,camera_a,camera_b,parent.parameters.layout,parent.parameters.resampling);
+        const std::uint32_t seam=FixedCompositeProvisionalSeamColumn(parameters);
+        auto kept=rows_of_seam(raster,seam,reach-1);
+        if(kept)kept=RowsCoveredOverRange(raster,camera_a,camera_b,model_b,PoseParameters{},pose_only,seam,static_cast<double>(raster.width_pixels)-1.0,*kept);
+        if(!kept)return std::nullopt;
+        if(kept->first!=0 || kept->last!=static_cast<long long>(raster.height_pixels)-1){
+            cut.rows=RowSpan{cut.rows.first+kept->first,cut.rows.first+kept->last};
+            continue;
+        }
+        if(CreationCheckHolds(active,parent,parameters,seam,layer_two))return raster;
+        cut.rows.first+=kAnewPullInPx;cut.rows.last-=kAnewPullInPx;cut.first_column+=kAnewPullInPx;cut.last_column-=kAnewPullInPx;
+    }
+    return std::nullopt;
+}
+}
+
+std::optional<render::OutputRaster> ProposeRasterAnewForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
+    std::string_view profile_bytes,const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,
+    const std::optional<LayerTwoStrainDesignV3>& layer_two){
+    // RecalibrationRefused is a std::invalid_argument: a raster that cannot be cut, a mapping that cannot be made and a band that is not there all end here.
+    try{return RasterAnew(active,parent,profile_bytes,camera_a,camera_b,left_margin_mm,layer_two);}
+    catch(const std::invalid_argument&){return std::nullopt;}
+}
+
 // ---- The candidate of the mat ----
 namespace {
 std::string FindingsText(const std::vector<mat::Finding>& findings){
@@ -1684,7 +1917,14 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     // 2. the raster
     render::OutputRaster raster=in.active.raster;
     try{
-        raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),facts,
+        if(in.raster_anew){
+            // A camera turned a quarter sees a range of another shape: the range is decided anew from the two new matrices (#470), and not from
+            // the rows of the revision before. ProposeRecalibrationFromMat runs the path again with those rows when this leaves no candidate.
+            report.range_anew=true;
+            const auto anew=ProposeRasterAnewForCameras(in.active,parent,in.profile_bytes,camera_a_after,camera_b_after,kRasterAnewLeftMarginMm,in.layer_two);
+            if(!anew){Refuse(out,Refusal::creation_check_failed,"the range could not be decided anew from what the two cameras see","range-anew");return;}
+            raster=RasterInsideSheet(*anew,facts,out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
+        }else raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),facts,
             out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
         out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
     }catch(const RecalibrationRefused& e){
@@ -1694,13 +1934,15 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     report.range_looked=true;
     {
         const auto rows=[&](std::int64_t um){return static_cast<long long>(std::llround(static_cast<double>(um)*static_cast<double>(raster.dpi)/25400.0));};
-        report.given_up_top=rows(raster.region_um.top-in.active.raster.region_um.top);
-        report.given_up_bottom=rows(in.active.raster.region_um.bottom-raster.region_um.bottom);
+        // A range decided anew may reach further than the active revision's: then nothing was given up at that edge.
+        report.given_up_top=std::max(0LL,rows(raster.region_um.top-in.active.raster.region_um.top));
+        report.given_up_bottom=std::max(0LL,rows(in.active.raster.region_um.bottom-raster.region_um.bottom));
     }
 
-    // 3. the bottom cut, against the root of the chain
+    // 3. the bottom cut, against the root of the chain. A range that ends below the root's (one decided anew, or one that follows such a revision)
+    // gives nothing up at the bottom: the cut is 0, never negative.
     report.root_bottom_um=mi.root_bottom_um;
-    report.bottom_cut_mm=static_cast<double>(mi.root_bottom_um-raster.region_um.bottom)/1000.0;
+    report.bottom_cut_mm=std::max(0.0,static_cast<double>(mi.root_bottom_um-raster.region_um.bottom)/1000.0);
     report.bottom_cut_looked=true;
     if(const auto refusal=mat::JudgeBottomCut(report.bottom_cut_mm)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
 
@@ -1819,8 +2061,7 @@ mat::Inputs PrepareMatStage(const MatCandidateInputs& mi,const FixedCompositePro
 
 Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::string estimate_record_text){
     ValidateInputs(in,false);
-    // A chain whose root ends below the active revision is not a chain of revisions that only give rows up: the caller's mistake.
-    if(mi.root_bottom_um<in.active.raster.region_um.bottom)Reject("the root revision's raster ends above the active revision's");
+    // The root may end above the active revision: a range decided anew (#470) can reach below the first calibration's. The bottom cut is then 0.
     Proposal out;
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
     const auto facts=FactsOf(in.profile_bytes);
@@ -2059,32 +2300,53 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     mi.stage.choice=numbering.candidates[0].choice;
     mi.choice_from_paper=true;
 
-    // The path once without the paper's shift, for the matrices that the shift is measured against; a refusal of it is the refusal of the whole.
-    Announce(in,Stage::fine_fit);
-    auto first=ProposeFromMat(in,mi,MatEstimateRecordText(in,readings,mat_original_sha256,out.wide,current,numbering,nullptr,std::nullopt));
-    first.wide_performed=true;first.wide=out.wide;
-    if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
-    if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
-    const auto shift=MeasurePaperShift(in,first.mat->stage.matrices->document_to_image);
-    if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
+    // The rest of the path, with the range decided as `run` says (Inputs::raster_anew); `inputs` is the path's own copy (it gets the paper's shift).
+    const auto rest=[&](const Inputs& run,MatCandidateInputs inputs)->Proposal{
+        // The path once without the paper's shift, for the matrices that the shift is measured against; a refusal of it is the refusal of the whole.
+        Announce(run,Stage::fine_fit);
+        auto first=ProposeFromMat(run,inputs,MatEstimateRecordText(run,readings,mat_original_sha256,out.wide,current,numbering,nullptr,std::nullopt));
+        first.wide_performed=true;first.wide=out.wide;
+        if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
+        if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
+        const auto shift=MeasurePaperShift(run,first.mat->stage.matrices->document_to_image);
+        if(Stopped(run)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
 
-    mi.paper_shift=shift;
-    auto second=ProposeFromMat(in,mi,MatEstimateRecordText(in,readings,mat_original_sha256,out.wide,current,numbering,&first.mat->stage,shift));
-    second.wide_performed=true;second.wide=out.wide;
-    if(!second.refusals.empty() || !second.candidate)return second;
-    if(Stopped(in)){Refuse(second,Refusal::stopped,"stopped after the creation check");second.candidate.reset();return second;}
+        inputs.paper_shift=shift;
+        auto second=ProposeFromMat(run,inputs,MatEstimateRecordText(run,readings,mat_original_sha256,out.wide,current,numbering,&first.mat->stage,shift));
+        second.wide_performed=true;second.wide=out.wide;
+        if(!second.refusals.empty() || !second.candidate)return second;
+        if(Stopped(run)){Refuse(second,Refusal::stopped,"stopped after the creation check");second.candidate.reset();return second;}
 
-    // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
-    // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so) only when the paper's shift was measured;
-    // every other way not to pass drops it, and so does that one when the paper's shift was not measured either (mat-paper-shift-not-measured).
-    Announce(in,Stage::verify);
-    second.verification=VerifyCandidate(in,*second.candidate);
-    const auto& v=second.verification;
-    if(Stopped(in) || std::find(v.reasons.begin(),v.reasons.end(),"time-budget")!=v.reasons.end()){
-        Refuse(second,Refusal::stopped,"stopped during the verification");second.candidate.reset();return second;
+        // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
+        // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so) only when the paper's shift was measured;
+        // every other way not to pass drops it, and so does that one when the paper's shift was not measured either (mat-paper-shift-not-measured).
+        Announce(run,Stage::verify);
+        second.verification=VerifyCandidate(run,*second.candidate);
+        const auto& v=second.verification;
+        if(Stopped(run) || std::find(v.reasons.begin(),v.reasons.end(),"time-budget")!=v.reasons.end()){
+            Refuse(second,Refusal::stopped,"stopped during the verification");second.candidate.reset();return second;
+        }
+        JudgeMatCheck(second,shift,run.active.registration.limits);
+        return second;
+    };
+    if(!in.raster_anew)return rest(in,mi);
+
+    // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
+    // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
+    // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
+    auto anew=rest(in,mi);
+    const bool stopped=Stopped(in) || std::find(anew.refusals.begin(),anew.refusals.end(),Refusal::stopped)!=anew.refusals.end();
+    if(anew.candidate || stopped || !anew.mat || !anew.mat->range_anew)return anew;
+    Inputs follow=in;
+    follow.raster_anew=false;
+    auto again=rest(follow,mi);
+    again.range_anew_fallback="no-candidate";
+    if(!anew.refusals.empty()){
+        again.range_anew_fallback=std::string(RefusalCode(anew.refusals.front()));
+        if(const auto reason=anew.refusal_reason.find(anew.refusals.front());reason!=anew.refusal_reason.end() && !reason->second.empty())
+            again.range_anew_fallback+=":"+reason->second;
     }
-    JudgeMatCheck(second,shift,in.active.registration.limits);
-    return second;
+    return again;
 }
 
 // ===== The verification =====================================================================================================

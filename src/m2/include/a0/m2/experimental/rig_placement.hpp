@@ -446,6 +446,15 @@ struct ProvisionalOutcome {
 [[nodiscard]] ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
     const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash);
 
+// The provisional condition that the live view and a capture draw with (#470). When the range is one that is decided anew
+// (recalibration::RasterIsDecidedAnew: the calibration's own placement rules and a camera turned by an odd number of quarter turns, in
+// `placement` or against N), the raster is the largest range that the two carried cameras cover the way the creation check asks
+// (recalibration::ProposeRasterAnewForCameras) and the seam the middle of its band: a camera turned a quarter sees a range of another
+// shape, which N's rows cannot follow. When that range cannot be decided, and for every other placement, the result is
+// MakeProvisionalCondition's, byte for byte. The calibration's own start stays MakeProvisionalCondition. Throws as it does.
+[[nodiscard]] ProvisionalOutcome MakeProvisionalConditionForView(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
+    const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash);
+
 // A provisional condition made again from the photographs of the drawing, for a placement that MakeProvisionalCondition refused.
 struct ProvisionalFromDrawing {
     ProvisionalOutcome outcome;    // the provisional condition, or the refusal (its detail is one ASCII line: no path, no full hash)
@@ -461,6 +470,9 @@ inline constexpr double kProvisionalLeftMarginMm = 5.0;
 // edge of the range), makes the provisional condition again from the two photographs of the drawing laid on the mat (`left_picture` and
 // `right_picture` are in slot order, each in the body's own stored order): the wide search measures where the right camera is, the right
 // camera is moved by that, the left edge of the raster is pulled in until the left camera sees it, and the seam moves with the edge.
+// When N's range cannot be pulled in for the left camera and the range is one that is decided anew (recalibration::RasterIsDecidedAnew),
+// the condition is made over the range decided anew from the left camera and the moved right camera (#470); left_trim_mm is then how far
+// that range's left edge is to the right of N's (0 when it is not).
 // Writes nothing; the parent is still the revision on disk. Throws std::invalid_argument as MakeProvisionalCondition does, for a programming
 // error only; every other failure is a refusal in `outcome`.
 [[nodiscard]] ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedCompositeConditionV3& in_force,

@@ -1192,6 +1192,9 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // The candidate's parent is the revision on disk (its hash); the profile and the record that are drawn with are the provisional ones when the placement is not the condition's.
         in.active=drawn_condition;in.active_sha256=active->file_sha256;in.profile_bytes=drawn_profile;
         in.seam=request.seam;in.raster=request.raster;
+        // A camera turned by an odd number of quarter turns, in the placement or against the revision on disk: the mat path decides the candidate's range
+        // anew from what the two cameras see (#470). The path of one pair does not read it.
+        in.raster_anew=mat_readings.has_value() && rc::RasterIsDecidedAnew(layout,condition_placement,request.raster,request.seam);
         in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
         in.pair_id=out.pair_id;in.original_a_sha256=sided_shas[0];in.original_b_sha256=sided_shas[1];in.measured_at_utc=request.measured_at_utc;
         in.hash=request.hash;in.design=cr::kRegistrationDesignDraft;
@@ -1207,6 +1210,10 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             return request.computation.propose_from_mat(in,sided_readings,sided_mat_shas,root_bottom_um);
         }();
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
+        // How the mat path decided the range: anew from what the cameras see, and the code of the refusal when that run was dropped for the revision's range.
+        if(in.raster_anew)
+            log_line(std::string("recalibration_mat_range anew=")+(proposal.mat && proposal.mat->range_anew?"1":"0")+" fallback="+
+                (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback));
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 
         out.facts.display=proposal.display;
