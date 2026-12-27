@@ -1562,7 +1562,190 @@ void MatPathFallsBack(){
     CHECK(m2e::PlacementOfCondition(o.candidate->condition)==layout);
 }
 
+// ==== #470: the provisional condition where the range that follows the revision cannot be kept, with no camera turned a quarter ==========
+// A rig at the right end of the A0 sheet (1189 mm wide) whose two bodies have lenses with principal points that differ, so that swapping
+// the bodies moves what each side sees although nothing is turned: A's matrix is x = 10 X - 4400.5 and B's x = 10 X - 10160.5, both
+// y = 10 Y + 55.5 (10 pixels per mm, no distortion). In revision 1 (A on the left) the left camera sees X from 440 to 1176 mm and the right
+// one X from 1016 to 1752 mm, both Y from -5.6 to 485.6 mm. A body carried to the other side keeps its lens and takes the matrix of the
+// side, so its picture moves by the difference of the two principal points. `a_cx` and `a_cy` are body A's principal point (B's is the
+// fixture's, 3679.5 and 2455.5). Every number in the checks is worked out by hand from these matrices; none is a measured value.
+std::string EdgeRigText(const std::string& a_cx,const std::string& a_cy){
+    using ps::detail::WithMatrix;
+    const auto first=[](std::string text,const std::string& from,const std::string& to){
+        const auto at=text.find(from);
+        if(at==std::string::npos)throw std::runtime_error("the fixture has no "+from);
+        text.replace(at,from.size(),to);
+        return text;
+    };
+    auto text=WithMatrix(WithMatrix(fixture,0,{10,0,-4400.5,0,10,55.5}),1,{10,0,-10160.5,0,10,55.5});
+    text=first(text,"\"cxPixels\": 3679.5","\"cxPixels\": "+a_cx);   // CAM-A is the first camera of the fixture
+    return first(text,"\"cyPixels\": 2455.5","\"cyPixels\": "+a_cy);
+}
+// The two cameras of the edge rig with the bodies swapped and nothing turned, by slot (the left one first), worked out by hand: each side
+// keeps its matrix, moved by the principal point of the body that is there now less the one of the body that was (the matrices are affine).
+std::array<render::CameraProjection,2> EdgeRigSwapped(const ps::Settings& s){
+    const auto binding=m2e::BindFixedCompositeProfileV3(s.loaded.condition,s.profile,kHash);
+    const auto& a=binding.parameters.camera_a;
+    const auto& b=binding.parameters.camera_b;
+    const auto moved=[](render::Matrix3 h,double dx,double dy){h[2]+=dx;h[5]+=dy;return h;};
+    const double dx=b.intrinsics.cx_pixels-a.intrinsics.cx_pixels,dy=b.intrinsics.cy_pixels-a.intrinsics.cy_pixels;
+    return {render::CameraProjection(b.intrinsics,b.distortion,moved(a.document_to_image,dx,dy)),
+            render::CameraProjection(a.intrinsics,a.distortion,moved(b.document_to_image,-dx,-dy))};
+}
+// `camera` standing `mm` further left on the document (its matrix times [[1,0,mm],[0,1,0],[0,0,1]] from the right).
+render::CameraProjection StandingFurtherLeft(const render::CameraProjection& camera,double mm){
+    auto h=camera.document_to_image;
+    h[2]+=mm*h[0];h[5]+=mm*h[3];h[8]+=mm*h[6];
+    return render::CameraProjection(camera.intrinsics,camera.distortion,h);
+}
+const std::vector<render::Point> kEdgeRigOverlapPoints{{1060,150},{1100,200},{1140,250}};   // inside every overlap of the scenes below
+
+// R6, the carried cameras: A's principal point is 300 pixels left of B's. With the bodies swapped the left camera sees X from 410 to 1146 mm
+// and the right one from 1046 to 1782 mm: the right side of the right camera's cover moved 30 mm to the right. Revision 1's range ends at
+// 1185 mm, so the range that follows the right camera would end at 1215 mm, beyond the sheet's 1189 mm. Before #470 decided the range anew in
+// every placement, that was the refusal "profile-over-raster" and the placement had no provisional condition.
+void ProvisionalPastTheSheet(){
+    std::cout<<"#470, the provisional condition where the followed range would leave the sheet (bodies swapped, nothing turned)\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(B,0,A,0);
+    const auto raster=ps::Raster(1010000,100000,1185000,260000,254);   // 175 mm x 160 mm; the seam column 900 is X = 1100 mm
+    const auto s=MakeSettingsOfRig("past-sheet-settings",EdgeRigText("3379.5","2455.5"),raster,std::nullopt);
+    const RecalibrationJobRequest defaults;
+    const auto& n=s.loaded.condition;
+    // No side is turned by an odd count: the rule of the quarter turn asks for nothing, and the view takes the calibration's own way.
+    CHECK(rc::RasterMayBeDecidedAnew(defaults.raster,defaults.seam) && !rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(n),defaults.raster,defaults.seam));
+    // As before, under rules that are not the calibration's own: the followed range is refused, and a kept range is kept.
+    const auto followed=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::keep_previous,kHash);
+    CHECK(!followed.condition.has_value() && followed.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::invalid) && followed.detail=="profile-over-raster");
+    const auto kept=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash);
+    CHECK(kept.condition.has_value());
+    if(kept.condition)CHECK(SameRaster(kept.condition->loaded->condition.raster,n.raster) && kept.condition->loaded->condition.seam.column==n.seam.column);
+    // Under the calibration's own rules the range is decided anew instead of refusing.
+    const auto made=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(made.condition.has_value() && !made.refusal.has_value());
+    if(!made.condition){std::cerr<<"  refused: "<<made.detail<<"\n";return;}
+    const auto& p=*made.condition;
+    const auto& c=p.loaded->condition;
+    const auto& r=c.raster;
+    std::cout<<"  raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)<<" bottom="<<MmOfUm(r.region_um.bottom)
+             <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" seam_column="<<c.seam.column<<"\n";
+    CHECK(p.parent_sha256==s.loaded.file_sha256 && p.provisional_sha256.size()==64 && p.provisional_sha256!=s.loaded.file_sha256);
+    CHECK(m2e::PlacementOfCondition(c)==layout && c.seam.origin==m2e::FixedSeamOrigin::band_center_provisional);
+    // The cameras are the carried ones, as worked out by hand.
+    const auto swapped=EdgeRigSwapped(s);
+    CHECK(CameraGapMm(p.loaded->profile.parameters.camera_a.document_to_image,swapped[0].document_to_image,kEdgeRigOverlapPoints)<0.001);
+    CHECK(CameraGapMm(p.loaded->profile.parameters.camera_b.document_to_image,swapped[1].document_to_image,kEdgeRigOverlapPoints)<0.001);
+    // The range: beyond the sheet's right edge, as far as the right camera sees (1782 mm, less its pose range); from 5 mm inside what the
+    // left camera sees (410 mm, seen 2.4 mm inside its sensor's side); above and below revision 1's rows, inside what both see.
+    CHECK(r.dpi==n.raster.dpi && r.region_um.right>kSheetWidthUm);
+    CHECK(MmOfUm(r.region_um.right)>1782.0-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=1782.1);
+    CHECK(std::abs(MmOfUm(r.region_um.left)-417.5)<2.0);
+    CHECK(r.region_um.top<n.raster.region_um.top && r.region_um.bottom>n.raster.region_um.bottom);
+    CHECK(MmOfUm(r.region_um.top)>=-5.7 && MmOfUm(r.region_um.bottom)<=485.7);
+    // The seam is in the overlap of the swapped cameras (1046 to 1146 mm).
+    const double seam_mm=MmOfUm(r.region_um.left)+c.seam.column*25.4/r.dpi;
+    CHECK(seam_mm>1046.0 && seam_mm<1146.0);
+    CheckRangeAnew(c,p.profile_bytes,"the range of the swapped edge rig");
+    // The view's condition is the same one, and the same input makes it again.
+    CHECK(SameOutcome(made,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash)));
+    const auto again=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(again.condition.has_value() && again.condition && again.condition->provisional_sha256==p.provisional_sha256);
+
+    // The pair with the drawing, the right camera really standing 20 mm further left than the carried one (its cover ends at 1762 mm): the
+    // range that follows it would end at 1195 mm, still beyond the sheet. Refused as before under rules that decide nothing anew, and
+    // made over the range decided anew under the calibration's own.
+    const auto truth_right=StandingFurtherLeft(swapped[1],20.0);
+    const auto left=DrawDocument(swapped[0]),right=DrawDocument(truth_right);
+    const auto drawn_before=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,rc::RasterPlacement::follow_camera_b,
+        rc::SeamPlacement::keep_previous,kHash);
+    CHECK(drawn_before.wide_determined && !drawn_before.outcome.condition.has_value() && drawn_before.outcome.detail=="profile-over-raster");
+    const auto drawn=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    std::cout<<"  from the drawing: wide_determined="<<drawn.wide_determined<<" wide_reason="<<(drawn.wide_reason.empty()?"-":drawn.wide_reason)
+             <<" left_trim_mm="<<drawn.left_trim_mm<<" refusal_detail="<<(drawn.outcome.detail.empty()?"-":drawn.outcome.detail)<<"\n";
+    CHECK(drawn.wide_ran && drawn.wide_determined && drawn.outcome.condition.has_value() && !drawn.outcome.refusal.has_value());
+    if(!drawn.outcome.condition)return;
+    const auto& d=drawn.outcome.condition->loaded->condition;
+    std::cout<<"  from the drawing: raster mm left="<<MmOfUm(d.raster.region_um.left)<<" top="<<MmOfUm(d.raster.region_um.top)<<" right="<<MmOfUm(d.raster.region_um.right)
+             <<" bottom="<<MmOfUm(d.raster.region_um.bottom)<<"\n";
+    CHECK(m2e::PlacementOfCondition(d)==layout && drawn.outcome.condition->parent_sha256==s.loaded.file_sha256);
+    // The right camera stands where the drawing says (within a millimetre in the overlap), and the range ends where that camera's cover does.
+    CHECK(CameraGapMm(drawn.outcome.condition->loaded->profile.parameters.camera_b.document_to_image,truth_right.document_to_image,kEdgeRigOverlapPoints)<1.0);
+    CHECK(d.raster.region_um.right>kSheetWidthUm && MmOfUm(d.raster.region_um.right)>1762.0-kPoseRangeComesInMm-1.0 && MmOfUm(d.raster.region_um.right)<=1763.1);
+    // The left camera saw revision 1's left edge: nothing was pulled in for it.
+    CHECK(drawn.left_trim_mm==0.0);
+    CheckRangeAnew(d,drawn.outcome.condition->profile_bytes,"the range of the swapped edge rig from the drawing");
+}
+
+// R6, no range can be decided anew: the same rig at 720 DPI, where what the two cameras see is more pixels than one image may hold from
+// either base (1372 mm x 491 mm and 779 mm x 491 mm). The refusal of the followed range is given back as it was.
+void ProvisionalPastTheSheetNothingAnew(){
+    std::cout<<"#470, the followed range would leave the sheet and no range can be decided anew: refused as before\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto s=MakeSettingsOfRig("past-sheet-fine-settings",EdgeRigText("3379.5","2455.5"),ps::Raster(1010000,100000,1185000,260000,720),std::nullopt);
+    const RecalibrationJobRequest defaults;
+    const auto made=m2e::MakeProvisionalCondition(s.loaded,s.profile,Placed(B,0,A,0),defaults.raster,defaults.seam,kHash);
+    CHECK(!made.condition.has_value() && made.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::invalid) && made.detail=="profile-over-raster");
+    CHECK(SameOutcome(made,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,Placed(B,0,A,0),defaults.raster,defaults.seam,kHash)));
+}
+
+// R6, the start from the drawing where revision 1's range cannot be pulled in for the left camera: A's principal point is 300 pixels above
+// B's. With the bodies swapped the left camera sees Y from -35.6 to 455.6 mm and the right one from 24.4 to 515.6 mm (X as in revision 1).
+// Revision 1's rows run from 100 to 470 mm: the left camera sees none of the rows below 455.6 mm, on any column. Before #470 that was the
+// refusal "left-edge-unseen" unless a camera was turned a quarter; now the start is made over the range decided anew.
+void ProvisionalFromTheDrawingRowsUnseen(){
+    std::cout<<"#470, the provisional condition from the drawing where the left camera does not see every row (bodies swapped, nothing turned)\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(B,0,A,0);
+    const auto s=MakeSettingsOfRig("rows-unseen-settings",EdgeRigText("3679.5","2155.5"),ps::Raster(1010000,100000,1185000,470000,254),std::nullopt);
+    const RecalibrationJobRequest defaults;
+    const auto& n=s.loaded.condition;
+    CHECK(!rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(n),defaults.raster,defaults.seam));
+    const auto swapped=EdgeRigSwapped(s);
+    // The premise: the range of revision 1 cannot be pulled in for the left camera.
+    CHECK(!rc::RasterSeenFromTheLeftBy(n.raster,swapped[0],m2e::kProvisionalLeftMarginMm).has_value());
+    const auto truth_right=StandingFurtherLeft(swapped[1],20.0);   // its cover: X from 996 to 1732 mm
+    const auto left=DrawDocument(swapped[0]),right=DrawDocument(truth_right);
+    // As before under rules that decide nothing anew.
+    const auto before=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,rc::RasterPlacement::follow_camera_b,
+        rc::SeamPlacement::keep_previous,kHash);
+    CHECK(before.wide_determined && !before.outcome.condition.has_value() &&
+        before.outcome.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::uncovered) && before.outcome.detail=="left-edge-unseen");
+    const auto drawn=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    std::cout<<"  wide_determined="<<drawn.wide_determined<<" wide_reason="<<(drawn.wide_reason.empty()?"-":drawn.wide_reason)<<" left_trim_mm="<<drawn.left_trim_mm
+             <<" refusal_detail="<<(drawn.outcome.detail.empty()?"-":drawn.outcome.detail)<<"\n";
+    CHECK(drawn.wide_ran && drawn.wide_determined && drawn.outcome.condition.has_value() && !drawn.outcome.refusal.has_value());
+    if(!drawn.outcome.condition)return;
+    const auto& made=*drawn.outcome.condition;
+    const auto& c=made.loaded->condition;
+    const auto& r=c.raster;
+    std::cout<<"  raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)<<" bottom="<<MmOfUm(r.region_um.bottom)
+             <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" seam_column="<<c.seam.column<<"\n";
+    CHECK(made.parent_sha256==s.loaded.file_sha256 && m2e::PlacementOfCondition(c)==layout && c.seam.origin==m2e::FixedSeamOrigin::band_center_provisional);
+    CHECK(CameraGapMm(made.loaded->profile.parameters.camera_b.document_to_image,truth_right.document_to_image,kEdgeRigOverlapPoints)<1.0);
+    // The rows are the ones that both cameras see: from where the right camera's cover begins (24.4 mm) to where the left one's ends (455.6 mm).
+    CHECK(r.dpi==n.raster.dpi);
+    CHECK(MmOfUm(r.region_um.top)>=24.3 && MmOfUm(r.region_um.top)<24.4+kPoseRangeComesInMm);
+    CHECK(MmOfUm(r.region_um.bottom)<=455.7 && MmOfUm(r.region_um.bottom)>455.6-kPoseRangeComesInMm);
+    // From 5 mm inside what the left camera sees (440 mm, seen 2.4 mm inside its sensor's side) to where the right camera's cover ends (1732 mm).
+    CHECK(std::abs(MmOfUm(r.region_um.left)-447.5)<2.0);
+    CHECK(MmOfUm(r.region_um.right)>1732.0-kPoseRangeComesInMm-1.0 && MmOfUm(r.region_um.right)<=1733.1);
+    // The left edge was not pulled in from revision 1's (the range decided anew begins left of it).
+    CHECK(r.region_um.left<n.raster.region_um.left && drawn.left_trim_mm==0.0);
+    CheckRangeAnew(c,made.profile_bytes,"the range of the swapped edge rig whose left camera sees fewer rows");
+    const auto again=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    CHECK(again.outcome.condition.has_value() && again.outcome.condition && again.outcome.condition->provisional_sha256==made.provisional_sha256);
+}
+
+// A0_RIG_LAYOUT_ONLY: when set, only the sections whose name contains it run (for running one part of this long test by hand).
+std::string only_sections;
 void Guard(const char* name,const std::function<void()>& section){
+    if(!only_sections.empty() && !Has(name,only_sections))return;
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
 }
@@ -1575,6 +1758,10 @@ int main(int argc,char* argv[]){
         fixture=ReadAll(fs::path(argv[1])/"calibrated-draft.json");
         if(fixture.empty())throw std::runtime_error("the fixture profile is missing");
         root=TempParent()/("a0-recal-rig-layout-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        {
+            char* value=nullptr;size_t length=0;
+            if(_dupenv_s(&value,&length,"A0_RIG_LAYOUT_ONLY")==0 && value!=nullptr){only_sections=value;std::free(value);}
+        }
         fs::create_directories(root);
         // R1 first: the path of the mat after a quarter turn.
         Guard("R1 twelve-2",[]{MatPathAfterATurn("twelve-2",kTwelvePlacements[2]);});
@@ -1608,6 +1795,9 @@ int main(int argc,char* argv[]){
             Guard("#470 view anew, A1-B0",[]{ViewRangeDecidedAnew("a1-b0",Placed(A,1,B,0),AnewEdges{382.0,1048.0,485.6,-5.6,kPoseRangeComesInMm});});
             Guard("#470 chain",[]{QuarterTurnChain();});
             Guard("#470 fallback",[]{MatPathFallsBack();});
+            Guard("#470 provisional past the sheet",[]{ProvisionalPastTheSheet();});
+            Guard("#470 provisional past the sheet, nothing anew",[]{ProvisionalPastTheSheetNothingAnew();});
+            Guard("#470 provisional from the drawing, rows unseen",[]{ProvisionalFromTheDrawingRowsUnseen();});
         }
         {
             using namespace rig_turn_cases_detail;
