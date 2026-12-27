@@ -2530,7 +2530,8 @@ if(BUILD_TESTING)
             target_compile_options(a0_recalibration_rig_layout_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         endif()
         add_test(NAME recalibration_rig_layout_contracts COMMAND a0_recalibration_rig_layout_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(recalibration_rig_layout_contracts PROPERTIES TIMEOUT 1800)
+        # The whole path runs on every placement, and since #470 the range is decided anew in each of them (more runs of the path): about 30 minutes.
+        set_tests_properties(recalibration_rig_layout_contracts PROPERTIES TIMEOUT 3000)
         # The words of the calibration window for the layout (#463, recalibration_text.hpp). Header only on top of the shared libraries.
         add_executable(a0_rig_layout_text_tests tests/rig_layout_text_tests.cpp)
         target_include_directories(a0_rig_layout_text_tests PRIVATE src/phase0/include src/common/include)
