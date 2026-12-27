@@ -1564,9 +1564,9 @@ void MatPathFallsBack(){
 
 // ==== #470: the provisional condition where the range that follows the revision cannot be kept, with no camera turned a quarter ==========
 // A rig at the right end of the A0 sheet (1189 mm wide) whose two bodies have lenses with principal points that differ, so that swapping
-// the bodies moves what each side sees although nothing is turned: A's matrix is x = 10 X - 4400.5 and B's x = 10 X - 10160.5, both
+// the bodies moves what each side sees although nothing is turned: A's matrix is x = 10 X - 4400.5 and B's x = 10 X - 9160.5, both
 // y = 10 Y + 55.5 (10 pixels per mm, no distortion). In revision 1 (A on the left) the left camera sees X from 440 to 1176 mm and the right
-// one X from 1016 to 1752 mm, both Y from -5.6 to 485.6 mm. A body carried to the other side keeps its lens and takes the matrix of the
+// one X from 916 to 1652 mm, both Y from -5.6 to 485.6 mm. A body carried to the other side keeps its lens and takes the matrix of the
 // side, so its picture moves by the difference of the two principal points. `a_cx` and `a_cy` are body A's principal point (B's is the
 // fixture's, 3679.5 and 2455.5). Every number in the checks is worked out by hand from these matrices; none is a measured value.
 std::string EdgeRigText(const std::string& a_cx,const std::string& a_cy){
@@ -1577,7 +1577,7 @@ std::string EdgeRigText(const std::string& a_cx,const std::string& a_cy){
         text.replace(at,from.size(),to);
         return text;
     };
-    auto text=WithMatrix(WithMatrix(fixture,0,{10,0,-4400.5,0,10,55.5}),1,{10,0,-10160.5,0,10,55.5});
+    auto text=WithMatrix(WithMatrix(fixture,0,{10,0,-4400.5,0,10,55.5}),1,{10,0,-9160.5,0,10,55.5});
     text=first(text,"\"cxPixels\": 3679.5","\"cxPixels\": "+a_cx);   // CAM-A is the first camera of the fixture
     return first(text,"\"cyPixels\": 2455.5","\"cyPixels\": "+a_cy);
 }
@@ -1601,7 +1601,7 @@ render::CameraProjection StandingFurtherLeft(const render::CameraProjection& cam
 const std::vector<render::Point> kEdgeRigOverlapPoints{{1060,150},{1100,200},{1140,250}};   // inside every overlap of the scenes below
 
 // R6, the carried cameras: A's principal point is 300 pixels left of B's. With the bodies swapped the left camera sees X from 410 to 1146 mm
-// and the right one from 1046 to 1782 mm: the right side of the right camera's cover moved 30 mm to the right. Revision 1's range ends at
+// and the right one from 946 to 1682 mm: the right side of the right camera's cover moved 30 mm to the right. Revision 1's range ends at
 // 1185 mm, so the range that follows the right camera would end at 1215 mm, beyond the sheet's 1189 mm. Before #470 decided the range anew in
 // every placement, that was the refusal "profile-over-raster" and the placement had no provisional condition.
 void ProvisionalPastTheSheet(){
@@ -1637,23 +1637,23 @@ void ProvisionalPastTheSheet(){
     const auto swapped=EdgeRigSwapped(s);
     CHECK(CameraGapMm(p.loaded->profile.parameters.camera_a.document_to_image,swapped[0].document_to_image,kEdgeRigOverlapPoints)<0.001);
     CHECK(CameraGapMm(p.loaded->profile.parameters.camera_b.document_to_image,swapped[1].document_to_image,kEdgeRigOverlapPoints)<0.001);
-    // The range: beyond the sheet's right edge, as far as the right camera sees (1782 mm, less its pose range); from 5 mm inside what the
+    // The range: beyond the sheet's right edge, as far as the right camera sees (1682 mm, less its pose range); from 5 mm inside what the
     // left camera sees (410 mm, seen 2.4 mm inside its sensor's side); above and below revision 1's rows, inside what both see.
     CHECK(r.dpi==n.raster.dpi && r.region_um.right>kSheetWidthUm);
-    CHECK(MmOfUm(r.region_um.right)>1782.0-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=1782.1);
+    CHECK(MmOfUm(r.region_um.right)>1682.0-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=1682.1);
     CHECK(std::abs(MmOfUm(r.region_um.left)-417.5)<2.0);
     CHECK(r.region_um.top<n.raster.region_um.top && r.region_um.bottom>n.raster.region_um.bottom);
     CHECK(MmOfUm(r.region_um.top)>=-5.7 && MmOfUm(r.region_um.bottom)<=485.7);
-    // The seam is in the overlap of the swapped cameras (1046 to 1146 mm).
+    // The seam is in the overlap of the swapped cameras (946 to 1146 mm).
     const double seam_mm=MmOfUm(r.region_um.left)+c.seam.column*25.4/r.dpi;
-    CHECK(seam_mm>1046.0 && seam_mm<1146.0);
+    CHECK(seam_mm>946.0 && seam_mm<1146.0);
     CheckRangeAnew(c,p.profile_bytes,"the range of the swapped edge rig");
     // The view's condition is the same one, and the same input makes it again.
     CHECK(SameOutcome(made,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash)));
     const auto again=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
     CHECK(again.condition.has_value() && again.condition && again.condition->provisional_sha256==p.provisional_sha256);
 
-    // The pair with the drawing, the right camera really standing 20 mm further left than the carried one (its cover ends at 1762 mm): the
+    // The pair with the drawing, the right camera really standing 20 mm further left than the carried one (its cover ends at 1662 mm): the
     // range that follows it would end at 1195 mm, still beyond the sheet. Refused as before under rules that decide nothing anew, and
     // made over the range decided anew under the calibration's own.
     const auto truth_right=StandingFurtherLeft(swapped[1],20.0);
@@ -1672,14 +1672,14 @@ void ProvisionalPastTheSheet(){
     CHECK(m2e::PlacementOfCondition(d)==layout && drawn.outcome.condition->parent_sha256==s.loaded.file_sha256);
     // The right camera stands where the drawing says (within a millimetre in the overlap), and the range ends where that camera's cover does.
     CHECK(CameraGapMm(drawn.outcome.condition->loaded->profile.parameters.camera_b.document_to_image,truth_right.document_to_image,kEdgeRigOverlapPoints)<1.0);
-    CHECK(d.raster.region_um.right>kSheetWidthUm && MmOfUm(d.raster.region_um.right)>1762.0-kPoseRangeComesInMm-1.0 && MmOfUm(d.raster.region_um.right)<=1763.1);
+    CHECK(d.raster.region_um.right>kSheetWidthUm && MmOfUm(d.raster.region_um.right)>1662.0-kPoseRangeComesInMm-1.0 && MmOfUm(d.raster.region_um.right)<=1663.1);
     // The left camera saw revision 1's left edge: nothing was pulled in for it.
     CHECK(drawn.left_trim_mm==0.0);
     CheckRangeAnew(d,drawn.outcome.condition->profile_bytes,"the range of the swapped edge rig from the drawing");
 }
 
 // R6, no range can be decided anew: the same rig at 720 DPI, where what the two cameras see is more pixels than one image may hold from
-// either base (1372 mm x 491 mm and 779 mm x 491 mm). The refusal of the followed range is given back as it was.
+// either base (1272 mm x 491 mm and 779 mm x 491 mm). The refusal of the followed range is given back as it was.
 void ProvisionalPastTheSheetNothingAnew(){
     std::cout<<"#470, the followed range would leave the sheet and no range can be decided anew: refused as before\n";
     using rig_turn_cases_detail::A;
@@ -1709,7 +1709,7 @@ void ProvisionalFromTheDrawingRowsUnseen(){
     const auto swapped=EdgeRigSwapped(s);
     // The premise: the range of revision 1 cannot be pulled in for the left camera.
     CHECK(!rc::RasterSeenFromTheLeftBy(n.raster,swapped[0],m2e::kProvisionalLeftMarginMm).has_value());
-    const auto truth_right=StandingFurtherLeft(swapped[1],20.0);   // its cover: X from 996 to 1732 mm
+    const auto truth_right=StandingFurtherLeft(swapped[1],20.0);   // its cover: X from 896 to 1632 mm
     const auto left=DrawDocument(swapped[0]),right=DrawDocument(truth_right);
     // As before under rules that decide nothing anew.
     const auto before=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,rc::RasterPlacement::follow_camera_b,
@@ -1732,9 +1732,9 @@ void ProvisionalFromTheDrawingRowsUnseen(){
     CHECK(r.dpi==n.raster.dpi);
     CHECK(MmOfUm(r.region_um.top)>=24.3 && MmOfUm(r.region_um.top)<24.4+kPoseRangeComesInMm);
     CHECK(MmOfUm(r.region_um.bottom)<=455.7 && MmOfUm(r.region_um.bottom)>455.6-kPoseRangeComesInMm);
-    // From 5 mm inside what the left camera sees (440 mm, seen 2.4 mm inside its sensor's side) to where the right camera's cover ends (1732 mm).
+    // From 5 mm inside what the left camera sees (440 mm, seen 2.4 mm inside its sensor's side) to where the right camera's cover ends (1632 mm).
     CHECK(std::abs(MmOfUm(r.region_um.left)-447.5)<2.0);
-    CHECK(MmOfUm(r.region_um.right)>1732.0-kPoseRangeComesInMm-1.0 && MmOfUm(r.region_um.right)<=1733.1);
+    CHECK(MmOfUm(r.region_um.right)>1632.0-kPoseRangeComesInMm-1.0 && MmOfUm(r.region_um.right)<=1633.1);
     // The left edge was not pulled in from revision 1's (the range decided anew begins left of it).
     CHECK(r.region_um.left<n.raster.region_um.left && drawn.left_trim_mm==0.0);
     CheckRangeAnew(c,made.profile_bytes,"the range of the swapped edge rig whose left camera sees fewer rows");
