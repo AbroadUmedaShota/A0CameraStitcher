@@ -3879,6 +3879,17 @@ void MatRangeChoice(){
         const auto stopped=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}},2);
         Check(calls_are(stopped,{anew_cameras,following}) && !stopped.answer.candidate && stopped.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::stopped},"mat ranges: a stop during the following run is the answer");
     }
+    {   // The narrower base is held to the same measure: its checked candidate that gives up 20 mm does not answer before a checked following one.
+        const std::vector<Answer> narrow_short{{true,Base::right_in_sheet,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}};
+        const auto r=choose(true,true,narrow_short);
+        Check(calls_are(r,{anew_cameras,anew_narrow,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && !r.answer.mat->range_anew,
+            "mat ranges: the following range answers when the range decided anew from the narrower base gives up 20 mm");
+        const auto before=choose(true,false,narrow_short);
+        Check(calls_are(before,{anew_cameras,anew_narrow}) && top_of(before.answer)==420.0 && before.answer.range_anew_fallback.rfind("creation-check-failed",0)==0,
+            "mat ranges: without the flag the narrower base's candidate answers at once, as before");
+        const auto inside=choose(true,true,{{true,Base::right_in_sheet,whole(false,true)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(inside,{anew_cameras,anew_narrow}) && inside.answer.mat->range_anew,"mat ranges: the narrower base's candidate that gives nothing up answers without a following run");
+    }
     {   // Held-back candidates: the one of the range decided anew answers, unless it gives up more than the tolerance against a held-back following one.
         const std::vector<Answer> loses{{true,Base::cameras,short_top(true,true,20.0)},{false,Base::cameras,whole(true,false)}};
         const auto r=choose(true,true,loses);
@@ -3923,6 +3934,26 @@ void MatRangeChoice(){
         if(measured.candidate && plain.candidate)
             Check(measured.candidate->text==plain.candidate->text,"mat ranges: the flag does not change the candidate of a run");
     }
+    // A revision whose bottom row lies 0.2 mm inside the cameras' cover (they see down to 481.2 mm): a range decided anew cannot hold that row over
+    // the registration's ranges (the right camera may move 5 mm), the range that follows the revision keeps it, and the path says how much is given up.
+    {
+        const render::OutputRaster low=ps::Raster(560000,400000,740000,481000,254);
+        const MatRig low_rig("mat: a revision down to the cameras' edge",false,RigText(false),low);
+        const auto base=MatInputsOf(low_rig,low_rig.before,std::nullopt);
+        auto in=MakeInputs(low_rig.active,nullptr,nullptr);
+        in.raster_anew=true;
+        const auto plain=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew_keeps_rows=true;
+        const auto measured=rc::ProposeFromMat(in,base,"{}");
+        std::cerr<<"mat ranges, low: candidate="<<measured.candidate.has_value()<<" range looked="<<(measured.mat && measured.mat->range_looked)<<" gives up "
+            <<(measured.mat?measured.mat->range_anew_gives_up_mm:-1.0)<<" mm; "<<measured.detail<<'\n';
+        Check(plain.mat.has_value() && plain.mat->range_anew_gives_up_mm==0.0,"mat ranges, low: without the flag nothing is measured");
+        Check(measured.mat.has_value() && measured.mat->range_anew && measured.mat->range_anew_gives_up_mm>0.0,"mat ranges, low: the path says that the range decided anew gives up rows");
+        if(measured.candidate && measured.mat){
+            const auto& made=measured.candidate->condition.raster.region_um;
+            CheckNear(measured.mat->range_anew_gives_up_mm,static_cast<double>(low.region_um.bottom-made.bottom)/1000.0,1e-9,"mat ranges, low: what is given up is the rows below the range decided anew");
+        }
+    }
 }
 
 // The three lines of the mat path offered (rc::MatLinePolicy; the owner, 2026-12-27): past a line a run goes on and its report says so. Under `stop`,
@@ -3959,6 +3990,7 @@ void MatLinesOffered(){
             Check(p.mat.has_value(),(what+": a report").c_str());
             if(!p.mat)continue;
             std::cerr<<what<<": candidate="<<p.candidate.has_value()<<" over ["<<codes_of(p.mat->over_line)<<"] "<<p.detail<<'\n';
+            Check(p.candidate.has_value() && p.refusals.empty(),(what+": a candidate is made past the tilt").c_str());
             Check(p.mat->stage.ok && p.mat->stage.matrices.has_value() && p.mat->stage.findings.empty(),(what+": the stage gives its matrices and refuses nothing").c_str());
             Check(codes_of(p.mat->stage.over_line)==code+"@0",(what+": the stage lists the tilt of camera A apart").c_str());
             Check(!p.mat->over_line.empty() && codes_of({p.mat->over_line.front()})==code+"@0",(what+": the report lists it first").c_str());
@@ -4126,6 +4158,55 @@ void MatLinesInTheSearch(){
     Check(p.alignment_range_share==1.0 && p.wide_performed && p.wide.determined,"mat lines search: the ranges whole, and R1's result is kept");
     Check(p.verification.performed,"mat lines search: the candidate past the line was checked like any other");
     Check(p.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded,"mat lines search: the line is shown as exceeded");
+    const auto say=[](const char* what,const rc::Proposal& q){
+        std::cerr<<what<<": candidate="<<q.candidate.has_value()<<" fallback=["<<q.range_anew_fallback<<"] refusals";
+        for(const auto r:q.refusals)std::cerr<<' '<<rc::RefusalCode(r)<<':'<<ReasonOf(q,r);
+        std::cerr<<" over "<<(q.mat?q.mat->over_line.size():0)<<" detail: "<<q.detail<<'\n';
+    };
+    // The right edge, 3.2 mm off the grid of the mat and the bottom inside its line: the search ends on the right edge, and with the lines offered
+    // the run is made once more past it.
+    {
+        auto off=readings;
+        for(auto& node:off[1].nodes)node.normalised.x+=0.0032;
+        const std::int64_t inside=raster.region_um.bottom;
+        auto held=MakeInputs(rig.active,&image_a,&image_b);
+        held.mat_line_policy=rc::MatLinePolicy::offer_tilt;
+        const auto stopped=rc::ProposeRecalibrationFromMat(held,off,mat_sha,inside);
+        say("mat lines search, right edge, offer_tilt",stopped);
+        Check(!stopped.candidate && !stopped.refusals.empty() && stopped.refusals.front()==rc::Refusal::mat_refused && ReasonOf(stopped,rc::Refusal::mat_refused)=="mat-right-edge-exceeded",
+            "mat lines search: without the lines offered the calibration ends on the right edge");
+        auto offered=MakeInputs(rig.active,&image_a,&image_b);
+        offered.mat_line_policy=rc::MatLinePolicy::offer;
+        const auto q=rc::ProposeRecalibrationFromMat(offered,off,mat_sha,inside);
+        say("mat lines search, right edge, offer",q);
+        Check(q.candidate.has_value(),"mat lines search: with the lines offered a candidate is made past the right edge");
+        Check(q.range_anew_fallback=="lines:mat-refused:mat-right-edge-exceeded","mat lines search: the candidate says that the search ended on the right edge");
+        Check(q.mat.has_value() && q.mat->over_line.size()==1 && q.mat->over_line.front().refusal==mat::Refusal::right_edge_exceeded && q.mat->right_edge.measured,
+            "mat lines search: the report lists the right edge");
+    }
+    // The tilt, camera A turned by 3.7 degrees: under stop the calibration ends on the tilt; with the lines offered the search itself goes past it
+    // (no second round is needed for the tilt), and the report lists the tilt.
+    {
+        const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+        const Mat tilted_a=Mul3(PanOfCamera(k,3.7),truth.a);
+        const auto tilted_image=RenderFrame(tilted_a,paper);
+        const auto tilted=ReadingsOfTruth(rig,{tilted_a,truth.b});
+        const std::int64_t inside=raster.region_um.bottom;
+        auto held=MakeInputs(rig.active,&tilted_image,&image_b);
+        const auto stopped=rc::ProposeRecalibrationFromMat(held,tilted,mat_sha,inside);
+        say("mat lines search, tilt, stop",stopped);
+        Check(!stopped.candidate && !stopped.refusals.empty() && stopped.refusals.front()==rc::Refusal::mat_refused && ReasonOf(stopped,rc::Refusal::mat_refused)=="mat-tilt-exceeded",
+            "mat lines search: under stop the calibration ends on the tilt");
+        auto offered=MakeInputs(rig.active,&tilted_image,&image_b);
+        offered.mat_line_policy=rc::MatLinePolicy::offer;
+        const auto q=rc::ProposeRecalibrationFromMat(offered,tilted,mat_sha,inside);
+        say("mat lines search, tilt, offer",q);
+        Check(ReasonOf(q,rc::Refusal::mat_refused)!="mat-tilt-exceeded" && ReasonOf(q,rc::Refusal::mat_refused)!="mat-tilt-boundary","mat lines search: with the lines offered no run ends on the tilt");
+        Check(q.mat.has_value() && !q.mat->over_line.empty() && q.mat->over_line.front().refusal==mat::Refusal::tilt_exceeded && q.mat->over_line.front().camera==0,
+            "mat lines search: the report lists the tilt of camera A first");
+        Check(q.candidate.has_value(),"mat lines search: a candidate is made past the tilt");
+        Check(q.range_anew_fallback.rfind("lines:",0)!=0,"mat lines search: the tilt needs no second round");
+    }
 }
 
 void MatPath(){

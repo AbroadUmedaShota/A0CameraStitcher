@@ -140,6 +140,9 @@ inline constexpr std::string_view kBottomCutOverLineCode="bottom-cut-over-line";
 inline constexpr std::string_view kRightEdgeOverLineCode="right-edge-over-line";
 inline constexpr std::string_view kTiltOverLineExceededReason="exceeded";
 inline constexpr std::string_view kTiltOverLineBoundaryReason="boundary";
+// The same two when no candidate could be made for another reason: the tilt is still said, so that the cameras are set right before the next try.
+inline constexpr std::string_view kTiltOverLineExceededStoppedReason="exceeded-stopped";
+inline constexpr std::string_view kTiltOverLineBoundaryStoppedReason="boundary-stopped";
 // The mat path held the registration's ranges to a share of themselves for the range and the creation check to hold (the covers of the two
 // cameras overlap by little). The reason is the share in whole percent.
 inline constexpr std::string_view kAlignmentRangeNarrowedCode="alignment-range-narrowed";
@@ -1361,6 +1364,11 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                     if(boundary)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineBoundaryReason));
                     if(bottom)find(FindingClass::unverified,kBottomCutOverLineCode.data(),one_decimal(proposal.mat->bottom_cut_mm/10.0));
                     if(right)find(FindingClass::unverified,kRightEdgeOverLineCode.data(),one_decimal(std::abs(proposal.mat->right_edge.value_mm)));
+                }else{
+                    // No candidate, for another reason than the lines: the tilt past its line is said after that reason. It used to be the reason
+                    // itself, and a tilt left as it is may well be what the next try ends on again.
+                    if(exceeded)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineExceededStoppedReason));
+                    if(boundary)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineBoundaryStoppedReason));
                 }
             }
             if(candidate && numbering_unconfirmed)

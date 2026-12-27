@@ -1913,11 +1913,11 @@ FixedCompositeConditionV3 ConditionHeldTo(const FixedCompositeConditionV3& condi
 
 double EdgesGivenUpMm(const render::DocumentRegionUm& range,const render::DocumentRegionUm& than,const render::DocumentRegionUm& within){
     // Each edge held to `within`: an edge outside it counts as the edge of `within` itself.
-    const auto low=[](std::int64_t edge,std::int64_t from,std::int64_t to){return std::clamp(edge,from,to);};
-    const std::int64_t top=low(range.top,within.top,within.bottom)-low(than.top,within.top,within.bottom);
-    const std::int64_t bottom=low(than.bottom,within.top,within.bottom)-low(range.bottom,within.top,within.bottom);
-    const std::int64_t left=low(range.left,within.left,within.right)-low(than.left,within.left,within.right);
-    const std::int64_t right=low(than.right,within.left,within.right)-low(range.right,within.left,within.right);
+    const auto held=[](std::int64_t edge,std::int64_t from,std::int64_t to){return std::clamp(edge,from,to);};
+    const std::int64_t top=held(range.top,within.top,within.bottom)-held(than.top,within.top,within.bottom);
+    const std::int64_t bottom=held(than.bottom,within.top,within.bottom)-held(range.bottom,within.top,within.bottom);
+    const std::int64_t left=held(range.left,within.left,within.right)-held(than.left,within.left,within.right);
+    const std::int64_t right=held(than.right,within.left,within.right)-held(range.right,within.left,within.right);
     return static_cast<double>(std::max<std::int64_t>({0,top,bottom,left,right}))/1000.0;
 }
 
@@ -2596,27 +2596,28 @@ Proposal ChooseAmongRanges(const RangeRuns& runs,const Inputs& held){
     const auto gives_up_against=[&](const Proposal& p,const Proposal& than){
         return EdgesGivenUpMm(p.candidate->condition.raster.region_um,than.candidate->condition.raster.region_um,held.active.raster.region_um);
     };
-    auto anew=runs.run(held);
-    if(!goes_on(anew)){
-        // A checked candidate of a range decided anew that, by the path's own measure, ends inside the range that follows the revision (within the
-        // revision's range) by more than the tolerance: the following run is asked as well (Inputs::raster_anew_keeps_rows), and answers when it is
-        // checked and its range really keeps more than the tolerance of what the anew one gives up. Deciding the range anew does not cost a
-        // calibration what following the revision would have kept.
-        if(!held.raster_anew_keeps_rows || !strong(anew) || !anew.mat || !(anew.mat->range_anew_gives_up_mm>kRangeAnewGivesUpToleranceMm))return anew;
+    // A checked candidate of a range decided anew (from either base) that, by the path's own measure, ends inside the range that follows the
+    // revision (within the revision's range) by more than the tolerance: the following run is asked as well (Inputs::raster_anew_keeps_rows), and
+    // answers when it is checked and its range really keeps more than the tolerance of what the anew one gives up. Deciding the range anew does
+    // not cost a calibration what following the revision would have kept.
+    const auto rows_kept=[&](Proposal decided)->Proposal{
+        if(!held.raster_anew_keeps_rows || !strong(decided) || !decided.mat || !(decided.mat->range_anew_gives_up_mm>kRangeAnewGivesUpToleranceMm))return decided;
         Inputs follow=held;
         follow.raster_anew=false;
         auto following=runs.run(follow);
         if(was_stopped(following))return following;
-        if(strong(following) && gives_up_against(anew,following)>kRangeAnewGivesUpToleranceMm){following.range_anew_fallback="rows";return following;}
-        return anew;
-    }
+        if(strong(following) && gives_up_against(decided,following)>kRangeAnewGivesUpToleranceMm){following.range_anew_fallback="rows";return following;}
+        return decided;
+    };
+    auto anew=runs.run(held);
+    if(!goes_on(anew))return rows_kept(std::move(anew));
     keep(anew,std::string());
     std::string fallback=ended_on(anew);
     if(held.raster_anew_base==AnewBase::cameras){
         Inputs narrower=held;
         narrower.raster_anew_base=AnewBase::right_in_sheet;
         auto second=runs.run(narrower);
-        if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
+        if(!goes_on(second)){second.range_anew_fallback=fallback;return rows_kept(std::move(second));}
         keep(second,fallback);
         fallback+="|"+ended_on(second);
     }

@@ -475,12 +475,15 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         using registration_text_detail::Q;
         using registration_text_detail::Unit;
         using Shown=a0::m2::experimental::recalibration::MatLineShown;
-        const bool boundary=finding.reason=="boundary";
+        // "-stopped": no candidate was made (for the reason said before this one), so there is no sample to look at.
+        const bool boundary=finding.reason=="boundary" || finding.reason=="boundary-stopped";
+        const bool stopped=finding.reason=="exceeded-stopped" || finding.reason=="boundary-stopped";
         const auto parts=display && display->has_mat?d::TiltParts(*display,boundary?Shown::boundary:Shown::exceeded,notes):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         const std::string what=parts.empty()?"カメラの傾きが、マットに対して、":"マットに対する傾きが、"+parts+" で、";
         return RecalibrationSentence{boundary?what+"目安の "+line+" の境目です（測り方の幅を入れると、内とは言えません）":what+"目安の "+line+" を超えています",
-            "見本の四隅と継ぎ目を見て、使うかどうかを決めてください。気になる時は、カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+            stopped?"やり直す前に、カメラの向きも直してください"
+                :"見本の四隅と継ぎ目を見て、使うかどうかを決めてください。気になる時は、カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
     }
     if(c=="bottom-cut-over-line"){
         using registration_text_detail::Q;
@@ -501,7 +504,7 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         if(display && display->has_mat && display->mat_lines.right_edge_state!=Shown::not_looked && std::isfinite(display->mat_lines.right_edge_mm))
             number="（"+Q(std::abs(display->mat_lines.right_edge_mm),Unit::mm)+"。目安は "+Q(display->mat_lines.lines.right_edge_mm,Unit::mm)+" まで）";
         return RecalibrationSentence{"合成の範囲の右の端が、マットの方眼のマスと合いません"+number,
-            "見本の右の端を見て、使うかどうかを決めてください。続く時は技術担当へ知らせてください"};
+            "見本の右の端を見て、使うかどうかを決めてください。気になる時は、マットを平らに置き直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。続く時は技術担当へ知らせてください"};
     }
     if(c=="right-edge-not-confirmed"){
         // The right edge of the range could not be measured on the grid of the mat; the calibration is offered and says so (#468). `reason` is the mat stage's code.

@@ -872,7 +872,16 @@ void MatPath() {
                 over_reasons.insert(s.reason);
             }
             CHECK(over_reasons.size() == 6);
-            for (const auto& s : {over_tilt, over_boundary, over_bottom}) CHECK(Has(s.remedy, "図面を外して、マットだけの撮影（1/2）からやり直してください"));
+            for (const auto& s : {over_tilt, over_boundary, over_bottom, over_right}) CHECK(Has(s.remedy, "図面を外して、マットだけの撮影（1/2）からやり直してください"));
+            CHECK(Has(over_bottom.remedy, "2 台のカメラが図面の下の端まで写すように") && Has(over_right.remedy, "マットを平らに置き直してから") && Has(over_right.remedy, "続く時は技術担当へ知らせてください"));
+            // No candidate was made for another reason: the tilt is said with the same words, and the next step does not send to a sample that is not there.
+            for (const char* state : {"exceeded", "boundary"}) {
+                const auto& f = std::string(state) == "exceeded" ? facts : edge;
+                const auto offered = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", state}, nullptr, &f);
+                const auto stopped = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", std::string(state) + "-stopped"}, nullptr, &f);
+                CHECK(stopped.reason == offered.reason && stopped.remedy == "やり直す前に、カメラの向きも直してください");
+                CHECK(!Has(stopped.remedy, "見本") && !Has(stopped.remedy, "使うかどうか") && !Has(stopped.reason + stopped.remedy, "止める線"));
+            }
             // Without the screen's facts the same words come, without a number.
             for (const auto& bare : {RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "exceeded"}), RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "boundary"}),
                      RecalibrationFindingSentence({FindingClass::unverified, "bottom-cut-over-line", "4.2"}), RecalibrationFindingSentence({FindingClass::unverified, "right-edge-over-line", "3.2"})})

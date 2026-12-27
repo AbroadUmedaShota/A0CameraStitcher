@@ -277,8 +277,9 @@ struct Result {
 // grid. Empty with fewer than 3 samples of camera 0 or none of camera 1.
 [[nodiscard]] std::optional<Frame> FrameNearCurrent(const Inputs& inputs, const std::array<Mat3, 2>& shaped);
 
-// The whole stage. A refusal, an over-line tilt or a boundary tilt leaves `matrices` empty and says why in `findings` (all of them, the
-// tilt's first). The numbers of step 0 are filled whatever refuses.
+// The whole stage. A refusal leaves `matrices` empty and says why in `findings` (all of them, the tilt's first). An over-line tilt or a
+// boundary tilt is such a refusal while Inputs::tilt_line_refuses holds (the default); otherwise it is listed in `over_line` and the stage
+// goes on. The numbers of step 0 are filled whatever refuses.
 [[nodiscard]] Result Build(const Inputs& inputs);
 
 // ---- the lines -----------------------------------------------------------------------------------------------------------------

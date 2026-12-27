@@ -140,7 +140,7 @@ struct Inputs {
     SeamPlacement seam{SeamPlacement::band_center};
     RasterPlacement raster{RasterPlacement::follow_camera_b};
     // The mat path decides the candidate's range anew from what the two cameras see (ProposeRasterAnewForCameras) instead of following the
-    // active revision's rows (#470). The caller sets it with RasterIsDecidedAnew. Only ProposeFromMat and ProposeRecalibrationFromMat read it;
+    // active revision's rows (#470). The caller sets it with RasterMayBeDecidedAnew (in every placement). Only ProposeFromMat and ProposeRecalibrationFromMat read it;
     // ProposeRecalibrationFromMat runs the path again when it leaves no candidate: first with the narrower base (`raster_anew_base`), and only
     // then without it.
     bool raster_anew{};
@@ -616,7 +616,8 @@ inline constexpr double kRangeAnewGivesUpToleranceMm=5.0;
 // Whether the range is decided anew from what the two cameras see instead of following the revision's rows (#470): the calibration's own
 // placement rules (follow_camera_b, band_center) and a camera that is turned by an odd number of quarter turns, in `placement` or against the
 // revision on disk (`of_revision`). A turned camera sees a range of another shape, which the rows of the revision before cannot follow: they only
-// give rows up. Every other placement, and the rules keep and keep_previous, keep today's range.
+// give rows up. In every other placement the calibration decides the range anew as well, held against the range that follows the revision
+// (Inputs::raster_anew_keeps_rows); the rules keep and keep_previous keep today's range.
 [[nodiscard]] inline bool RasterIsDecidedAnew(const RigPlacement& placement,const RigPlacement& of_revision,RasterPlacement raster,SeamPlacement seam){
     if(!RasterMayBeDecidedAnew(raster,seam))return false;
     for(const RigSide side:{RigSide::left,RigSide::right})

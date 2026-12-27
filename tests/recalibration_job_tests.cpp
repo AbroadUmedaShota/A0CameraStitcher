@@ -1661,6 +1661,35 @@ void MatPairFirst(const Pair& pair) {
                     CHECK(text.find("マットの方眼からの校正が成り立ちませんでした") == std::string::npos && text.find("止める線") == std::string::npos);
                 CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
             }
+            // A tilt past its line and no candidate for another reason: the tilt is still said (it used to be the reason itself), after that reason,
+            // and without sending to a sample.
+            for (const auto& state : {std::pair<MatRefusal, const char*>{MatRefusal::tilt_exceeded, "exceeded-stopped"}, std::pair<MatRefusal, const char*>{MatRefusal::tilt_boundary, "boundary-stopped"}}) {
+                GridCalls calls;
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    auto p = make(in);
+                    p.candidate.reset(); p.ready = false; p.refusals = {rc::Refusal::reestimate_not_verified};
+                    p.verification.performed = true; p.verification.state = cr::RegistrationState::undetermined; p.verification.passed = false;
+                    p.verification.reasons = {"too-few-points"}; p.verification.evidence = StoppedFirstNothingCounted();
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.mat->over_line = {{state.first, 0}};
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-over-line-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                std::vector<std::pair<std::string, std::string>> said;
+                std::size_t at = 0, tilt_at = 0;
+                for (const auto& f : o.findings) {
+                    ++at;
+                    if (f.code == "tilt-over-line") { said.emplace_back(f.code, f.reason); tilt_at = at; }
+                }
+                CHECK(!o.candidate.has_value() && o.verdict == RecalibrationVerdict::unusable);
+                CHECK(said == (std::vector<std::pair<std::string, std::string>>{{"tilt-over-line", state.second}}) && tilt_at > 1);
+                const bool line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& text) { return text.rfind("recalibration_mat_over_line ", 0) == 0 && text.find(" candidate=0") != std::string::npos; });
+                const bool told = std::any_of(o.screen_lines.begin(), o.screen_lines.end(), [](const std::string& text) { return text.find("やり直す前に、カメラの向きも直してください") != std::string::npos; });
+                CHECK(line && told);
+                for (const auto& text : o.screen_lines) CHECK(text.find("見本の四隅") == std::string::npos && text.find("止める線") == std::string::npos);
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+            }
         }
         // The policy for a finding that says "checked and it looked wrong" (#470). `offer_with_warning` (the product's constant) offers the candidate that
         // the computation kept and says so in the log; `reject` leaves no candidate, as it was before. The lines of the mat path follow it: the

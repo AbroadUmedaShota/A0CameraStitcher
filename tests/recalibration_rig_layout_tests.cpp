@@ -929,16 +929,14 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
         CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
         CHECK(SameRaster(r,o.candidate->binding.parameters.raster));
         CheckRangeAnew(o.candidate->condition,o.candidate->profile_bytes,"the candidate of "+tag);
-    }else if(HasLine(o.log_lines,"recalibration_mat_range anew=1")){
-        // The range decided anew answered: it holds revision 1's rows (it gives up none of them against the following range beyond the tolerance)
-        // and is covered the way the creation check asks.
-        CHECK(r.dpi==n.dpi && r.region_um.top<=n.region_um.top+5000 && r.region_um.bottom>=n.region_um.bottom-5000);
+    }else{
+        // No camera is turned a quarter, and the range is decided anew all the same (the owner, 2026-12-27): on this rig the two cameras see well
+        // above and below revision 1's rows, so the range decided anew answers and reaches past those rows at both ends. It is covered the way the
+        // creation check asks.
+        CHECK(HasLine(o.log_lines,"recalibration_mat_range anew=1"));
+        CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
         CHECK(SameRaster(r,o.candidate->binding.parameters.raster));
         CheckRangeAnew(o.candidate->condition,o.candidate->profile_bytes,"the candidate of "+tag);
-    }else{
-        // The following range answered (the log says why: `fallback=rows`, or the codes of the runs that left no candidate).
-        CHECK(HasLine(o.log_lines,"recalibration_mat_range anew=0 fallback=") && !HasLine(o.log_lines,"recalibration_mat_range anew=0 fallback=- "));
-        CHECK(r.region_um.top>=n.region_um.top && r.region_um.bottom<=n.region_um.bottom);
     }
 }
 // Measured only (no value here fails a check): the same path when each camera is turned about its own centre by DrawMat's nudge (0.4 and -0.3
@@ -1483,9 +1481,8 @@ void QuarterTurnChain(){
     const auto s4=confirm(back,4);
     if(!s4)return;
 
-    // 4. upright once more, the right camera turned a little since. No camera is turned a quarter, so the range follows revision 4, and that
-    // one holds every row that the cameras could give: where it cannot be followed, the range is decided anew as the last stage. A candidate
-    // either way, never a calibration that ends without one.
+    // 4. upright once more, the right camera turned a little since. No camera is turned a quarter, and the range is decided anew all the same
+    // (the owner, 2026-12-27), held against the range that follows revision 4. A candidate either way, never a calibration that ends without one.
     for(const double rz_deg:{0.5,1.0}){
         cr::PoseParameters pose;
         pose.rz_deg=rz_deg;
@@ -1504,6 +1501,7 @@ void QuarterTurnChain(){
         std::cout<<"  decided anew="<<decided_anew<<"\n";
         CHECK(HasLine(once_more.outcome->log_lines,"recalibration_mat_range ") && HasLine(once_more.outcome->log_lines," keeps_rows=1"));
         CHECK(!HasLine(once_more.outcome->log_lines,"fallback=follow:"));
+        CHECK(decided_anew);
         if(decided_anew)CheckRangeAnew(fifth_candidate->condition,fifth_candidate->profile_bytes,"the calibration with the right camera turned a little");
     }
 }
