@@ -1985,6 +1985,8 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     // 1. the mat stage
     report.stage=mat::Build(stage);
     if(!report.stage.ok || !report.stage.matrices){RefuseByMat(out,report,report.stage.findings);return;}
+    // A tilt over its line that did not refuse the stage (MatLinePolicy::offer_tilt and offer): the run goes on and says so.
+    report.over_line=report.stage.over_line;
     // A numbering that came from the paper's content is judged against the current calibration's own search.
     if(mi.choice_from_paper)
         if(const auto refusal=mat::JudgePaperTurn(report.stage.numbering)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
@@ -2002,7 +2004,11 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
             else{
                 auto camera_b_stage=parent.parameters.camera_b;camera_b_stage.document_to_image=matrices.document_to_image[1];
                 PoseParameters translation{};translation.tx_mm=shift.pose.tx_mm;translation.ty_mm=shift.pose.ty_mm;
-                auto shifted=PoseModel(camera_b_stage).CameraHomography(translation);
+                // A matrix that the pose model cannot take (a camera tilted far past its line can give one) leaves the shift out, like one that
+                // cannot be normalised: the calibration is the one of the mat alone.
+                render::Matrix3 shifted{};
+                try{shifted=PoseModel(camera_b_stage).CameraHomography(translation);}
+                catch(const std::invalid_argument&){shifted={};}
                 const double scale=shifted[8];
                 if(!(std::abs(scale)>0) || !std::isfinite(scale))report.paper_shift_left_out=mat::Refusal::paper_shift_doubtful;
                 else{
@@ -2051,7 +2057,11 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     report.root_bottom_um=mi.root_bottom_um;
     report.bottom_cut_mm=std::max(0.0,static_cast<double>(mi.root_bottom_um-raster.region_um.bottom)/1000.0);
     report.bottom_cut_looked=true;
-    if(const auto refusal=mat::JudgeBottomCut(report.bottom_cut_mm)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
+    if(const auto refusal=mat::JudgeBottomCut(report.bottom_cut_mm)){
+        // Past the line: the run ends here, or goes on and says so when the lines are offered (MatLinePolicy::offer).
+        if(in.mat_line_policy!=MatLinePolicy::offer){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
+        report.over_line.push_back(mat::Finding{*refusal,-1});
+    }
 
     // 4. the new profile
     Announce(in,Stage::bake);
@@ -2135,10 +2145,14 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     edge.bottom_mm=static_cast<double>(raster.region_um.bottom)/1000.0;
     report.right_edge=mat::RightEdgeOnCandidate(edge);
     report.right_edge_looked=true;
-    // A right edge that was measured and is over its line stops the candidate, as before (the owner's stop line). One that could not be measured (the grid of
+    // A right edge that was measured and is over its line stops the candidate, as before, unless the lines are offered (MatLinePolicy::offer): then the
+    // candidate stays and the report says that it is past the line. One that could not be measured (the grid of
     // the mat does not reach it, or the measurement's error is over its own line) does not refuse the candidate (#468): the findings stay in
     // `report.right_edge`, and the job offers the candidate as one whose right edge was not confirmed, for the person to decide on the sample.
-    if(report.right_edge.measured && !report.right_edge.findings.empty()){out.candidate.reset();RefuseByMat(out,report,report.right_edge.findings);return;}
+    if(report.right_edge.measured && !report.right_edge.findings.empty()){
+        if(in.mat_line_policy!=MatLinePolicy::offer){out.candidate.reset();RefuseByMat(out,report,report.right_edge.findings);return;}
+        report.over_line.insert(report.over_line.end(),report.right_edge.findings.begin(),report.right_edge.findings.end());
+    }
 }
 }
 
@@ -2158,8 +2172,10 @@ MatCandidateInputs MatInputsFromReadings(const std::array<MatGridReading,2>& rea
 namespace {
 // The stage's inputs as the mat path reads them: the caller's, with the intrinsics, the picture's size and the matrices before taken from the profile and the active revision
 // (the stage, the raster and the screen read the same "before").
-mat::Inputs PrepareMatStage(const MatCandidateInputs& mi,const FixedCompositeProfileBinding& parent,const std::array<render::Matrix3,2>& before){
+// `lines`: the caller's policy for the lines; the stage reads only what it says of the tilt, and every stage of one call reads the same.
+mat::Inputs PrepareMatStage(const MatCandidateInputs& mi,const FixedCompositeProfileBinding& parent,const std::array<render::Matrix3,2>& before,MatLinePolicy lines){
     mat::Inputs stage=mi.stage;
+    stage.tilt_line_refuses=lines==MatLinePolicy::stop;
     const std::array<const render::CameraProjection*,2> cameras{&parent.parameters.camera_a,&parent.parameters.camera_b};
     for(std::size_t c=0;c<2;++c){
         const auto& k=cameras[c]->intrinsics;
@@ -2182,7 +2198,7 @@ Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::strin
     MatReport report;
     report.before=CurrentMatricesOf(in.active,parent);
     // The stage reads the same "before" as the raster and the screen, and the profile's own intrinsics.
-    mat::Inputs stage=PrepareMatStage(mi,parent,report.before);
+    mat::Inputs stage=PrepareMatStage(mi,parent,report.before,in.mat_line_policy);
     out.estimate_record_text=std::move(estimate_record_text);
     out.estimate_record_sha256=in.hash(Bytes(out.estimate_record_text));
     FillPrevious(out.display,in.active);
@@ -2217,7 +2233,7 @@ mat::NumberingResult PaperNumberingOf(const Inputs& in,const MatCandidateInputs&
     ValidateInputs(in,false);
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
     const auto before=CurrentMatricesOf(in.active,parent);
-    mat::Inputs stage=PrepareMatStage(mi,parent,before);
+    mat::Inputs stage=PrepareMatStage(mi,parent,before,in.mat_line_policy);
     stage.camera[1].current_document_to_image=PoseModel(parent.parameters.camera_b).CameraHomography(wide_pose);
     stage.choice.reset();
     return mat::NumberFromCurrent(stage);
@@ -2351,7 +2367,8 @@ std::optional<NumberingByPaper> FindNumberingByPaper(const Inputs& in,const MatC
     for(const auto& move:moves){
         MatCandidateInputs trial=mi;
         trial.stage.choice->shift_x+=static_cast<int>(move[0]);trial.stage.choice->shift_y+=static_cast<int>(move[1]);
-        auto stage=PrepareMatStage(trial,parent,before);
+        // The same policy for the tilt as the runs of the path: a tilt that is offered there does not keep the numbering from being looked for here.
+        auto stage=PrepareMatStage(trial,parent,before,in.mat_line_policy);
         const auto built=mat::Build(stage);
         if(!built.ok || !built.matrices || !(built.frame.cell_mm>0))continue;
         const auto again=shift_against(*trial.stage.choice,built.matrices->document_to_image);
@@ -2493,6 +2510,25 @@ Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share){
     return whole;
 }
 
+std::optional<Proposal> ChooseAmongLineRuns(std::vector<LineRun> ended,const LineRuns& runs){
+    const auto was_stopped=[&](const Proposal& p){
+        return runs.stop_asked() || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
+    };
+    std::stable_sort(ended.begin(),ended.end(),[](const LineRun& x,const LineRun& y){return x.share>y.share;});
+    std::optional<Proposal> held_back;
+    double held_back_share=0;
+    for(const auto& line_run:ended){
+        if(held_back && line_run.share<held_back_share)break;
+        auto p=runs.run(line_run);
+        if(was_stopped(p))return p;
+        if(!p.candidate)continue;
+        p.alignment_range_share=line_run.share;
+        if(CheckedCandidate(p))return p;
+        if(!held_back){held_back=std::move(p);held_back_share=line_run.share;}
+    }
+    return held_back;
+}
+
 Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
     if(!(in.alignment_range_share>0) || in.alignment_range_share>1.0)Reject("the share of the registration's ranges is not in (0, 1]");
@@ -2528,7 +2564,7 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         Refuse(out,Refusal::mat_refused,"the mat path refused: "+FindingsText(findings),std::string(mat::RefusalCode(findings.front().refusal)));
         return out;
     }
-    const auto current=mat::NumberFromCurrent([&]{auto stage=PrepareMatStage(mi,parent,CurrentMatricesOf(in.active,parent));stage.choice.reset();return stage;}());
+    const auto current=mat::NumberFromCurrent([&]{auto stage=PrepareMatStage(mi,parent,CurrentMatricesOf(in.active,parent),in.mat_line_policy);stage.choice.reset();return stage;}());
     mi.stage.choice=numbering.candidates[0].choice;
     mi.choice_from_paper=true;
 
@@ -2630,9 +2666,24 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     // before, which can end on the sheet or on the size of the range).
     const auto ends_on_the_ranges=[](const Proposal& p){return EndsOnTheRanges(p);};
     bool ended_on_the_ranges=false;
+    // The lines offered (MatLinePolicy::offer): the search below runs with the tilt offered and the other two lines still ending a run, and the
+    // runs that ended on the bottom cut or on the right edge are kept here (the share, how the range was decided, its base), each once. They
+    // are run once more with those lines offered only when the search leaves no candidate (the end of this function).
+    std::vector<LineRun> ended_on_a_line;
+    const auto ends_on_a_line=[](const Proposal& p){
+        if(p.candidate || p.refusals.empty() || p.refusals.front()!=Refusal::mat_refused)return false;
+        const auto reason=p.refusal_reason.find(Refusal::mat_refused);
+        return reason!=p.refusal_reason.end() && (reason->second==mat::RefusalCode(mat::Refusal::bottom_cut_exceeded) ||
+            reason->second==mat::RefusalCode(mat::Refusal::right_edge_exceeded));
+    };
     const auto ranged_rest=[&](const Inputs& run)->Proposal{
         auto p=rest(run,mi);
         if(ends_on_the_ranges(p))ended_on_the_ranges=true;
+        if(in.mat_line_policy==MatLinePolicy::offer && run.mat_line_policy!=MatLinePolicy::offer && ends_on_a_line(p)){
+            const LineRun ended{run.alignment_range_share,run.raster_anew,run.raster_anew?run.raster_anew_base:AnewBase::cameras};
+            if(std::none_of(ended_on_a_line.begin(),ended_on_a_line.end(),[&](const LineRun& x){return x.share==ended.share && x.raster_anew==ended.raster_anew && x.base==ended.base;}))
+                ended_on_a_line.push_back(ended);
+        }
         return p;
     };
     // Everything below this line for one share of the registration's ranges (`held` is `in` with that share).
@@ -2702,13 +2753,31 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     runs.run=[&](double share){
         Inputs held=in;
         held.alignment_range_share=share;
+        // The search itself does not go past the bottom cut or the right edge: a candidate inside them is looked for first.
+        if(held.mat_line_policy==MatLinePolicy::offer)held.mat_line_policy=MatLinePolicy::offer_tilt;
         ended_on_the_ranges=false;
         return at_share(held);
     };
     runs.ended_on_the_ranges=[&]{return ended_on_the_ranges;};
     runs.numbering_moved=[&]{return numbering_by_paper.has_value();};
     runs.stop_asked=[&]{return Stopped(in);};
-    return ChooseAmongShares(runs,in.alignment_range_share);
+    auto answer=ChooseAmongShares(runs,in.alignment_range_share);
+    if(in.mat_line_policy!=MatLinePolicy::offer || answer.candidate || was_stopped(answer) || ended_on_a_line.empty())return answer;
+
+    // The search left no candidate, and runs of it ended on the bottom cut or on the right edge: a calibration is not stopped for a line (the
+    // owner, 2026-12-27). Those runs are run once more with the lines offered (ChooseAmongLineRuns). When none gives a candidate, the answer
+    // is the search's own.
+    LineRuns line_runs;
+    line_runs.run=[&](const LineRun& ended){
+        Inputs again=in;
+        again.alignment_range_share=ended.share;again.raster_anew=ended.raster_anew;again.raster_anew_base=ended.base;
+        return ranged_rest(again);
+    };
+    line_runs.stop_asked=[&]{return Stopped(in);};
+    auto past_a_line=ChooseAmongLineRuns(ended_on_a_line,line_runs);
+    if(!past_a_line)return answer;
+    if(past_a_line->candidate)past_a_line->range_anew_fallback="lines:"+ended_on(answer);
+    return std::move(*past_a_line);
 }
 
 // ===== The verification =====================================================================================================

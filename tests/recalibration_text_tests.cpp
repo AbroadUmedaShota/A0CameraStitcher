@@ -847,6 +847,41 @@ void MatPath() {
         const auto edge_unmeasured = RecalibrationFindingSentence({FindingClass::unverified, "right-edge-not-confirmed", "mat-right-edge-unmeasurable"}, nullptr, &facts);
         CHECK(Has(edge_unmeasured.reason, "測れませんでした") && Has(edge_unmeasured.remedy, "使うかどうかを決めてください"));
         for (const auto& s : {edge_short, edge_unmeasured}) CHECK(!Has(s.reason + s.remedy, "使えません") && !Has(s.reason + s.remedy, "前の校正のまま"));
+        // The three lines offered (the owner, 2026-12-27): a calibration past a line is offered with a warning. Each warning has its own sentence with the
+        // screen's number and the line beside it, called a guide and never a line that stops; the next step says what to look at on the sample first.
+        {
+            const auto unknown_mat = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "a-reason-nobody-knows"}).reason;
+            const auto over_tilt = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "exceeded"}, nullptr, &facts);
+            CHECK(Has(over_tilt.reason, "左のカメラは 3.9°") && Has(over_tilt.reason, "目安の 3.5° を超えています") && !Has(over_tilt.reason, "右のカメラは") && !Has(over_tilt.reason, "1.2°"));
+            const auto over_both = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "exceeded"}, nullptr, &both);
+            CHECK(Has(over_both.reason, "左のカメラは 3.9°、右のカメラは 4.2°"));
+            const auto over_boundary = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "boundary"}, nullptr, &edge);
+            CHECK(Has(over_boundary.reason, "左のカメラは 3.4°") && Has(over_boundary.reason, "目安の 3.5° の境目です") && !Has(over_boundary.reason, "超えて") && over_boundary.reason != over_tilt.reason);
+            // The state in the reason picks the cameras: with one camera over the line, the sentence of the boundary names none and gives no number.
+            const auto no_boundary = RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "boundary"}, nullptr, &facts);
+            CHECK(!Has(no_boundary.reason, "3.9°") && Has(no_boundary.reason, "境目です"));
+            const auto over_bottom = RecalibrationFindingSentence({FindingClass::unverified, "bottom-cut-over-line", "3.9"}, nullptr, &facts);
+            CHECK(Has(over_bottom.reason, "3.9 cm 上で終わります") && Has(over_bottom.reason, "目安は 3.5 cm まで") && Has(over_bottom.remedy, "見本の下の端"));
+            const auto over_right = RecalibrationFindingSentence({FindingClass::unverified, "right-edge-over-line", "3.3"}, nullptr, &facts);
+            CHECK(Has(over_right.reason, "3.3 mm") && Has(over_right.reason, "目安は 3 mm まで") && Has(over_right.remedy, "見本の右の端"));
+            std::set<std::string> over_reasons;
+            for (const auto& s : {over_tilt, over_both, over_boundary, no_boundary, over_bottom, over_right}) {
+                CHECK(MatFree(s.reason) && MatFree(s.remedy) && s.reason != unknown.reason && s.reason != unknown_mat);
+                CHECK(!Has(s.reason + s.remedy, "止める線") && !Has(s.reason + s.remedy, "使えません") && !Has(s.reason + s.remedy, "前の校正のまま"));
+                CHECK(Has(s.remedy, "使うかどうかを決めてください"));
+                over_reasons.insert(s.reason);
+            }
+            CHECK(over_reasons.size() == 6);
+            for (const auto& s : {over_tilt, over_boundary, over_bottom}) CHECK(Has(s.remedy, "図面を外して、マットだけの撮影（1/2）からやり直してください"));
+            // Without the screen's facts the same words come, without a number.
+            for (const auto& bare : {RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "exceeded"}), RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "boundary"}),
+                     RecalibrationFindingSentence({FindingClass::unverified, "bottom-cut-over-line", "4.2"}), RecalibrationFindingSentence({FindingClass::unverified, "right-edge-over-line", "3.2"})})
+                CHECK(!bare.reason.empty() && !bare.remedy.empty() && bare.reason != unknown.reason && bare.reason != unknown_mat && MatFree(bare.reason) && MatFree(bare.remedy) && !Has(bare.reason, "カメラは") && !Has(bare.reason, " cm") && !Has(bare.reason, " mm"));
+            // The alias of the body on a side follows the word of the side, as in the sentences of a tilt that stops.
+            auto noted = facts;
+            noted.side_notes = {"（CAM-B）", "（CAM-A）"};
+            CHECK(Has(RecalibrationFindingSentence({FindingClass::unverified, "tilt-over-line", "exceeded"}, nullptr, &noted).reason, "左のカメラ（CAM-B）は 3.9°"));
+        }
         // #470: what a calibration is offered with instead of being stopped. Each sentence says what was not confirmed and leaves the decision to the
         // person on the sample; none says that the calibration cannot be used, and the number that the finding carries is in the sentence.
         {

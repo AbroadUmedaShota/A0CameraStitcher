@@ -374,7 +374,7 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         std::string number;
         if(numbers && display->mat_lines.bottom_cut_state!=Shown::not_looked && std::isfinite(display->mat_lines.bottom_cut_mm))
             number="（"+Q(display->mat_lines.bottom_cut_mm/10.0,Unit::cm)+"。止める線は "+Q(display->mat_lines.lines.bottom_cut_mm/10.0,Unit::cm)+"）";
-        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
+        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"2 台のカメラが図面の下の端まで写すように位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-right-edge-unmeasurable")return {"合成の範囲の右の端を、マットの方眼から測れませんでした",d::RestartFromMat()};
     if(r=="mat-right-edge-too-few-nodes")return {"合成の範囲の右の端を測るための、方眼の交点が足りませんでした",d::RestartFromMat()};
@@ -468,6 +468,40 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         // The covers of the two cameras overlap by little: the calibration is offered with the registration's ranges held to a share (the reason, in percent).
         return RecalibrationSentence{"2 台のカメラの重なりが狭いので、撮るたびの自動の合わせ込みは、ずれが小さい時にだけ効きます（ふだんの幅の約 "+finding.reason+" %）",
             "見本を見て、使うかどうかを決めてください。カメラの間隔を詰めて重なりを広げ、マットだけの撮影（1/2）からやり直すと、ふだんの幅に戻ります"};
+    }
+    // Past one of the three lines of the mat path and offered all the same (the job's kTiltOverLineCode, kBottomCutOverLineCode, kRightEdgeOverLineCode).
+    // The line is called a guide ("目安") here: nothing was stopped. The next step says what to look at on the sample, then what cures it.
+    if(c=="tilt-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        const bool boundary=finding.reason=="boundary";
+        const auto parts=display && display->has_mat?d::TiltParts(*display,boundary?Shown::boundary:Shown::exceeded,notes):std::string{};
+        const auto line=Q(d::TiltLine(display),Unit::deg);
+        const std::string what=parts.empty()?"カメラの傾きが、マットに対して、":"マットに対する傾きが、"+parts+" で、";
+        return RecalibrationSentence{boundary?what+"目安の "+line+" の境目です（測り方の幅を入れると、内とは言えません）":what+"目安の "+line+" を超えています",
+            "見本の四隅と継ぎ目を見て、使うかどうかを決めてください。気になる時は、カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+    }
+    if(c=="bottom-cut-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        std::string what="合成の範囲の下の端が、最初の校正より上で終わります";
+        if(display && display->has_mat && display->mat_lines.bottom_cut_state!=Shown::not_looked && std::isfinite(display->mat_lines.bottom_cut_mm))
+            what="合成の範囲の下の端が、最初の校正より "+Q(display->mat_lines.bottom_cut_mm/10.0,Unit::cm)+" 上で終わります（目安は "+
+                Q(display->mat_lines.lines.bottom_cut_mm/10.0,Unit::cm)+" まで）";
+        return RecalibrationSentence{what,
+            "見本の下の端に図面が入っているかを見て、使うかどうかを決めてください。下まで入れたい時は、2 台のカメラが図面の下の端まで写すように位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+    }
+    if(c=="right-edge-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        std::string number;
+        if(display && display->has_mat && display->mat_lines.right_edge_state!=Shown::not_looked && std::isfinite(display->mat_lines.right_edge_mm))
+            number="（"+Q(std::abs(display->mat_lines.right_edge_mm),Unit::mm)+"。目安は "+Q(display->mat_lines.lines.right_edge_mm,Unit::mm)+" まで）";
+        return RecalibrationSentence{"合成の範囲の右の端が、マットの方眼のマスと合いません"+number,
+            "見本の右の端を見て、使うかどうかを決めてください。続く時は技術担当へ知らせてください"};
     }
     if(c=="right-edge-not-confirmed"){
         // The right edge of the range could not be measured on the grid of the mat; the calibration is offered and says so (#468). `reason` is the mat stage's code.

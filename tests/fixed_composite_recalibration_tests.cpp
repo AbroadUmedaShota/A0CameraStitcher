@@ -3778,6 +3778,209 @@ void MatLastStageAnew(){
     }
 }
 
+// The three lines of the mat path offered (rc::MatLinePolicy; the owner, 2026-12-27): past a line a run goes on and its report says so. Under `stop`,
+// the default, a run ends as it always did (MatRefusals and MatCameraBUp hold that side). The scenes are those of MatRefusals.
+void MatLinesOffered(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the lines offered",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const auto propose=[&](const rc::MatCandidateInputs& mi,rc::MatLinePolicy lines){
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        in.mat_line_policy=lines;
+        return rc::ProposeFromMat(in,mi,"{}");
+    };
+    const auto codes_of=[](const std::vector<mat::Finding>& findings){
+        std::string text;
+        for(const auto& f:findings)text+=(text.empty()?"":",")+std::string(mat::RefusalCode(f.refusal))+"@"+std::to_string(f.camera);
+        return text;
+    };
+    const auto refused_by=[&](const rc::Proposal& p,const char* code,const std::string& what){
+        Check(!p.candidate && p.refusals.size()==1 && p.refusals.front()==rc::Refusal::mat_refused && ReasonOf(p,rc::Refusal::mat_refused)==code,(what+": refused by "+code).c_str());
+        Check(p.mat.has_value() && p.mat->over_line.empty(),(what+": nothing is listed as offered past a line").c_str());
+    };
+    Check(rc::Inputs{}.mat_line_policy==rc::MatLinePolicy::stop && mat::Inputs{}.tilt_line_refuses,"mat lines: the default stops at the lines");
+    // The tilt: under offer_tilt and offer the stage gives its matrices, lists the tilt apart from its refusals, and the path goes on past the stage.
+    for(const auto& line:{std::pair<double,mat::Refusal>{3.70,mat::Refusal::tilt_exceeded},std::pair<double,mat::Refusal>{3.40,mat::Refusal::tilt_boundary}}){
+        const std::array<Mat,2> truth{Mul3(PanOfCamera(k,line.first),rig.before[0]),rig.before[1]};
+        const auto mi=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19},0.15);
+        const auto stopped=propose(mi,rc::MatLinePolicy::stop);
+        const std::string code(mat::RefusalCode(line.second));
+        refused_by(stopped,code.c_str(),"mat lines: A turned by "+std::to_string(line.first)+", stop");
+        for(const auto lines:{rc::MatLinePolicy::offer_tilt,rc::MatLinePolicy::offer}){
+            const std::string what="mat lines: A turned by "+std::to_string(line.first)+(lines==rc::MatLinePolicy::offer?", offer":", offer_tilt");
+            const auto p=propose(mi,lines);
+            Check(p.mat.has_value(),(what+": a report").c_str());
+            if(!p.mat)continue;
+            std::cerr<<what<<": candidate="<<p.candidate.has_value()<<" over ["<<codes_of(p.mat->over_line)<<"] "<<p.detail<<'\n';
+            Check(p.mat->stage.ok && p.mat->stage.matrices.has_value() && p.mat->stage.findings.empty(),(what+": the stage gives its matrices and refuses nothing").c_str());
+            Check(codes_of(p.mat->stage.over_line)==code+"@0",(what+": the stage lists the tilt of camera A apart").c_str());
+            Check(!p.mat->over_line.empty() && codes_of({p.mat->over_line.front()})==code+"@0",(what+": the report lists it first").c_str());
+            Check(p.mat->range_looked,(what+": the path goes on to the range").c_str());
+            Check(ReasonOf(p,rc::Refusal::mat_refused)!=code,(what+": no refusal names the tilt").c_str());
+            CheckNear(p.mat->stage.camera[0].tilt_deg,line.first,1e-7,what+": the tilt is reported");
+            // The screen is told the same numbers and states whatever the policy.
+            const auto& shown=p.display.mat_lines;const auto& before=stopped.display.mat_lines;
+            Check(shown.tilt_state==before.tilt_state && shown.tilt_deg==before.tilt_deg && shown.tilt_uncertainty_deg==before.tilt_uncertainty_deg &&
+                shown.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg,(what+": the line is shown as under stop").c_str());
+        }
+    }
+    const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+    const auto inside=propose(base,rc::MatLinePolicy::offer);
+    Check(inside.candidate.has_value() && inside.refusals.empty() && inside.mat.has_value() && inside.mat->over_line.empty() && inside.mat->stage.over_line.empty(),
+        "mat lines: a calibration inside every line lists nothing");
+    {
+        const auto same=propose(base,rc::MatLinePolicy::stop);
+        Check(same.candidate.has_value() && inside.candidate.has_value() && same.candidate->text==inside.candidate->text && same.candidate->profile_bytes==inside.candidate->profile_bytes,
+            "mat lines: inside every line the candidate is the same bytes under stop and under offer");
+    }
+    // The bottom cut: 36 mm since the first calibration. Only `offer` goes past it; the candidate is the one of the same run inside the line.
+    {
+        auto cut=base;
+        cut.root_bottom_um=raster.region_um.bottom+36000;
+        refused_by(propose(cut,rc::MatLinePolicy::stop),"mat-bottom-cut-exceeded","mat lines: 36 mm cut, stop");
+        refused_by(propose(cut,rc::MatLinePolicy::offer_tilt),"mat-bottom-cut-exceeded","mat lines: 36 mm cut, offer_tilt");
+        const auto p=propose(cut,rc::MatLinePolicy::offer);
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->findings.empty(),"mat lines: 36 mm cut, offer: the candidate is made and nothing is refused");
+        if(p.mat){
+            Check(codes_of(p.mat->over_line)=="mat-bottom-cut-exceeded@-1","mat lines: 36 mm cut, offer: the report lists the bottom cut");
+            Check(p.mat->bottom_cut_looked && p.mat->profile_looked && p.mat->creation_looked && p.mat->right_edge_looked,"mat lines: 36 mm cut, offer: the steps after the bottom cut are looked at");
+            Check(p.mat->bottom_cut_mm>35.0 && p.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded && p.display.mat_lines.bottom_cut_mm==p.mat->bottom_cut_mm,
+                "mat lines: 36 mm cut, offer: the line is shown as exceeded, with its number");
+        }
+        Check(p.candidate.has_value() && inside.candidate.has_value() && p.candidate->text==inside.candidate->text,"mat lines: 36 mm cut, offer: the candidate is the one of the run inside the line");
+    }
+    // The right edge: measured, 3.2 mm off. Only `offer` keeps the candidate; an edge that could not be measured lists nothing (it never refused).
+    {
+        auto off=base;
+        for(auto& node:off.intersections[1])node.normalised.x+=0.0032;
+        refused_by(propose(off,rc::MatLinePolicy::stop),"mat-right-edge-exceeded","mat lines: right edge 3.2 mm, stop");
+        refused_by(propose(off,rc::MatLinePolicy::offer_tilt),"mat-right-edge-exceeded","mat lines: right edge 3.2 mm, offer_tilt");
+        const auto p=propose(off,rc::MatLinePolicy::offer);
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->findings.empty(),"mat lines: right edge 3.2 mm, offer: the candidate stays and nothing is refused");
+        if(p.mat){
+            Check(codes_of(p.mat->over_line)=="mat-right-edge-exceeded@-1" || codes_of(p.mat->over_line)=="mat-right-edge-exceeded@1","mat lines: right edge 3.2 mm, offer: the report lists the right edge");
+            Check(p.mat->right_edge.measured && !p.mat->right_edge.findings.empty(),"mat lines: right edge 3.2 mm, offer: measured, and its own findings stay");
+            CheckNear(p.mat->right_edge.value_mm,3.2,0.02,"mat lines: right edge 3.2 mm, offer: the value");
+            Check(p.display.mat_lines.right_edge_state==rc::MatLineShown::exceeded,"mat lines: right edge 3.2 mm, offer: the line is shown as exceeded");
+        }
+        Check(p.candidate.has_value() && inside.candidate.has_value() && p.candidate->text==inside.candidate->text,"mat lines: right edge 3.2 mm, offer: the candidate is the one of the run inside the line");
+        auto few=base;
+        few.intersections[1].clear();
+        const auto f=propose(few,rc::MatLinePolicy::offer);
+        Check(f.candidate.has_value() && f.refusals.empty() && f.mat.has_value() && f.mat->over_line.empty() && !f.mat->right_edge.measured && !f.mat->right_edge.findings.empty(),
+            "mat lines: a right edge that could not be measured is not listed as past its line");
+        // Both at once: each is listed, the bottom cut before the right edge.
+        auto both=off;
+        both.root_bottom_um=raster.region_um.bottom+36000;
+        const auto b=propose(both,rc::MatLinePolicy::offer);
+        Check(b.candidate.has_value() && b.mat.has_value() && b.mat->over_line.size()==2 && b.mat->over_line[0].refusal==mat::Refusal::bottom_cut_exceeded &&
+            b.mat->over_line[1].refusal==mat::Refusal::right_edge_exceeded,"mat lines: the bottom cut and the right edge together are both listed");
+    }
+}
+
+// The choice among the runs that ended on the bottom cut or on the right edge (ChooseAmongLineRuns), with runs that are told what to answer.
+void MatLineRunChoice(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the runs on a line",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat line runs: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    const auto candidate=[&](bool held_back){rc::Proposal p=real;p.kept_despite_check=held_back;return p;};
+    const auto refused=[](rc::Refusal r){rc::Proposal p;p.refusals={r};return p;};
+    using Base=rc::AnewBase;
+    struct Answer {rc::LineRun run;rc::Proposal answer;};
+    struct Ran {std::optional<rc::Proposal> answer;std::vector<rc::LineRun> order;};
+    const auto same=[](const rc::LineRun& x,const rc::LineRun& y){return x.share==y.share && x.raster_anew==y.raster_anew && x.base==y.base;};
+    // `stop_at_call`: the call at which a stop is asked for (0: never). A run that is not listed gives no candidate.
+    const auto choose=[&](const std::vector<rc::LineRun>& ended,const std::vector<Answer>& answers,int stop_at_call=0){
+        Ran ran;
+        bool stop=false;
+        rc::LineRuns runs;
+        runs.run=[&](const rc::LineRun& run){
+            ran.order.push_back(run);
+            if(stop_at_call>0 && static_cast<int>(ran.order.size())>=stop_at_call){stop=true;return refused(rc::Refusal::stopped);}
+            for(const auto& answer:answers)if(same(answer.run,run))return answer.answer;
+            return refused(rc::Refusal::creation_check_failed);
+        };
+        runs.stop_asked=[&]{return stop;};
+        ran.answer=rc::ChooseAmongLineRuns(ended,runs);
+        return ran;
+    };
+    const rc::LineRun whole_anew{1.0,true,Base::cameras},whole_narrow{1.0,true,Base::right_in_sheet},whole_follow{1.0,false,Base::cameras};
+    const rc::LineRun half_anew{0.5,true,Base::cameras},half_follow{0.5,false,Base::cameras},most_follow{0.7,false,Base::cameras};
+    const auto order_is=[&](const Ran& ran,const std::vector<rc::LineRun>& expected){
+        if(ran.order.size()!=expected.size())return false;
+        for(std::size_t i=0;i<expected.size();++i)if(!same(ran.order[i],expected[i]))return false;
+        return true;
+    };
+    {   // Nothing ended on a line: nothing is run and there is no answer.
+        const auto r=choose({},{});
+        Check(!r.answer && r.order.empty(),"mat line runs: no run on a line, no answer");
+    }
+    {   // No run gives a candidate: every run is run once, and there is no answer.
+        const auto r=choose({half_anew,whole_follow,whole_anew},{});
+        Check(!r.answer && order_is(r,{whole_follow,whole_anew,half_anew}),"mat line runs: no candidate, every run once, the largest share first in the order given");
+    }
+    {   // The first checked candidate of the largest share answers; no later run is made.
+        const auto r=choose({whole_anew,whole_narrow,whole_follow,half_anew},{{whole_narrow,candidate(false)},{whole_follow,candidate(false)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && !r.answer->kept_despite_check && r.answer->alignment_range_share==1.0 && order_is(r,{whole_anew,whole_narrow}),
+            "mat line runs: the first checked candidate of the largest share answers at once");
+    }
+    {   // Within one share a checked candidate goes before a held-back one that came first.
+        const auto r=choose({whole_anew,whole_follow,half_anew},{{whole_anew,candidate(true)},{whole_follow,candidate(false)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && !r.answer->kept_despite_check && order_is(r,{whole_anew,whole_follow}),"mat line runs: a checked candidate of the same share goes before a held-back one");
+    }
+    {   // A held-back candidate of a larger share answers before a checked one of a smaller share, and the smaller share is not run.
+        const auto r=choose({half_anew,whole_anew,whole_follow},{{whole_anew,candidate(true)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && r.answer->kept_despite_check && r.answer->alignment_range_share==1.0 && order_is(r,{whole_anew,whole_follow}),
+            "mat line runs: a held-back candidate of the larger share answers, and the smaller share is not run");
+    }
+    {   // The answer carries its share.
+        const auto r=choose({half_follow,most_follow},{{half_follow,candidate(false)}});
+        Check(r.answer && r.answer->candidate && r.answer->alignment_range_share==0.5 && order_is(r,{most_follow,half_follow}),"mat line runs: the answer of a share carries the share");
+    }
+    {   // A stop is the answer at once.
+        const auto r=choose({whole_anew,whole_follow},{{whole_follow,candidate(false)}},1);
+        Check(r.answer && !r.answer->candidate && r.answer->refusals==std::vector<rc::Refusal>{rc::Refusal::stopped} && r.order.size()==1,"mat line runs: a stop is the answer at once");
+    }
+}
+
+// The search of ProposeRecalibrationFromMat with the lines offered, on rendered pictures (the scene of MatWholePath with the first calibration's range ending
+// 36 mm below this one's: every run of the search ends on the bottom cut). Under `stop` and `offer_tilt` the calibration ends there; under `offer` the run is
+// made once more past the line, and the candidate says so.
+void MatLinesInTheSearch(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    const MatRig rig("mat: the lines in the search",false,RigText(false),raster,0.5);
+    const Case c{"mat-lines-shift-30",30,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    const std::int64_t root=raster.region_um.bottom+36000;
+    for(const auto lines:{rc::MatLinePolicy::stop,rc::MatLinePolicy::offer_tilt}){
+        auto in=MakeInputs(rig.active,&image_a,&image_b);
+        in.mat_line_policy=lines;
+        const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,root);
+        Check(!p.candidate && !p.refusals.empty() && p.refusals.front()==rc::Refusal::mat_refused && ReasonOf(p,rc::Refusal::mat_refused)=="mat-bottom-cut-exceeded" &&
+            p.range_anew_fallback.rfind("lines:",0)!=0,"mat lines search: without the lines offered the calibration ends on the bottom cut");
+    }
+    auto in=MakeInputs(rig.active,&image_a,&image_b);
+    in.mat_line_policy=rc::MatLinePolicy::offer;
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,root);
+    std::cerr<<"mat lines search: candidate="<<p.candidate.has_value()<<" ready="<<p.ready<<" fallback=["<<p.range_anew_fallback<<"] refusals";
+    for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+    std::cerr<<" detail: "<<p.detail<<'\n';
+    Check(p.candidate.has_value(),"mat lines search: with the lines offered a candidate is made");
+    Check(p.range_anew_fallback=="lines:mat-refused:mat-bottom-cut-exceeded","mat lines search: the candidate says that the search ended on the bottom cut");
+    Check(p.mat.has_value() && p.mat->over_line.size()==1 && p.mat->over_line.front().refusal==mat::Refusal::bottom_cut_exceeded && p.mat->bottom_cut_mm>35.0,
+        "mat lines search: the report lists the bottom cut and its number");
+    Check(p.alignment_range_share==1.0 && p.wide_performed && p.wide.determined,"mat lines search: the ranges whole, and R1's result is kept");
+    Check(p.verification.performed,"mat lines search: the candidate past the line was checked like any other");
+    Check(p.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded,"mat lines search: the line is shown as exceeded");
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -3832,6 +4035,9 @@ int main(int argc,char** argv){
         run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
         run("mat-narrowed",MatShareChoice,"the choice among the shares of the registration's ranges");
         run("mat-last-stage",MatLastStageAnew,"the range decided anew as the last stage, after the follow run ended on the range");
+        run("mat-lines",MatLinesOffered,"the three lines of the mat path offered");
+        run("mat-lines",MatLineRunChoice,"the choice among the runs that ended on a line");
+        run("mat-lines",MatLinesInTheSearch,"the search of the mat path with the lines offered");
         run("mat-numbering",MatNumberingByPaper,"the numbering of the mat that the paper's content agrees with");
         run("mat",MatPath,"the path of the mat");
         run("photo-correction",PhotoCorrectionCarried,"the photo-correction member carried to a new revision");

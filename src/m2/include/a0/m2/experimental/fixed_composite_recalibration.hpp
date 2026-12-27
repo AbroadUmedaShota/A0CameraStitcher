@@ -73,6 +73,16 @@ enum class RasterPlacement {follow_camera_b,keep};
 //                  the first leaves no candidate, so that what is gained above and below the sheet is not lost to a right edge too far out
 //                  or to a box of too many pixels.
 enum class AnewBase {cameras,right_in_sheet};
+// What the three lines of the mat path (mat::kRecalibrationStopLines: a camera's tilt against the mat, the cut from the bottom of the drawing, the
+// right edge's mismatch) do with a calibration that is past them. The owner, 2026-12-27: past a line the calibration is offered with a warning
+// instead of being stopped. The values of the lines are not changed by this.
+//  stop        a run of the path that is past a line ends there (mat_refused), as it always did. The default of the computation.
+//  offer_tilt  the tilt does not end a run: it is listed in MatReport::over_line and the path goes on. The bottom cut and the right edge end it.
+//  offer       none of the three ends a run of ProposeFromMat: each is listed in MatReport::over_line and the candidate is made when the rest
+//              of the path holds. ProposeRecalibrationFromMat searches as with offer_tilt, and only when that search leaves no candidate does
+//              it run the runs that ended on the bottom cut or the right edge once more with the lines offered: a candidate past one of those
+//              two lines is the answer only when there is no other.
+enum class MatLinePolicy {stop,offer_tilt,offer};
 // The top of the first row and the bottom of the last row, in millimetres of the document plane, on which the two cameras' covers share a
 // band wide enough for the seam at the calibration.
 struct RangeAnewSeen {double top_mm{},bottom_mm{};};
@@ -136,6 +146,8 @@ struct Inputs {
     bool raster_anew{};
     // What the range decided anew is cut out of (read only with `raster_anew`).
     AnewBase raster_anew_base{AnewBase::cameras};
+    // What a line of the mat path does with a calibration past it. Only ProposeFromMat and ProposeRecalibrationFromMat read it.
+    MatLinePolicy mat_line_policy{MatLinePolicy::stop};
     // The share (0 < share <= 1) of the registration's ranges (the envelope of the right camera's pose and the range of the paper's surface)
     // that the range of the output and the creation check are held to on the mat path. 1: the ranges whole. The candidate's own record
     // keeps the ranges whole either way. ProposeRecalibrationFromMat lowers it by itself (kNarrowedAlignmentShares); callers leave it at 1.
@@ -281,6 +293,10 @@ struct MatReport {
     mat::Result stage;                          // the stage's whole result (its numbers are there also when it refused)
     std::array<render::Matrix3,2> before;       // CurrentMatricesOf
     std::vector<mat::Finding> findings;         // every refusal of the mat path, with its camera: the stage's, then the bottom cut's, then the right edge's
+    // What was past a line and did not end the run (Inputs::mat_line_policy): the tilt's findings with their camera (tilt_exceeded, tilt_boundary),
+    // then bottom_cut_exceeded, then right_edge_exceeded. The numbers are where they always are (the stage, bottom_cut_mm, right_edge). The job
+    // offers a candidate of such a run with one warning for each. Empty under MatLinePolicy::stop.
+    std::vector<mat::Finding> over_line;
     bool range_looked{},bottom_cut_looked{},profile_looked{},creation_looked{},right_edge_looked{};
     // The bottom edge of the root revision's raster less that of the new raster, mm (what is given up at the bottom since the first calibration); 0 when
     // the new raster ends below the root's.
@@ -453,6 +469,8 @@ struct Proposal {
     // refusal that ended each run before it, joined by '|' (no sentence, no path). Empty otherwise.
     // The other way round as well: when the range that follows the revision before could not be made and the range was then decided anew as
     // the last stage, it begins with "follow:" and the code of the refusal that ended the run with the revision's range.
+    // And when the search left no candidate and this proposal is one of a run past the bottom cut or the right edge line that was run once more
+    // with the lines offered (MatLinePolicy::offer): "lines:" and the code of the refusal that the search ended on.
     std::string range_anew_fallback;
     // Below 1 when ProposeRecalibrationFromMat had to hold the registration's ranges to that share of themselves for the range of the output
     // and the creation check to hold (Inputs::alignment_range_share): the covers of the two cameras overlap by too little for the seam to stay
@@ -496,6 +514,25 @@ struct ShareRuns {
     std::function<bool()> stop_asked;
 };
 [[nodiscard]] Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share);
+
+// A run of the mat path inside ProposeRecalibrationFromMat's search that ended on the bottom cut or on the right edge line while those lines
+// still ended a run: the share of the registration's ranges, how the range was decided, and its base (read with `raster_anew` only).
+struct LineRun {
+    double share{1.0};
+    bool raster_anew{};
+    AnewBase base{AnewBase::cameras};
+};
+struct LineRuns {
+    // The run once more, with the lines offered (MatLinePolicy::offer).
+    std::function<Proposal(const LineRun&)> run;
+    // Whether a stop was asked for.
+    std::function<bool()> stop_asked;
+};
+// The choice among the runs that ended on a line, made only when the search left no candidate (MatLinePolicy::offer): each is run once more,
+// the largest share first and, within a share, in the order given. Within one share a checked candidate goes before one that is held back
+// after its check (Proposal::kept_despite_check); the first share that gives a candidate answers, and no smaller share is run after it. A
+// run that was stopped is the answer at once. Empty: no run gave a candidate. The answer carries its share (Proposal::alignment_range_share).
+[[nodiscard]] std::optional<Proposal> ChooseAmongLineRuns(std::vector<LineRun> ended,const LineRuns& runs);
 
 // The lower-level reason of a refusal (see Proposal::refusal_reason), or empty.
 [[nodiscard]] inline std::string RefusalReasonOf(const Proposal& proposal,Refusal refusal){

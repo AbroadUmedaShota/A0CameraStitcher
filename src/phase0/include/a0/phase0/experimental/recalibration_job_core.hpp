@@ -101,8 +101,10 @@ enum class LineNotMetPolicy {reject,allow_with_warning};
 // What a finding that says "checked and it looked wrong" or "the check did not work" means when a candidate was made (the owner, 2026-12-25:
 // a calibration is not stopped outright; it is offered with what was found, for the person to decide on the sample). `reject` gives the
 // earlier behaviour (never confirmed). The findings that it covers are those of OfferedWhenFoundWrong: the check of the new profile and the
-// sample's estimate and seam gate. A job that could not make a candidate or a sample, a record that cannot be read, and the stop lines of
-// the mat stage (the tilt, the bottom cut, the right edge) are not among them.
+// sample's estimate and seam gate. A job that could not make a candidate or a sample and a record that cannot be read are not among them.
+// The three lines of the mat stage (the tilt, the bottom cut, the right edge) follow the same policy by another road (the owner, 2026-12-27):
+// under offer_with_warning the job asks the computation to offer a calibration past them (rc::MatLinePolicy::offer) and says each with its own
+// finding (kTiltOverLineCode, kBottomCutOverLineCode, kRightEdgeOverLineCode); under `reject` the computation stops at them as before.
 enum class FoundWrongPolicy {reject,offer_with_warning};
 [[nodiscard]] inline bool OfferedWhenFoundWrong(std::string_view code){
     for(const char* offered:{"reestimate-not-verified","reestimate-out-of-range","reestimate-doubtful","sample-estimate-doubtful","sample-estimate-out-of-envelope","gate-not-run",
@@ -125,8 +127,19 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
 // Finding code (class unverified) of a candidate of the mat path whose right edge the grid of the mat could not measure (the grid does not reach the
 // edge, or the measurement's error is over its line). `reason` is the mat stage's code (mat-right-edge-too-few-nodes, mat-right-edge-unmeasurable).
-// The candidate is offered with the warning (#468). A right edge that was measured and is over its line is not this: it stops the candidate (mat-refused).
+// The candidate is offered with the warning (#468). A right edge that was measured and is over its line is not this: it is kRightEdgeOverLineCode when the
+// lines are offered, and stops the candidate (mat-refused) when they are not.
 inline constexpr std::string_view kRightEdgeNotConfirmedCode="right-edge-not-confirmed";
+// Finding codes (class unverified) of a candidate of the mat path that is past one of the three lines and is offered all the same (rc::MatLinePolicy::offer;
+// rc::MatReport::over_line). None begins with "mat-": those are the codes of a refusal of the stage.
+//  tilt-over-line        a camera's tilt against the mat. The reason is `exceeded` or `boundary` (one finding for each state that a camera is in).
+//  bottom-cut-over-line  what is given up at the bottom since the first calibration. The reason is the cut in cm, one decimal.
+//  right-edge-over-line  the right edge's mismatch against the grid of the mat. The reason is the mismatch in mm, one decimal.
+inline constexpr std::string_view kTiltOverLineCode="tilt-over-line";
+inline constexpr std::string_view kBottomCutOverLineCode="bottom-cut-over-line";
+inline constexpr std::string_view kRightEdgeOverLineCode="right-edge-over-line";
+inline constexpr std::string_view kTiltOverLineExceededReason="exceeded";
+inline constexpr std::string_view kTiltOverLineBoundaryReason="boundary";
 // The mat path held the registration's ranges to a share of themselves for the range and the creation check to hold (the covers of the two
 // cameras overlap by little). The reason is the share in whole percent.
 inline constexpr std::string_view kAlignmentRangeNarrowedCode="alignment-range-narrowed";
@@ -1246,6 +1259,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // A camera turned by an odd number of quarter turns, in the placement or against the revision on disk: the mat path decides the candidate's range
         // anew from what the two cameras see (#470). The path of one pair does not read it.
         in.raster_anew=mat_readings.has_value() && rc::RasterIsDecidedAnew(layout,condition_placement,request.raster,request.seam);
+        // A calibration past one of the three lines of the mat path is offered with a warning when findings of the kind "it looked wrong" are.
+        in.mat_line_policy=request.found_wrong_policy==FoundWrongPolicy::offer_with_warning?rc::MatLinePolicy::offer:rc::MatLinePolicy::stop;
         in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
         in.pair_id=out.pair_id;in.original_a_sha256=sided_shas[0];in.original_b_sha256=sided_shas[1];in.measured_at_utc=request.measured_at_utc;
         in.hash=request.hash;in.design=cr::kRegistrationDesignDraft;
@@ -1320,9 +1335,28 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             if(candidate && proposal.mat && proposal.mat->paper_shift_left_out)
                 find(FindingClass::unverified,kPaperShiftLeftOutCode.data(),std::string(rc::mat::RefusalCode(*proposal.mat->paper_shift_left_out)));
             // The right edge of the range that the grid of the mat could not measure: the candidate is offered, and says so (#468).
-            // The reason is the mat stage's own code of the first finding.
-            if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.findings.empty())
+            // The reason is the mat stage's own code of the first finding. A right edge that was measured is not this (it is inside its line, or past it: below).
+            if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.measured && !proposal.mat->right_edge.findings.empty())
                 find(FindingClass::unverified,kRightEdgeNotConfirmedCode.data(),std::string(rc::mat::RefusalCode(proposal.mat->right_edge.findings.front().refusal)));
+            // Past one of the three lines and offered all the same (rc::MatLinePolicy::offer): one warning for each, with the number that the screen shows.
+            if(proposal.mat && !proposal.mat->over_line.empty()){
+                bool exceeded=false,boundary=false,bottom=false,right=false;
+                for(const auto& over:proposal.mat->over_line){
+                    exceeded=exceeded || over.refusal==rc::mat::Refusal::tilt_exceeded;
+                    boundary=boundary || over.refusal==rc::mat::Refusal::tilt_boundary;
+                    bottom=bottom || over.refusal==rc::mat::Refusal::bottom_cut_exceeded;
+                    right=right || over.refusal==rc::mat::Refusal::right_edge_exceeded;
+                }
+                log_line(std::string("recalibration_mat_over_line tilt_exceeded=")+(exceeded?"1":"0")+" tilt_boundary="+(boundary?"1":"0")+" bottom_cut="+(bottom?"1":"0")+
+                    " right_edge="+(right?"1":"0")+" candidate="+(candidate?"1":"0"));
+                if(candidate){
+                    const auto one_decimal=[](double v){char text[32];std::snprintf(text,sizeof text,"%.1f",v);return std::string(text);};
+                    if(exceeded)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineExceededReason));
+                    if(boundary)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineBoundaryReason));
+                    if(bottom)find(FindingClass::unverified,kBottomCutOverLineCode.data(),one_decimal(proposal.mat->bottom_cut_mm/10.0));
+                    if(right)find(FindingClass::unverified,kRightEdgeOverLineCode.data(),one_decimal(std::abs(proposal.mat->right_edge.value_mm)));
+                }
+            }
             if(candidate && numbering_unconfirmed)
                 find(FindingClass::unverified,kNumberingNotConfirmedCode.data(),check_only_unmade?std::string():std::string(kNumberingNotAgreedReason));
             // The numbering was moved by whole cells on the word of the paper's content: the candidate is offered, and says so (#470).

@@ -492,9 +492,15 @@ Result Build(const Inputs& inputs) {
         }
     }
     for (std::size_t c = 0; c < 2; ++c) {
+        // A line that does not refuse still needs a tilt that is a number: one that is not finite compares as "boundary" and would pass as a warning.
+        if (!inputs.tilt_line_refuses && !std::isfinite(r.camera[c].tilt_deg)) {
+            Fail(r.findings, Refusal::invalid_input, static_cast<int>(c));
+            continue;
+        }
+        auto& listed = inputs.tilt_line_refuses ? r.findings : r.over_line;
         const LineState state = CompareTilt(r.camera[c].tilt_deg, cams[c].method_spread_deg);
-        if (state == LineState::exceeded) Fail(r.findings, Refusal::tilt_exceeded, static_cast<int>(c));
-        else if (state == LineState::boundary) Fail(r.findings, Refusal::tilt_boundary, static_cast<int>(c));
+        if (state == LineState::exceeded) Fail(listed, Refusal::tilt_exceeded, static_cast<int>(c));
+        else if (state == LineState::boundary) Fail(listed, Refusal::tilt_boundary, static_cast<int>(c));
     }
 
     // 1. the numbering

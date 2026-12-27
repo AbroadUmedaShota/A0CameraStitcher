@@ -1605,12 +1605,72 @@ void MatPairFirst(const Pair& pair) {
                 CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines));
             }
         }
+        // The three lines of the mat path offered (the owner, 2026-12-27): a candidate that the computation made past a line (MatReport::over_line) is
+        // offered with one finding for each line (class unverified, the state or the number in the reason) and never as confirmed, also when its own
+        // check came out verified. A right edge that was measured and is past its line is not said to be "not confirmed" as well.
+        {
+            using MatRefusal = rc::mat::Refusal;
+            struct Over { const char* name; std::vector<rc::mat::Finding> over; double bottom_cut_mm, right_edge_mm; bool ready; std::vector<std::pair<std::string, std::string>> said; };
+            const std::vector<Over> overs{
+                {"inside every line", {}, 12.0, 1.0, true, {}},
+                {"tilt exceeded", {{MatRefusal::tilt_exceeded, 0}}, 0.0, 0.0, true, {{"tilt-over-line", "exceeded"}}},
+                {"tilt on the boundary, both cameras", {{MatRefusal::tilt_boundary, 0}, {MatRefusal::tilt_boundary, 1}}, 0.0, 0.0, true, {{"tilt-over-line", "boundary"}}},
+                {"tilt exceeded and on the boundary", {{MatRefusal::tilt_boundary, 0}, {MatRefusal::tilt_exceeded, 1}}, 0.0, 0.0, true,
+                    {{"tilt-over-line", "exceeded"}, {"tilt-over-line", "boundary"}}},
+                {"bottom cut", {{MatRefusal::bottom_cut_exceeded, -1}}, 42.04, 0.0, true, {{"bottom-cut-over-line", "4.2"}}},
+                {"right edge", {{MatRefusal::right_edge_exceeded, -1}}, 0.0, -3.24, true, {{"right-edge-over-line", "3.2"}}},
+                {"all three, the check held back", {{MatRefusal::tilt_exceeded, 0}, {MatRefusal::bottom_cut_exceeded, -1}, {MatRefusal::right_edge_exceeded, -1}}, 51.0, 4.06, false,
+                    {{"tilt-over-line", "exceeded"}, {"bottom-cut-over-line", "5.1"}, {"right-edge-over-line", "4.1"}}},
+            };
+            for (const auto& c : overs) {
+                GridCalls calls;
+                rc::MatLinePolicy asked = rc::MatLinePolicy::stop;
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    asked = in.mat_line_policy;
+                    auto p = make(in);
+                    if (c.ready) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified; }
+                    else {
+                        p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                        p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                    }
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.mat->over_line = c.over;
+                    p.mat->bottom_cut_looked = true; p.mat->bottom_cut_mm = c.bottom_cut_mm;
+                    p.mat->right_edge_looked = true; p.mat->right_edge.measured = true; p.mat->right_edge.value_mm = c.right_edge_mm;
+                    for (const auto& over : c.over)
+                        if (over.refusal == MatRefusal::right_edge_exceeded) p.mat->right_edge.findings = {over};
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-over-line-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                CHECK(asked == rc::MatLinePolicy::offer);   // the product's policy asks the computation to offer a calibration past the lines
+                std::vector<std::pair<std::string, std::string>> said;
+                for (const auto& f : o.findings)
+                    if (f.code == "tilt-over-line" || f.code == "bottom-cut-over-line" || f.code == "right-edge-over-line") {
+                        said.emplace_back(f.code, f.reason);
+                        CHECK(f.klass == FindingClass::unverified);
+                    }
+                if (said != c.said) std::cerr << "over-line case: " << c.name << std::endl;
+                CHECK(said == c.said);
+                CHECK(o.candidate.has_value() && !HasCode(o, "right-edge-not-confirmed") && !HasCode(o, "mat-refused"));
+                if (!c.said.empty()) CHECK(o.verdict == RecalibrationVerdict::usable_unverified);   // offered, and never as confirmed
+                const bool line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& text) { return text.rfind("recalibration_mat_over_line ", 0) == 0 && text.find(" candidate=1") != std::string::npos; });
+                CHECK(line == !c.over.empty());
+                // Each finding has its own sentence on the screen: none falls to the default of the mat stage, and none calls the line one that stops.
+                for (const auto& text : o.screen_lines)
+                    CHECK(text.find("マットの方眼からの校正が成り立ちませんでした") == std::string::npos && text.find("止める線") == std::string::npos);
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+            }
+        }
         // The policy for a finding that says "checked and it looked wrong" (#470). `offer_with_warning` (the product's constant) offers the candidate that
-        // the computation kept and says so in the log; `reject` leaves no candidate, as it was before.
+        // the computation kept and says so in the log; `reject` leaves no candidate, as it was before. The lines of the mat path follow it: the
+        // computation is asked to offer a calibration past them under the first, and to stop at them under the second.
         CHECK(kRecalibrationFoundWrongPolicy == FoundWrongPolicy::offer_with_warning);
         for (const auto policy : {FoundWrongPolicy::offer_with_warning, FoundWrongPolicy::reject}) {
             GridCalls calls;
+            rc::MatLinePolicy asked = rc::MatLinePolicy::offer_tilt;
             calls.make_answer = [&](const rc::Inputs& in) {
+                asked = in.mat_line_policy;
                 auto p = make(in);
                 p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
@@ -1620,6 +1680,7 @@ void MatPairFirst(const Pair& pair) {
             auto r = MatRequest(settings, pair, mat, std::string("staging-mat-found-wrong-") + (policy == FoundWrongPolicy::reject ? "reject" : "offer"), GridComputation(Fake::ready, calls));
             r.found_wrong_policy = policy;
             const auto o = RunRecalibrationJob(r);
+            CHECK(asked == (policy == FoundWrongPolicy::offer_with_warning ? rc::MatLinePolicy::offer : rc::MatLinePolicy::stop));
             const auto doubt = std::find_if(o.findings.begin(), o.findings.end(), [](const RecalibrationFinding& f) { return f.code == "reestimate-doubtful"; });
             CHECK(doubt != o.findings.end());
             if (doubt == o.findings.end()) continue;
