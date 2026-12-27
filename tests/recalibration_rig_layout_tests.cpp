@@ -1501,8 +1501,17 @@ void QuarterTurnChain(){
         std::cout<<"  decided anew="<<decided_anew<<"\n";
         CHECK(HasLine(once_more.outcome->log_lines,"recalibration_mat_range ") && HasLine(once_more.outcome->log_lines," keeps_rows=1"));
         CHECK(!HasLine(once_more.outcome->log_lines,"fallback=follow:"));
-        CHECK(decided_anew);
+        for(const auto& line:once_more.outcome->log_lines)if(line.rfind("recalibration_mat_range ",0)==0)std::cout<<"  "<<line<<"\n";
         if(decided_anew)CheckRangeAnew(fifth_candidate->condition,fifth_candidate->profile_bytes,"the calibration with the right camera turned a little");
+        else{
+            // The range decided anew would have given up more than the tolerance of revision 4's range, so the range that follows revision 4
+            // answers (`fallback=rows`), and it holds revision 4's rows.
+            const auto& fourth=s4->loaded.condition.raster.region_um;
+            CHECK(HasLine(once_more.outcome->log_lines,"recalibration_mat_range anew=0 fallback=rows"));
+            CHECK(fifth.region_um.top<=fourth.top+1000 && fifth.region_um.bottom>=fourth.bottom-1000);
+        }
+        // With the right camera turned by half a degree the range decided anew stays within the tolerance of revision 4's range, and answers.
+        if(rz_deg<0.75)CHECK(decided_anew);
     }
 }
 

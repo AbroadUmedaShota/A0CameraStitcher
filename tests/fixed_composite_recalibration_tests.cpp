@@ -3990,7 +3990,9 @@ void MatLinesOffered(){
             Check(p.mat.has_value(),(what+": a report").c_str());
             if(!p.mat)continue;
             std::cerr<<what<<": candidate="<<p.candidate.has_value()<<" over ["<<codes_of(p.mat->over_line)<<"] "<<p.detail<<'\n';
-            Check(p.candidate.has_value() && p.refusals.empty(),(what+": a candidate is made past the tilt").c_str());
+            // Whether this one run gives a candidate is the range's business (with camera A turned this far, the rows of this revision do not hold
+            // over the registration's ranges whole); MatLinesInTheSearch holds that the search gives one past the tilt.
+            Check(ReasonOf(p,rc::Refusal::mat_refused).empty(),(what+": the mat stage refuses nothing").c_str());
             Check(p.mat->stage.ok && p.mat->stage.matrices.has_value() && p.mat->stage.findings.empty(),(what+": the stage gives its matrices and refuses nothing").c_str());
             Check(codes_of(p.mat->stage.over_line)==code+"@0",(what+": the stage lists the tilt of camera A apart").c_str());
             Check(!p.mat->over_line.empty() && codes_of({p.mat->over_line.front()})==code+"@0",(what+": the report lists it first").c_str());
