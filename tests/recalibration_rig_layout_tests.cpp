@@ -1643,7 +1643,8 @@ void ProvisionalPastTheSheet(){
     CHECK(MmOfUm(r.region_um.right)>1682.0-kPoseRangeComesInMm && MmOfUm(r.region_um.right)<=1682.1);
     CHECK(std::abs(MmOfUm(r.region_um.left)-417.5)<2.0);
     CHECK(r.region_um.top<n.raster.region_um.top && r.region_um.bottom>n.raster.region_um.bottom);
-    CHECK(MmOfUm(r.region_um.top)>=-5.7 && MmOfUm(r.region_um.bottom)<=485.7);
+    CHECK(MmOfUm(r.region_um.top)>=-5.7 && MmOfUm(r.region_um.top)<-5.6+kPoseRangeComesInMm);
+    CHECK(MmOfUm(r.region_um.bottom)<=485.7 && MmOfUm(r.region_um.bottom)>485.6-kPoseRangeComesInMm);
     // The seam is in the overlap of the swapped cameras (946 to 1146 mm).
     const double seam_mm=MmOfUm(r.region_um.left)+c.seam.column*25.4/r.dpi;
     CHECK(seam_mm>946.0 && seam_mm<1146.0);
@@ -1678,8 +1679,8 @@ void ProvisionalPastTheSheet(){
     CheckRangeAnew(d,drawn.outcome.condition->profile_bytes,"the range of the swapped edge rig from the drawing");
 }
 
-// R6, no range can be decided anew: the same rig at 720 DPI, where what the two cameras see is more pixels than one image may hold from
-// either base (1272 mm x 491 mm and 779 mm x 491 mm). The refusal of the followed range is given back as it was.
+// R6, no range can be decided anew: the same rig at 720 DPI, where what the two cameras see is larger than one image may be from either
+// base. The refusal of the followed range is given back as it was.
 void ProvisionalPastTheSheetNothingAnew(){
     std::cout<<"#470, the followed range would leave the sheet and no range can be decided anew: refused as before\n";
     using rig_turn_cases_detail::A;
@@ -1731,7 +1732,7 @@ void ProvisionalFromTheDrawingRowsUnseen(){
     // The rows are the ones that both cameras see: from where the right camera's cover begins (24.4 mm) to where the left one's ends (455.6 mm).
     CHECK(r.dpi==n.raster.dpi);
     CHECK(MmOfUm(r.region_um.top)>=24.3 && MmOfUm(r.region_um.top)<24.4+kPoseRangeComesInMm);
-    CHECK(MmOfUm(r.region_um.bottom)<=455.7 && MmOfUm(r.region_um.bottom)>455.6-kPoseRangeComesInMm);
+    CHECK(MmOfUm(r.region_um.bottom)<=455.7 && MmOfUm(r.region_um.bottom)>450.0);   // the left camera's side: no pose range comes off it
     // From 5 mm inside what the left camera sees (440 mm, seen 2.4 mm inside its sensor's side) to where the right camera's cover ends (1632 mm).
     CHECK(std::abs(MmOfUm(r.region_um.left)-447.5)<2.0);
     CHECK(MmOfUm(r.region_um.right)>1632.0-kPoseRangeComesInMm-1.0 && MmOfUm(r.region_um.right)<=1633.1);
@@ -1742,10 +1743,105 @@ void ProvisionalFromTheDrawingRowsUnseen(){
     CHECK(again.outcome.condition.has_value() && again.outcome.condition && again.outcome.condition->provisional_sha256==made.provisional_sha256);
 }
 
-// A0_RIG_LAYOUT_ONLY: when set, only the sections whose name contains it run (for running one part of this long test by hand).
+// R6, a range that follows the revision and stays inside the sheet is the one that was made before: revision 1's range ends at 1150 mm,
+// and with the bodies swapped (the right camera's cover 30 mm further right) the followed range ends at 1180 mm, inside the sheet's 1189 mm.
+// Nothing is decided anew: the left edge and the rows are revision 1's.
+void ProvisionalInsideTheSheetFollows(){
+    std::cout<<"#470, the provisional condition where the followed range stays inside the sheet: followed as before\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(B,0,A,0);
+    const auto s=MakeSettingsOfRig("inside-sheet-settings",EdgeRigText("3379.5","2455.5"),ps::Raster(975000,100000,1150000,260000,254),std::nullopt);
+    const RecalibrationJobRequest defaults;
+    const auto& n=s.loaded.condition.raster;
+    const auto made=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(made.condition.has_value() && !made.refusal.has_value());
+    if(!made.condition){std::cerr<<"  refused: "<<made.detail<<"\n";return;}
+    const auto& r=made.condition->loaded->condition.raster;
+    std::cout<<"  raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)<<" bottom="<<MmOfUm(r.region_um.bottom)<<"\n";
+    CHECK(r.dpi==n.dpi && r.region_um.left==n.region_um.left && r.region_um.top==n.region_um.top && r.region_um.bottom==n.region_um.bottom);
+    CHECK(std::abs(MmOfUm(r.region_um.right)-1180.0)<0.5);
+    CHECK(SameOutcome(made,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash)));
+}
+
+// R6, a refusal because the cameras do not cover the range is not answered by a range decided anew: A's principal point is 300 pixels above
+// B's, and revision 1's rows run from 460 to 480 mm. With the bodies swapped the left camera sees Y only to 455.6 mm, so none of those rows:
+// the carried cameras are refused as uncovered, although a range could be decided anew from what they see (the premise below). The start
+// from the drawing answers such a placement.
+void ProvisionalUncoveredStays(){
+    std::cout<<"#470, the carried cameras do not cover the range: refused as uncovered, not decided anew\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(B,0,A,0);
+    const auto s=MakeSettingsOfRig("uncovered-settings",EdgeRigText("3679.5","2155.5"),ps::Raster(1010000,460000,1185000,480000,254),std::nullopt);
+    const RecalibrationJobRequest defaults;
+    CHECK(rc::RasterMayBeDecidedAnew(defaults.raster,defaults.seam));
+    // The premise: a range can be decided anew from the carried cameras.
+    const auto swapped=EdgeRigSwapped(s);
+    const m2e::LayerTwoStrainDesignV3 layer_two{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
+    CHECK(rc::ProposeRasterAnewForCameras(s.loaded.condition,s.loaded.profile,s.profile,swapped[0],swapped[1],rc::kRasterAnewLeftMarginMm,layer_two).has_value());
+    const auto made=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    std::cout<<"  refusal_detail="<<(made.detail.empty()?"-":made.detail)<<"\n";
+    CHECK(!made.condition.has_value() && made.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::uncovered) && made.detail!="profile-over-raster");
+    CHECK(SameOutcome(made,m2e::MakeProvisionalConditionForView(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash)));
+}
+
+// R6, the start from the drawing where revision 1's left edge would have to be pulled in past the seam: A's principal point is 1000 pixels
+// right of B's. With the bodies swapped the left camera sees X from 540 to 1276 mm and the right one from 816 to 1552 mm. Revision 1's range
+// begins at 445 mm with its seam column 900 at 535 mm: the left camera first sees column 951, and with the 5 mm margin 1001 columns would go.
+// Before #470 that was the refusal "left-edge-past-seam" unless a camera was turned a quarter; now the start is made over the range decided anew.
+void ProvisionalFromTheDrawingPastTheSeam(){
+    std::cout<<"#470, the provisional condition from the drawing where the left edge would be pulled in past the seam (bodies swapped, nothing turned)\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(B,0,A,0);
+    const auto s=MakeSettingsOfRig("past-seam-settings",EdgeRigText("4679.5","2455.5"),ps::Raster(445000,100000,1185000,260000,254),std::nullopt);
+    const RecalibrationJobRequest defaults;
+    const auto& n=s.loaded.condition;
+    CHECK(!rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(n),defaults.raster,defaults.seam));
+    const auto swapped=EdgeRigSwapped(s);
+    // The premise: the left camera sees every row, but only from beyond the seam's column.
+    const auto seen=rc::RasterSeenFromTheLeftBy(n.raster,swapped[0],m2e::kProvisionalLeftMarginMm);
+    CHECK(seen.has_value() && seen && seen->removed_columns>n.seam.column && seen->removed_columns<1010);
+    const auto truth_right=StandingFurtherLeft(swapped[1],20.0);   // its cover: X from 796 to 1532 mm
+    const auto left=DrawDocument(swapped[0]),right=DrawDocument(truth_right);
+    const auto before=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,rc::RasterPlacement::follow_camera_b,
+        rc::SeamPlacement::keep_previous,kHash);
+    CHECK(before.wide_determined && !before.outcome.condition.has_value() &&
+        before.outcome.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::uncovered) && before.outcome.detail=="left-edge-past-seam");
+    const auto drawn=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    std::cout<<"  wide_determined="<<drawn.wide_determined<<" wide_reason="<<(drawn.wide_reason.empty()?"-":drawn.wide_reason)<<" left_trim_mm="<<drawn.left_trim_mm
+             <<" refusal_detail="<<(drawn.outcome.detail.empty()?"-":drawn.outcome.detail)<<"\n";
+    CHECK(drawn.wide_ran && drawn.wide_determined && drawn.outcome.condition.has_value() && !drawn.outcome.refusal.has_value());
+    if(!drawn.outcome.condition)return;
+    const auto& made=*drawn.outcome.condition;
+    const auto& c=made.loaded->condition;
+    const auto& r=c.raster;
+    std::cout<<"  raster mm left="<<MmOfUm(r.region_um.left)<<" top="<<MmOfUm(r.region_um.top)<<" right="<<MmOfUm(r.region_um.right)<<" bottom="<<MmOfUm(r.region_um.bottom)
+             <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" seam_column="<<c.seam.column<<"\n";
+    CHECK(made.parent_sha256==s.loaded.file_sha256 && m2e::PlacementOfCondition(c)==layout && c.seam.origin==m2e::FixedSeamOrigin::band_center_provisional);
+    CHECK(CameraGapMm(made.loaded->profile.parameters.camera_b.document_to_image,truth_right.document_to_image,kEdgeRigOverlapPoints)<1.0);
+    // From 5 mm inside what the left camera sees (540 mm, seen 2.4 mm inside its sensor's side) to where the right camera's cover ends
+    // (1532 mm), and the seam in the overlap of the two (796 to 1276 mm).
+    CHECK(r.dpi==n.raster.dpi && std::abs(MmOfUm(r.region_um.left)-547.5)<2.0);
+    CHECK(MmOfUm(r.region_um.right)>1532.0-kPoseRangeComesInMm-1.0 && MmOfUm(r.region_um.right)<=1533.1);
+    const double seam_mm=MmOfUm(r.region_um.left)+c.seam.column*25.4/r.dpi;
+    CHECK(seam_mm>796.0 && seam_mm<1276.0);
+    // The left edge moved in from revision 1's by what the result says.
+    CHECK(drawn.left_trim_mm>100.0 && std::abs(drawn.left_trim_mm-MmOfUm(r.region_um.left-n.raster.region_um.left))<1e-9);
+    CheckRangeAnew(c,made.profile_bytes,"the range of the swapped edge rig whose left camera begins beyond the seam");
+}
+
+// A0_RIG_LAYOUT_ONLY: when set, only the sections whose name contains it run (for running one part of this long test by hand). A run in
+// which it names no section fails.
 std::string only_sections;
+int sections_run=0;
 void Guard(const char* name,const std::function<void()>& section){
     if(!only_sections.empty() && !Has(name,only_sections))return;
+    ++sections_run;
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
 }
@@ -1798,6 +1894,9 @@ int main(int argc,char* argv[]){
             Guard("#470 provisional past the sheet",[]{ProvisionalPastTheSheet();});
             Guard("#470 provisional past the sheet, nothing anew",[]{ProvisionalPastTheSheetNothingAnew();});
             Guard("#470 provisional from the drawing, rows unseen",[]{ProvisionalFromTheDrawingRowsUnseen();});
+            Guard("#470 provisional inside the sheet",[]{ProvisionalInsideTheSheetFollows();});
+            Guard("#470 provisional uncovered stays",[]{ProvisionalUncoveredStays();});
+            Guard("#470 provisional from the drawing, past the seam",[]{ProvisionalFromTheDrawingPastTheSeam();});
         }
         {
             using namespace rig_turn_cases_detail;
@@ -1811,6 +1910,10 @@ int main(int argc,char* argv[]){
         }
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
+    if(!only_sections.empty()){
+        std::cout<<"A0_RIG_LAYOUT_ONLY is set: only "<<sections_run<<" sections ran, a part of this test\n";
+        if(sections_run==0){++failures;std::cerr<<"FAILED: A0_RIG_LAYOUT_ONLY names no section\n";}
+    }
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }
