@@ -1911,6 +1911,16 @@ FixedCompositeConditionV3 ConditionHeldTo(const FixedCompositeConditionV3& condi
 }
 }
 
+double EdgesGivenUpMm(const render::DocumentRegionUm& range,const render::DocumentRegionUm& than,const render::DocumentRegionUm& within){
+    // Each edge held to `within`: an edge outside it counts as the edge of `within` itself.
+    const auto low=[](std::int64_t edge,std::int64_t from,std::int64_t to){return std::clamp(edge,from,to);};
+    const std::int64_t top=low(range.top,within.top,within.bottom)-low(than.top,within.top,within.bottom);
+    const std::int64_t bottom=low(than.bottom,within.top,within.bottom)-low(range.bottom,within.top,within.bottom);
+    const std::int64_t left=low(range.left,within.left,within.right)-low(than.left,within.left,within.right);
+    const std::int64_t right=low(than.right,within.left,within.right)-low(range.right,within.left,within.right);
+    return static_cast<double>(std::max<std::int64_t>({0,top,bottom,left,right}))/1000.0;
+}
+
 std::optional<render::OutputRaster> ProposeRasterAnewForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     std::string_view profile_bytes,const render::CameraProjection& camera_a,const render::CameraProjection& camera_b,double left_margin_mm,
     const std::optional<LayerTwoStrainDesignV3>& layer_two,AnewBase base,RangeAnewSeen* seen){
@@ -2037,6 +2047,16 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
             if(!anew){Refuse(out,Refusal::creation_check_failed,"the range could not be decided anew from what the two cameras see","range-anew");return;}
             // Nothing of it is cut at the sheet's edges: where the two cameras see past the sheet, the range reaches there.
             raster=*anew;
+            if(in.raster_anew_keeps_rows){
+                // What deciding the range anew gives up of the active revision's range against following it (no picture is read for this). A following
+                // range that cannot be made gives nothing to hold the anew range against.
+                try{
+                    double cut_right=0,cut_bottom=0;
+                    const auto following=RasterInsideSheet(ProposeRasterForCameras(ranged,parent,camera_a_after,camera_b_after,in.raster,in.seam),in.active.raster,facts,
+                        cut_right,cut_bottom);
+                    report.range_anew_gives_up_mm=EdgesGivenUpMm(raster.region_um,following.region_um,in.active.raster.region_um);
+                }catch(const std::invalid_argument&){}
+            }
         }else raster=RasterInsideSheet(ProposeRasterForCameras(ranged,parent,camera_a_after,camera_b_after,in.raster,in.seam),in.active.raster,facts,
             out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
         out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
@@ -2510,6 +2530,109 @@ Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share){
     return whole;
 }
 
+namespace {
+// The code that a run of the path ended on, for Proposal::range_anew_fallback: the first refusal's code, and its lower-level reason after a colon.
+std::string EndedOn(const Proposal& p){
+    if(p.refusals.empty())return std::string("no-candidate");
+    std::string code(RefusalCode(p.refusals.front()));
+    if(const auto reason=p.refusal_reason.find(p.refusals.front());reason!=p.refusal_reason.end() && !reason->second.empty())code+=":"+reason->second;
+    return code;
+}
+}
+
+// How the range of the output is decided for one share of the registration's ranges: which runs of the path are made, in which order, and which
+// answers. The runs are given (RangeRuns), so that the choice can be told apart from the path itself.
+Proposal ChooseAmongRanges(const RangeRuns& runs,const Inputs& held){
+    const auto ended_on=[](const Proposal& p){return EndedOn(p);};
+    const auto was_stopped=[&](const Proposal& p){
+        return runs.stop_asked() || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
+    };
+    // A candidate that the rule before #470 dropped after its check (Proposal::kept_despite_check), and one that it kept. Where the path is run
+    // more than once, a run that gives the second kind is the answer as it always was; the first kind is held back and is the answer only when
+    // no later run gives the second (it used to end with no candidate there).
+    const auto weak=[](const Proposal& p){return HeldBackCandidate(p);};
+    const auto strong=[](const Proposal& p){return CheckedCandidate(p);};
+    std::optional<Proposal> kept;
+    const auto keep=[&](const Proposal& p,const std::string& fallback){
+        if(!weak(p) || kept)return;
+        kept=p;kept->range_anew_fallback=fallback;
+    };
+    if(!held.raster_anew){
+        // The range that follows the revision before. A revision whose range was decided anew holds every row that the cameras could give
+        // then, so a camera that has moved a little since cannot follow it: when this run ends without a candidate on the range itself (not
+        // on the mat, the estimate or a stop), the range is decided anew as the last stage (#470), from the two bases in turn. A candidate of
+        // that stage passed the same checks as any other; when it gives none either, the refusal of the first run is the answer.
+        auto follow=runs.run(held);
+        const auto on_the_range=[](const Proposal& p){
+            if(p.refusals.empty())return false;
+            switch(p.refusals.front()){
+                case Refusal::band_uncovered: case Refusal::range_collapsed: case Refusal::raster_too_large:
+                case Refusal::raster_outside_sheet: case Refusal::creation_check_failed: return true;
+                default: return false;
+            }
+        };
+        if(follow.candidate || was_stopped(follow) || !on_the_range(follow) || !RasterMayBeDecidedAnew(held.raster,held.seam))return follow;
+        std::string fallback="follow:"+ended_on(follow);
+        for(const AnewBase base:{AnewBase::cameras,AnewBase::right_in_sheet}){
+            Inputs last=held;
+            last.raster_anew=true;last.raster_anew_base=base;
+            auto anew=runs.run(last);
+            if(strong(anew) || was_stopped(anew)){anew.range_anew_fallback=fallback;return anew;}
+            keep(anew,fallback);
+            fallback+="|"+ended_on(anew);
+        }
+        if(kept)return std::move(*kept);
+        follow.range_anew_fallback=fallback;
+        return follow;
+    }
+
+    // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
+    // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
+    // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
+    // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
+    // base of too many pixels, does not cost what was gained above and below the sheet.
+    const auto goes_on=[&](const Proposal& p){return !strong(p) && !was_stopped(p) && p.mat && p.mat->range_anew;};
+    // How much of the active revision's range the candidate `p` gives up against the candidate `than` (EdgesGivenUpMm on the two ranges).
+    const auto gives_up_against=[&](const Proposal& p,const Proposal& than){
+        return EdgesGivenUpMm(p.candidate->condition.raster.region_um,than.candidate->condition.raster.region_um,held.active.raster.region_um);
+    };
+    auto anew=runs.run(held);
+    if(!goes_on(anew)){
+        // A checked candidate of a range decided anew that, by the path's own measure, ends inside the range that follows the revision (within the
+        // revision's range) by more than the tolerance: the following run is asked as well (Inputs::raster_anew_keeps_rows), and answers when it is
+        // checked and its range really keeps more than the tolerance of what the anew one gives up. Deciding the range anew does not cost a
+        // calibration what following the revision would have kept.
+        if(!held.raster_anew_keeps_rows || !strong(anew) || !anew.mat || !(anew.mat->range_anew_gives_up_mm>kRangeAnewGivesUpToleranceMm))return anew;
+        Inputs follow=held;
+        follow.raster_anew=false;
+        auto following=runs.run(follow);
+        if(was_stopped(following))return following;
+        if(strong(following) && gives_up_against(anew,following)>kRangeAnewGivesUpToleranceMm){following.range_anew_fallback="rows";return following;}
+        return anew;
+    }
+    keep(anew,std::string());
+    std::string fallback=ended_on(anew);
+    if(held.raster_anew_base==AnewBase::cameras){
+        Inputs narrower=held;
+        narrower.raster_anew_base=AnewBase::right_in_sheet;
+        auto second=runs.run(narrower);
+        if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
+        keep(second,fallback);
+        fallback+="|"+ended_on(second);
+    }
+    Inputs follow=held;
+    follow.raster_anew=false;
+    auto again=runs.run(follow);
+    again.range_anew_fallback=fallback;
+    if(kept && !strong(again) && !was_stopped(again)){
+        // Two candidates that are both held back after their check: the one of the range decided anew answers, unless it gives up more than the
+        // tolerance of the revision's range against the following one (Inputs::raster_anew_keeps_rows).
+        if(held.raster_anew_keeps_rows && weak(again) && gives_up_against(*kept,again)>kRangeAnewGivesUpToleranceMm){again.range_anew_fallback="rows";return again;}
+        return std::move(*kept);
+    }
+    return again;
+}
+
 std::optional<Proposal> ChooseAmongLineRuns(std::vector<LineRun> ended,const LineRuns& runs){
     const auto was_stopped=[&](const Proposal& p){
         return runs.stop_asked() || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
@@ -2647,20 +2770,10 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         JudgeMatCheck(second,shift,run.active.registration.limits);
         return second;
     };
-    const auto ended_on=[](const Proposal& p){
-        if(p.refusals.empty())return std::string("no-candidate");
-        std::string code(RefusalCode(p.refusals.front()));
-        if(const auto reason=p.refusal_reason.find(p.refusals.front());reason!=p.refusal_reason.end() && !reason->second.empty())code+=":"+reason->second;
-        return code;
-    };
+    const auto ended_on=[](const Proposal& p){return EndedOn(p);};
     const auto was_stopped=[&](const Proposal& p){
         return Stopped(in) || std::find(p.refusals.begin(),p.refusals.end(),Refusal::stopped)!=p.refusals.end();
     };
-    // A candidate that the rule before #470 dropped after its check (Proposal::kept_despite_check), and one that it kept. Where the path is run
-    // more than once, a run that gives the second kind is the answer as it always was; the first kind is held back and is the answer only when
-    // no later run gives the second (it used to end with no candidate there).
-    const auto weak=[](const Proposal& p){return HeldBackCandidate(p);};
-    const auto strong=[](const Proposal& p){return CheckedCandidate(p);};
     // Whether a run of the path ended because the range of the output or the creation check could not hold over the registration's ranges,
     // also when a later run of the same share ended on something else (a camera turned a quarter ends with the run that follows the revision
     // before, which can end on the sheet or on the size of the range).
@@ -2686,67 +2799,11 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         }
         return p;
     };
-    // Everything below this line for one share of the registration's ranges (`held` is `in` with that share).
-    const auto at_share=[&](const Inputs& held)->Proposal{
-    std::optional<Proposal> kept;
-    const auto keep=[&](const Proposal& p,const std::string& fallback){
-        if(!weak(p) || kept)return;
-        kept=p;kept->range_anew_fallback=fallback;
-    };
-    if(!held.raster_anew){
-        // The range that follows the revision before. A revision whose range was decided anew holds every row that the cameras could give
-        // then, so a camera that has moved a little since cannot follow it: when this run ends without a candidate on the range itself (not
-        // on the mat, the estimate or a stop), the range is decided anew as the last stage (#470), from the two bases in turn. A candidate of
-        // that stage passed the same checks as any other; when it gives none either, the refusal of the first run is the answer.
-        auto follow=ranged_rest(held);
-        const auto on_the_range=[](const Proposal& p){
-            if(p.refusals.empty())return false;
-            switch(p.refusals.front()){
-                case Refusal::band_uncovered: case Refusal::range_collapsed: case Refusal::raster_too_large:
-                case Refusal::raster_outside_sheet: case Refusal::creation_check_failed: return true;
-                default: return false;
-            }
-        };
-        if(follow.candidate || was_stopped(follow) || !on_the_range(follow) || !RasterMayBeDecidedAnew(held.raster,held.seam))return follow;
-        std::string fallback="follow:"+ended_on(follow);
-        for(const AnewBase base:{AnewBase::cameras,AnewBase::right_in_sheet}){
-            Inputs last=held;
-            last.raster_anew=true;last.raster_anew_base=base;
-            auto anew=ranged_rest(last);
-            if(strong(anew) || was_stopped(anew)){anew.range_anew_fallback=fallback;return anew;}
-            keep(anew,fallback);
-            fallback+="|"+ended_on(anew);
-        }
-        if(kept)return std::move(*kept);
-        follow.range_anew_fallback=fallback;
-        return follow;
-    }
-
-    // The range decided anew (#470). When that run leaves no candidate, the path is run again with the active revision's range, so that a
-    // calibration is never worse off than it was before the range was decided anew. Not after a stop, and not when the run ended before the
-    // range was looked at (the mat stage or the paper's shift refused: the other range would end at the same place).
-    // Between the two, the range is decided anew once more from the narrower base (AnewBase::right_in_sheet): a right edge too far out, or a
-    // base of too many pixels, does not cost what was gained above and below the sheet.
-    const auto goes_on=[&](const Proposal& p){return !strong(p) && !was_stopped(p) && p.mat && p.mat->range_anew;};
-    auto anew=ranged_rest(held);
-    if(!goes_on(anew))return anew;
-    keep(anew,std::string());
-    std::string fallback=ended_on(anew);
-    if(held.raster_anew_base==AnewBase::cameras){
-        Inputs narrower=held;
-        narrower.raster_anew_base=AnewBase::right_in_sheet;
-        auto second=ranged_rest(narrower);
-        if(!goes_on(second)){second.range_anew_fallback=fallback;return second;}
-        keep(second,fallback);
-        fallback+="|"+ended_on(second);
-    }
-    Inputs follow=held;
-    follow.raster_anew=false;
-    auto again=ranged_rest(follow);
-    again.range_anew_fallback=fallback;
-    if(kept && !strong(again) && !was_stopped(again))return std::move(*kept);
-    return again;
-    };
+    // Everything below this line for one share of the registration's ranges (`held` is `in` with that share): ChooseAmongRanges.
+    RangeRuns range_runs;
+    range_runs.run=[&](const Inputs& run){return ranged_rest(run);};
+    range_runs.stop_asked=[&]{return Stopped(in);};
+    const auto at_share=[&](const Inputs& held)->Proposal{return ChooseAmongRanges(range_runs,held);};
 
     // The choice among the shares of the registration's ranges (ChooseAmongShares): the ranges whole first, then the shares.
     ShareRuns runs;

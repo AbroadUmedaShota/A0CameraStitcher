@@ -913,21 +913,33 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
     if(!CheckPassed(o))SayRealMatRun(run);
     CHECK(CheckPassed(o));
     CheckTurnedCandidate(s,layout,*run.provisional,run.request,o);
-    // #470: with a camera turned a quarter the candidate's range is decided anew from the two new matrices, and the job's log says so; with the
-    // bodies swapped and nothing turned it is the range that follows revision 1's rows, and the log has no line of it.
+    // #470: with a camera turned a quarter the candidate's range is decided anew from the two new matrices, and the job's log says so. With the
+    // bodies swapped and nothing turned the range is asked anew as well (the owner, 2026-12-27) and held against the range that follows
+    // revision 1's rows: the log says `keeps_rows=1`, and whether the answer is the range decided anew or the following one.
     const auto& n=s.loaded.condition.raster;
     const auto& r=o.candidate->condition.raster;
     const bool anew=rc::RasterIsDecidedAnew(layout,m2e::PlacementOfCondition(s.loaded.condition),run.request.raster,run.request.seam);
     std::cout<<"  candidate raster mm left="<<static_cast<double>(r.region_um.left)/1000.0<<" top="<<static_cast<double>(r.region_um.top)/1000.0
              <<" right="<<static_cast<double>(r.region_um.right)/1000.0<<" bottom="<<static_cast<double>(r.region_um.bottom)/1000.0
              <<" px="<<r.width_pixels<<"x"<<r.height_pixels<<" anew="<<anew<<"\n";
-    CHECK(HasLine(o.log_lines,"recalibration_mat_range ")==anew);
+    CHECK(HasLine(o.log_lines,"recalibration_mat_range "));
+    CHECK(HasLine(o.log_lines," keeps_rows=1")==!anew);
     if(anew){
         CHECK(HasLine(o.log_lines,"recalibration_mat_range anew=1 fallback=-"));
         CHECK(r.dpi==n.dpi && r.region_um.top<n.region_um.top && r.region_um.bottom>n.region_um.bottom);
         CHECK(SameRaster(r,o.candidate->binding.parameters.raster));
         CheckRangeAnew(o.candidate->condition,o.candidate->profile_bytes,"the candidate of "+tag);
-    }else CHECK(r.region_um.top>=n.region_um.top && r.region_um.bottom<=n.region_um.bottom);
+    }else if(HasLine(o.log_lines,"recalibration_mat_range anew=1")){
+        // The range decided anew answered: it holds revision 1's rows (it gives up none of them against the following range beyond the tolerance)
+        // and is covered the way the creation check asks.
+        CHECK(r.dpi==n.dpi && r.region_um.top<=n.region_um.top+5000 && r.region_um.bottom>=n.region_um.bottom-5000);
+        CHECK(SameRaster(r,o.candidate->binding.parameters.raster));
+        CheckRangeAnew(o.candidate->condition,o.candidate->profile_bytes,"the candidate of "+tag);
+    }else{
+        // The following range answered (the log says why: `fallback=rows`, or the codes of the runs that left no candidate).
+        CHECK(HasLine(o.log_lines,"recalibration_mat_range anew=0 fallback=") && !HasLine(o.log_lines,"recalibration_mat_range anew=0 fallback=- "));
+        CHECK(r.region_um.top>=n.region_um.top && r.region_um.bottom<=n.region_um.bottom);
+    }
 }
 // Measured only (no value here fails a check): the same path when each camera is turned about its own centre by DrawMat's nudge (0.4 and -0.3
 // degrees), so that the cameras do not stand where the provisional condition says. On these pictures (a texture of half-millimetre cells drawn
@@ -1486,11 +1498,13 @@ void QuarterTurnChain(){
         say(rz_deg<0.75?"upright, right camera turned 0.5 deg":"upright, right camera turned 1 deg",fifth);
         CHECK(fifth_candidate->condition.revision.sequence==5 && fifth_candidate->condition.revision.parent_sha256==std::optional<std::string>(s4->loaded.file_sha256));
         CHECK(m2e::PlacementOfCondition(fifth_candidate->condition)==m2e::RigPlacement{});
-        const bool last_stage=HasLine(once_more.outcome->log_lines,"recalibration_mat_range anew=1 fallback=follow:");
-        std::cout<<"  decided anew as the last stage="<<last_stage<<"\n";
-        // Not asked to decide the range anew: without the last stage the job writes no line of the range at all.
-        CHECK(last_stage || !HasLine(once_more.outcome->log_lines,"recalibration_mat_range "));
-        if(last_stage)CheckRangeAnew(fifth_candidate->condition,fifth_candidate->profile_bytes,"the calibration with the right camera turned a little");
+        // The range is asked anew in every placement (the owner, 2026-12-27): the job writes the line of the range, with `keeps_rows=1` because no
+        // camera is turned a quarter, and the range decided anew answers at once (it used to come only as the last stage, after the follow run).
+        const bool decided_anew=HasLine(once_more.outcome->log_lines,"recalibration_mat_range anew=1");
+        std::cout<<"  decided anew="<<decided_anew<<"\n";
+        CHECK(HasLine(once_more.outcome->log_lines,"recalibration_mat_range ") && HasLine(once_more.outcome->log_lines," keeps_rows=1"));
+        CHECK(!HasLine(once_more.outcome->log_lines,"fallback=follow:"));
+        if(decided_anew)CheckRangeAnew(fifth_candidate->condition,fifth_candidate->profile_bytes,"the calibration with the right camera turned a little");
     }
 }
 

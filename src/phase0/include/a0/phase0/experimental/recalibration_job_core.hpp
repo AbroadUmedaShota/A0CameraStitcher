@@ -1256,9 +1256,14 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // The candidate's parent is the revision on disk (its hash); the profile and the record that are drawn with are the provisional ones when the placement is not the condition's.
         in.active=drawn_condition;in.active_sha256=active->file_sha256;in.profile_bytes=drawn_profile;
         in.seam=request.seam;in.raster=request.raster;
-        // A camera turned by an odd number of quarter turns, in the placement or against the revision on disk: the mat path decides the candidate's range
-        // anew from what the two cameras see (#470). The path of one pair does not read it.
-        in.raster_anew=mat_readings.has_value() && rc::RasterIsDecidedAnew(layout,condition_placement,request.raster,request.seam);
+        // The mat path decides the candidate's range anew from what the two cameras see (#470) whenever the placement rules are the calibration's own,
+        // in every placement of the cameras (the owner, 2026-12-27). The path of one pair does not read it.
+        //  - A camera turned by an odd number of quarter turns, in the placement or against the revision on disk: as before (the rows of the revision
+        //    before cannot follow a range of another shape).
+        //  - Every other placement: the same runs, and the range decided anew is held against the range that follows the revision, so that deciding
+        //    it anew never costs a calibration what following would have kept (rc::Inputs::raster_anew_keeps_rows).
+        in.raster_anew=mat_readings.has_value() && rc::RasterMayBeDecidedAnew(request.raster,request.seam);
+        in.raster_anew_keeps_rows=in.raster_anew && !rc::RasterIsDecidedAnew(layout,condition_placement,request.raster,request.seam);
         // A calibration past one of the three lines of the mat path is offered with a warning when findings of the kind "it looked wrong" are.
         in.mat_line_policy=request.found_wrong_policy==FoundWrongPolicy::offer_with_warning?rc::MatLinePolicy::offer:rc::MatLinePolicy::stop;
         in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
@@ -1284,7 +1289,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             const bool anew=proposal.mat && proposal.mat->range_anew;
             log_line(std::string("recalibration_mat_range anew=")+(anew?"1":"0")+" fallback="+
                 (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback)+" base="+
-                (!anew?"-":proposal.mat->range_anew_base==rc::AnewBase::cameras?"cameras":"right-in-sheet"));
+                (!anew?"-":proposal.mat->range_anew_base==rc::AnewBase::cameras?"cameras":"right-in-sheet")+
+                (in.raster_anew_keeps_rows?std::string(" keeps_rows=1 gives_up_mm=")+Num(proposal.mat?proposal.mat->range_anew_gives_up_mm:0.0):std::string()));
             if(anew && proposal.mat->range_anew_seen && proposal.candidate){
                 const auto& region=proposal.candidate->condition.raster.region_um;
                 log_line("recalibration_mat_range_rows seen_top_mm="+Num(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+

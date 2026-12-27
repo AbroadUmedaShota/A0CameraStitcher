@@ -3778,6 +3778,153 @@ void MatLastStageAnew(){
     }
 }
 
+// #470: how the range is decided for one share (ChooseAmongRanges), with runs that are told what to answer, and the measure that holds a range decided
+// anew against the range that follows the revision (EdgesGivenUpMm, Inputs::raster_anew_keeps_rows; the owner, 2026-12-27: the range is decided anew in
+// every placement, and that never costs a calibration what following the revision would have kept).
+void MatRangeChoice(){
+    using Region=render::DocumentRegionUm;
+    // The measure: how far an edge of the range lies inside the other range's edge, both held to the range of the revision; the largest of the four edges.
+    {
+        const Region within{560000,400000,740000,470000};
+        const auto at=[](std::int64_t left,std::int64_t top,std::int64_t right,std::int64_t bottom){return Region{left,top,right,bottom};};
+        CheckNear(rc::EdgesGivenUpMm(within,within,within),0.0,0,"edges given up: the same range gives nothing up");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,420000,740000,470000),within,within),20.0,0,"edges given up: 20 mm at the top");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,400000,740000,460000),within,within),10.0,0,"edges given up: 10 mm at the bottom");
+        CheckNear(rc::EdgesGivenUpMm(at(567000,400000,740000,470000),within,within),7.0,0,"edges given up: 7 mm at the left");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,400000,731000,470000),within,within),9.0,0,"edges given up: 9 mm at the right");
+        CheckNear(rc::EdgesGivenUpMm(at(567000,420000,731000,460000),within,within),20.0,0,"edges given up: the largest of the four edges");
+        CheckNear(rc::EdgesGivenUpMm(at(500000,300000,800000,600000),within,within),0.0,0,"edges given up: a range that holds more gives nothing up");
+        // What either range holds outside the revision's range does not count.
+        CheckNear(rc::EdgesGivenUpMm(at(560000,410000,740000,470000),at(560000,380000,740000,470000),within),10.0,0,"edges given up: the other range is held to the revision's range");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,380000,740000,470000),at(560000,390000,740000,470000),within),0.0,0,"edges given up: both above the revision's top give nothing up");
+        // The other range holding less at one edge does not take away what is given up at another.
+        CheckNear(rc::EdgesGivenUpMm(at(560000,420000,740000,470000),at(560000,400000,740000,440000),within),20.0,0,"edges given up: the other range's own loss elsewhere does not count");
+        Check(rc::kRangeAnewGivesUpToleranceMm==5.0,"edges given up: the tolerance is 5 mm");
+    }
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the ranges",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat ranges: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    using Base=rc::AnewBase;
+    // A candidate over the rows from `top_mm` to `bottom_mm`. `anew`: of a run that decided the range anew, with the path's own measure `gives_up_mm`.
+    const auto candidate=[&](double top_mm,double bottom_mm,bool held_back,bool anew,double gives_up_mm=0.0){
+        rc::Proposal p=real;
+        p.kept_despite_check=held_back;
+        auto& made=p.candidate->condition.raster;
+        made.region_um.top=static_cast<std::int64_t>(top_mm*1000.0);made.region_um.bottom=static_cast<std::int64_t>(bottom_mm*1000.0);
+        if(!p.mat)p.mat.emplace();
+        p.mat->range_anew=anew;p.mat->range_anew_gives_up_mm=gives_up_mm;
+        return p;
+    };
+    const auto ended=[](rc::Refusal r,bool anew){rc::Proposal p;p.refusals={r};p.mat.emplace();p.mat->range_anew=anew;return p;};
+    struct Call {bool anew;Base base;};
+    struct Answer {bool anew;Base base;rc::Proposal answer;};
+    struct Ran {rc::Proposal answer;std::vector<Call> calls;};
+    // The answers by how the range is decided (the base is read only for a range decided anew); a run that is not listed ends on the creation check.
+    const auto choose=[&](bool asked_anew,bool keeps_rows,const std::vector<Answer>& answers,int stop_at_call=0){
+        Ran ran;
+        bool stop=false;
+        rc::RangeRuns runs;
+        runs.run=[&](const rc::Inputs& run){
+            ran.calls.push_back({run.raster_anew,run.raster_anew_base});
+            if(stop_at_call>0 && static_cast<int>(ran.calls.size())>=stop_at_call){stop=true;return ended(rc::Refusal::stopped,run.raster_anew);}
+            for(const auto& a:answers)if(a.anew==run.raster_anew && (!a.anew || a.base==run.raster_anew_base))return a.answer;
+            return ended(rc::Refusal::creation_check_failed,run.raster_anew);
+        };
+        runs.stop_asked=[&]{return stop;};
+        auto held=MakeInputs(rig.active,nullptr,nullptr);
+        held.raster_anew=asked_anew;held.raster_anew_keeps_rows=keeps_rows;
+        ran.answer=rc::ChooseAmongRanges(runs,held);
+        return ran;
+    };
+    const auto calls_are=[](const Ran& ran,const std::vector<Call>& expected){
+        if(ran.calls.size()!=expected.size())return false;
+        for(std::size_t i=0;i<expected.size();++i)
+            if(ran.calls[i].anew!=expected[i].anew || (expected[i].anew && ran.calls[i].base!=expected[i].base))return false;
+        return true;
+    };
+    const auto top_of=[](const rc::Proposal& p){return p.candidate?static_cast<double>(p.candidate->condition.raster.region_um.top)/1000.0:-1.0;};
+    const Call anew_cameras{true,Base::cameras},anew_narrow{true,Base::right_in_sheet},following{false,Base::cameras};
+    // The revision's rows are 400 to 470 mm. "whole": a range over all of them; "short": one that begins 20 mm lower.
+    const auto whole=[&](bool held_back,bool anew,double gives_up=0.0){return candidate(400,470,held_back,anew,gives_up);};
+    const auto short_top=[&](bool held_back,bool anew,double gives_up=0.0){return candidate(420,470,held_back,anew,gives_up);};
+    {   // A checked range decided anew that gives nothing up answers at once, with the flag and without it.
+        for(const bool keeps:{true,false}){
+            const auto r=choose(true,keeps,{{true,Base::cameras,whole(false,true)}});
+            Check(calls_are(r,{anew_cameras}) && r.answer.candidate.has_value() && r.answer.range_anew_fallback.empty(),"mat ranges: a checked range decided anew that gives nothing up answers at once");
+        }
+    }
+    {   // Over the tolerance by the path's measure: the following run is asked, and answers when it is checked and really keeps more.
+        const auto r=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && !r.answer.mat->range_anew,
+            "mat ranges: the following range answers when the range decided anew gives up 20 mm of the revision's rows");
+    }
+    {   // The same without the flag: the runs are those of before (the range decided anew answers at once).
+        const auto r=choose(true,false,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras}) && top_of(r.answer)==420.0 && r.answer.range_anew_fallback.empty(),"mat ranges: without the flag the range decided anew answers at once, as before");
+    }
+    {   // Exactly at the tolerance: the following run is not asked.
+        const auto r=choose(true,true,{{true,Base::cameras,candidate(405,470,false,true,5.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras}) && top_of(r.answer)==405.0,"mat ranges: 5 mm given up is inside the tolerance, and no following run is made");
+    }
+    {   // The following run is asked, and does not answer: not checked, no candidate, or its own range keeps no more than the tolerance.
+        const auto held_back=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(true,false)}});
+        Check(calls_are(held_back,{anew_cameras,following}) && top_of(held_back.answer)==420.0 && held_back.answer.range_anew_fallback.empty() && !held_back.answer.kept_despite_check,
+            "mat ranges: a held-back following candidate does not go before a checked range decided anew");
+        const auto none=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)}});
+        Check(calls_are(none,{anew_cameras,following}) && top_of(none.answer)==420.0,"mat ranges: a following run without a candidate leaves the range decided anew as the answer");
+        const auto no_better=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,candidate(417,470,false,false)}});
+        Check(calls_are(no_better,{anew_cameras,following}) && top_of(no_better.answer)==420.0,"mat ranges: a following range that keeps 3 mm more does not answer");
+        const auto stopped=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}},2);
+        Check(calls_are(stopped,{anew_cameras,following}) && !stopped.answer.candidate && stopped.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::stopped},"mat ranges: a stop during the following run is the answer");
+    }
+    {   // Held-back candidates: the one of the range decided anew answers, unless it gives up more than the tolerance against a held-back following one.
+        const std::vector<Answer> loses{{true,Base::cameras,short_top(true,true,20.0)},{false,Base::cameras,whole(true,false)}};
+        const auto r=choose(true,true,loses);
+        Check(calls_are(r,{anew_cameras,anew_narrow,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && r.answer.kept_despite_check,
+            "mat ranges: of two held-back candidates the following one answers when the range decided anew gives up 20 mm");
+        const auto before=choose(true,false,loses);
+        Check(calls_are(before,{anew_cameras,anew_narrow,following}) && top_of(before.answer)==420.0 && before.answer.range_anew_fallback.empty(),
+            "mat ranges: without the flag the held-back range decided anew answers, as before");
+        const auto same=choose(true,true,{{true,Base::cameras,whole(true,true)},{false,Base::cameras,whole(true,false)}});
+        Check(calls_are(same,{anew_cameras,anew_narrow,following}) && same.answer.mat->range_anew && same.answer.range_anew_fallback.empty(),
+            "mat ranges: of two held-back candidates over the same rows the range decided anew answers");
+        // A checked following candidate answers after a held-back range decided anew, as before, and says what the runs before it ended on.
+        const auto checked=choose(true,true,{{true,Base::cameras,whole(true,true)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(checked,{anew_cameras,anew_narrow,following}) && !checked.answer.kept_despite_check && !checked.answer.mat->range_anew &&
+            checked.answer.range_anew_fallback.rfind("no-candidate|",0)==0,"mat ranges: a checked following candidate answers after a held-back range decided anew");
+    }
+    {   // Not asked anew: the following range, and the range decided anew as the last stage only when the following run ends on the range.
+        const auto follows=choose(false,false,{{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(follows,{following}) && follows.answer.candidate.has_value() && follows.answer.range_anew_fallback.empty(),"mat ranges: not asked anew, the following range answers");
+        const auto last=choose(false,false,{{true,Base::right_in_sheet,whole(false,true)}});
+        Check(calls_are(last,{following,anew_cameras,anew_narrow}) && last.answer.candidate.has_value() && last.answer.range_anew_fallback.rfind("follow:creation-check-failed",0)==0,
+            "mat ranges: not asked anew, the range is decided anew as the last stage after the following run ended on the range");
+        const auto other=choose(false,false,{{false,Base::cameras,ended(rc::Refusal::mat_refused,false)}});
+        Check(calls_are(other,{following}) && !other.answer.candidate,"mat ranges: not asked anew, another refusal of the following run is the answer");
+    }
+    // The path's own measure is the one of the two ranges: a run with the flag says what its range decided anew gives up against the following range.
+    {
+        const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        const auto follow=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew=true;
+        const auto plain=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew_keeps_rows=true;
+        const auto measured=rc::ProposeFromMat(in,base,"{}");
+        Check(plain.mat.has_value() && plain.mat->range_anew && plain.mat->range_anew_gives_up_mm==0.0,"mat ranges: without the flag the path measures nothing against the following range");
+        Check(measured.mat.has_value() && measured.mat->range_anew,"mat ranges: with the flag the range is still asked anew");
+        std::cerr<<"mat ranges: anew candidate="<<measured.candidate.has_value()<<" follow candidate="<<follow.candidate.has_value()<<" gives up "
+            <<(measured.mat?measured.mat->range_anew_gives_up_mm:-1.0)<<" mm; "<<measured.detail<<'\n';
+        if(measured.candidate && follow.candidate && measured.mat)
+            CheckNear(measured.mat->range_anew_gives_up_mm,rc::EdgesGivenUpMm(measured.candidate->condition.raster.region_um,follow.candidate->condition.raster.region_um,
+                rig.active.condition.raster.region_um),1e-9,"mat ranges: the path's measure is the one of the two candidates' ranges");
+        if(measured.candidate && plain.candidate)
+            Check(measured.candidate->text==plain.candidate->text,"mat ranges: the flag does not change the candidate of a run");
+    }
+}
+
 // The three lines of the mat path offered (rc::MatLinePolicy; the owner, 2026-12-27): past a line a run goes on and its report says so. Under `stop`,
 // the default, a run ends as it always did (MatRefusals and MatCameraBUp hold that side). The scenes are those of MatRefusals.
 void MatLinesOffered(){
@@ -4035,6 +4182,7 @@ int main(int argc,char** argv){
         run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
         run("mat-narrowed",MatShareChoice,"the choice among the shares of the registration's ranges");
         run("mat-last-stage",MatLastStageAnew,"the range decided anew as the last stage, after the follow run ended on the range");
+        run("mat-ranges",MatRangeChoice,"the choice among the ranges of one share, and what a range decided anew gives up");
         run("mat-lines",MatLinesOffered,"the three lines of the mat path offered");
         run("mat-lines",MatLineRunChoice,"the choice among the runs that ended on a line");
         run("mat-lines",MatLinesInTheSearch,"the search of the mat path with the lines offered");

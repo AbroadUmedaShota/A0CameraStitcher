@@ -227,6 +227,21 @@ std::optional<ProvisionalOutcome> ProvisionalWithRangeAnew(const LoadedFixedComp
     return std::nullopt;
 }
 
+// ProvisionalFromCameras, and when the range that follows `base` leaves the sheet further than the revision on disk does (its refusal
+// "profile-over-raster") under the calibration's own rules, the range decided anew instead. A revision whose range was decided anew reaches
+// as far as its cameras saw; the cameras of another placement see a little further at one edge, and that is no reason to have no condition
+// (#470). Every other refusal (the covers carried from N leave a gap, a profile that cannot be made) is given back as it is: the start made
+// from the drawing answers those.
+ProvisionalOutcome ProvisionalFromCamerasOrAnew(const LoadedFixedCompositeConditionV3& in_force, const FixedCompositeConditionV3& base,
+    const FixedCompositeProfileBinding& n_profile, std::string_view in_force_profile_bytes, const RigPlacement& placement,
+    const std::array<render::CameraProjection, 2>& slots, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam,
+    const FixedCompositeSha256& hash) {
+    auto followed = ProvisionalFromCameras(in_force, base, n_profile, in_force_profile_bytes, placement, slots, raster, seam, hash);
+    if (followed.condition || followed.detail != "profile-over-raster" || !recalibration::RasterMayBeDecidedAnew(raster, seam)) return followed;
+    if (auto anew = ProvisionalWithRangeAnew(in_force, base, n_profile, in_force_profile_bytes, placement, slots, hash)) return *anew;
+    return followed;
+}
+
 }  // namespace
 
 ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
@@ -239,7 +254,7 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
 
     const auto carried = CarryToPlacement(n, in_force_profile_bytes, placement, hash);
     if (carried.refused) return *carried.refused;
-    return ProvisionalFromCameras(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
+    return ProvisionalFromCamerasOrAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
 }
 
 ProvisionalOutcome MakeProvisionalConditionForView(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
@@ -256,7 +271,7 @@ ProvisionalOutcome MakeProvisionalConditionForView(const LoadedFixedCompositeCon
         if (auto anew = ProvisionalWithRangeAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, hash))
             return *anew;
     }
-    return ProvisionalFromCameras(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
+    return ProvisionalFromCamerasOrAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement, *carried.slots, raster, seam, hash);
 }
 
 ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedCompositeConditionV3& in_force,
@@ -305,8 +320,9 @@ ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedComp
     const auto seen = recalibration::RasterSeenFromTheLeftBy(n.raster, slots[0], kProvisionalLeftMarginMm);
     if (!seen || seen->removed_columns > n.seam.column) {
         // N's range cannot be pulled in for the left camera (a range made for cameras turned a quarter, for instance, is taller and narrower
-        // than what they see now). When the range is one that is decided anew, the start is made over that range (#470).
-        if (recalibration::RasterIsDecidedAnew(placement, PlacementOfCondition(n), raster, seam)) {
+        // than what they see now; a range decided anew reaches as far as the cameras of its own placement saw). Under the calibration's own
+        // rules the start is made over the range decided anew (#470), in every placement.
+        if (recalibration::RasterMayBeDecidedAnew(raster, seam)) {
             if (auto anew = ProvisionalWithRangeAnew(in_force, n, *carried.n_profile, in_force_profile_bytes, placement,
                     std::array<render::CameraProjection, 2>{slots[0], right}, hash)) {
                 out.left_trim_mm = std::max(0.0,
@@ -321,7 +337,7 @@ ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedComp
     base.raster = seen->raster;
     base.seam.column = n.seam.column - seen->removed_columns;
 
-    out.outcome = ProvisionalFromCameras(in_force, base, *carried.n_profile, in_force_profile_bytes, placement,
+    out.outcome = ProvisionalFromCamerasOrAnew(in_force, base, *carried.n_profile, in_force_profile_bytes, placement,
         std::array<render::CameraProjection, 2>{slots[0], right}, raster, seam, hash);
     out.left_trim_mm = static_cast<double>(seen->raster.region_um.left - n.raster.region_um.left) / 1000.0;
     return out;

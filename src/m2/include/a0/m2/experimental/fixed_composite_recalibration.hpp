@@ -146,6 +146,12 @@ struct Inputs {
     bool raster_anew{};
     // What the range decided anew is cut out of (read only with `raster_anew`).
     AnewBase raster_anew_base{AnewBase::cameras};
+    // Read only with `raster_anew`: the range decided anew is held against the range that follows the active revision (the range of every
+    // calibration of this placement until now), so that deciding it anew never costs what following would have kept. The path measures how
+    // far the anew range's edges lie inside the following range's, within the active revision's range (MatReport::range_anew_gives_up_mm), and
+    // ProposeRecalibrationFromMat asks the following run as well when that is over kRangeAnewGivesUpToleranceMm (see there). The caller sets
+    // it for a placement without an odd quarter turn; a camera turned a quarter has no following range worth keeping, and runs as before.
+    bool raster_anew_keeps_rows{};
     // What a line of the mat path does with a calibration past it. Only ProposeFromMat and ProposeRecalibrationFromMat read it.
     MatLinePolicy mat_line_policy{MatLinePolicy::stop};
     // The share (0 < share <= 1) of the registration's ranges (the envelope of the right camera's pose and the range of the paper's surface)
@@ -313,6 +319,9 @@ struct MatReport {
     // With a range decided anew: the rows that both cameras see at the calibration, for the log (how much of them the range leaves out at the
     // top and at the bottom is told from these and the candidate's raster). No line reads them.
     std::optional<RangeAnewSeen> range_anew_seen;
+    // With Inputs::raster_anew_keeps_rows and a range decided anew: EdgesGivenUpMm of that range against the range that follows the active
+    // revision, within the active revision's range. 0 when the following range cannot be made, and when the flag is not set.
+    double range_anew_gives_up_mm{};
     mat::RightEdgeResult right_edge;
     std::optional<PaperShift> paper_shift;      // what ProposeFromMat was given (the paper's shift of camera 1), and with it what was done
     // The paper's shift was past its line or doubtful (the mat stage's code of it): it was left out of camera 1's matrix, which stays the one that the
@@ -469,6 +478,8 @@ struct Proposal {
     // refusal that ended each run before it, joined by '|' (no sentence, no path). Empty otherwise.
     // The other way round as well: when the range that follows the revision before could not be made and the range was then decided anew as
     // the last stage, it begins with "follow:" and the code of the refusal that ended the run with the revision's range.
+    // "rows": the range decided anew gave a candidate, and the run that follows the revision answers because the anew range gave up more of the
+    // revision's range than the tolerance (Inputs::raster_anew_keeps_rows).
     // And when the search left no candidate and this proposal is one of a run past the bottom cut or the right edge line that was run once more
     // with the lines offered (MatLinePolicy::offer): "lines:" and the code of the refusal that the search ended on.
     std::string range_anew_fallback;
@@ -514,6 +525,25 @@ struct ShareRuns {
     std::function<bool()> stop_asked;
 };
 [[nodiscard]] Proposal ChooseAmongShares(const ShareRuns& runs,double asked_share);
+
+// The runs of the mat path for one share of the registration's ranges, as ChooseAmongRanges asks for them.
+struct RangeRuns {
+    // The rest of the path with the range decided as `run` says (raster_anew, raster_anew_base); everything else of `run` is the caller's.
+    std::function<Proposal(const Inputs& run)> run;
+    // Whether a stop was asked for.
+    std::function<bool()> stop_asked;
+};
+// How the range of the output is decided for one share (`held`: the caller's inputs with that share).
+//  - Not asked anew (`held.raster_anew` false): the range that follows the revision. When that run ends on the range itself and the rules are the
+//    calibration's own, the range is decided anew as the last stage, from the two bases in turn (range_anew_fallback begins with "follow:").
+//  - Asked anew: from `held.raster_anew_base`; when that leaves no checked candidate, from the narrower base (only after AnewBase::cameras),
+//    and then the range that follows the revision. A checked candidate answers at once; one that is held back after its check
+//    (Proposal::kept_despite_check) answers only when no later run gives a checked one.
+//  - Asked anew with `held.raster_anew_keeps_rows`: a checked candidate of a range decided anew whose MatReport::range_anew_gives_up_mm is over
+//    kRangeAnewGivesUpToleranceMm does not answer at once: the run that follows the revision is asked, and answers ("rows") when it is checked
+//    and the anew candidate's range gives up more than the tolerance against its range (EdgesGivenUpMm within `held.active`'s range). Two
+//    candidates that are both held back are compared the same way. Without the flag the runs are those of the two cases above.
+[[nodiscard]] Proposal ChooseAmongRanges(const RangeRuns& runs,const Inputs& held);
 
 // A run of the mat path inside ProposeRecalibrationFromMat's search that ended on the bottom cut or on the right edge line while those lines
 // still ended a run: the share of the registration's ranges, how the range was decided, and its base (read with `raster_anew` only).
@@ -572,6 +602,13 @@ struct LineRuns {
 [[nodiscard]] render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     const render::CameraProjection& camera_a_after,const render::CameraProjection& camera_b_after,RasterPlacement placement,SeamPlacement seam);
 
+// How far a range decided anew may end inside the range that follows the active revision, at any edge and within the active revision's range,
+// before the following run is asked as well (Inputs::raster_anew_keeps_rows). A provisional value.
+inline constexpr double kRangeAnewGivesUpToleranceMm=5.0;
+// How much of `within` the range `range` gives up against the range `than`: the largest, over the four edges, of how far `range`'s edge lies
+// inside `than`'s edge, both held to `within` first (mm; 0 when no edge of `range` lies inside). What either range holds outside `within` does
+// not count: the question is what a calibration loses of the range that it had.
+[[nodiscard]] double EdgesGivenUpMm(const render::DocumentRegionUm& range,const render::DocumentRegionUm& than,const render::DocumentRegionUm& within);
 // The placement rules under which a range can be decided anew at all: the calibration's own (follow_camera_b, band_center).
 [[nodiscard]] inline bool RasterMayBeDecidedAnew(RasterPlacement raster,SeamPlacement seam){
     return raster==RasterPlacement::follow_camera_b && seam==SeamPlacement::band_center;

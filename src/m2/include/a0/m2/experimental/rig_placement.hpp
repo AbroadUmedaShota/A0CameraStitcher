@@ -443,6 +443,10 @@ struct ProvisionalOutcome {
 };
 // Throws std::invalid_argument only for a programming error: no hash provider, an invalid placement, or a placement equal to
 // PlacementOfCondition(in_force.condition) (the caller uses N itself). Every other failure is a refusal.
+// The range follows N's with the calibration's own rules. When that range leaves the sheet further than N does (a revision whose range was
+// decided anew reaches as far as its own cameras saw, and the cameras of another placement see a little further at one edge) and the rules are
+// the calibration's own (recalibration::RasterMayBeDecidedAnew), the range is decided anew from the carried cameras instead of refusing with
+// "profile-over-raster" (#470). The other refusals are as they were.
 [[nodiscard]] ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
     const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash);
 
@@ -470,9 +474,10 @@ inline constexpr double kProvisionalLeftMarginMm = 5.0;
 // edge of the range), makes the provisional condition again from the two photographs of the drawing laid on the mat (`left_picture` and
 // `right_picture` are in slot order, each in the body's own stored order): the wide search measures where the right camera is, the right
 // camera is moved by that, the left edge of the raster is pulled in until the left camera sees it, and the seam moves with the edge.
-// When N's range cannot be pulled in for the left camera and the range is one that is decided anew (recalibration::RasterIsDecidedAnew),
-// the condition is made over the range decided anew from the left camera and the moved right camera (#470); left_trim_mm is then how far
-// that range's left edge is to the right of N's (0 when it is not).
+// When N's range cannot be pulled in for the left camera, or the range that follows it leaves the sheet further than N does, and the rules
+// are the calibration's own (recalibration::RasterMayBeDecidedAnew), the condition is made over the range decided anew from the left camera
+// and the moved right camera (#470), in every placement; when the left edge could not be pulled in, left_trim_mm is how far that range's left
+// edge is to the right of N's (0 when it is not).
 // Writes nothing; the parent is still the revision on disk. Throws std::invalid_argument as MakeProvisionalCondition does, for a programming
 // error only; every other failure is a refusal in `outcome`.
 [[nodiscard]] ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedCompositeConditionV3& in_force,
