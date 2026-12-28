@@ -577,15 +577,15 @@ void ScriptedAgreement() {
     ExpectSameSaid(window, agent, "scripted, the second session after the stop");
     ExpectSameLines(window, "scripted, a stop while the estimate runs");
 
-    // 6. Another condition: its first session asks for one estimate (condition changed), from its own base pose. The tool writes the base pose of a
-    // first revision as the zero pose whatever the region is, so the other condition has a second revision (a manual adjustment) that moves it.
+    // 6. Another condition: its first session asks for one estimate (condition changed), from its own base pose. The other condition is a first
+    // revision of another region: one that no person set by hand (the tool writes the base pose of a first revision as the zero pose whatever the
+    // region is; a condition with a base pose of its own is scene 7).
     ClearBothLogs(window);
     StopBoth(window, agent);
-    const auto other = MakeSettingsWithMovedBase("agree-scripted-other", kOtherRegion);
+    const auto other = MakeSettings("agree-scripted-other", false, kOtherRegion, true);
     RemoveAll(folder);
     CopyFolder(other, folder);
     const auto other_base = BasePoseOf(folder);
-    Expect(!SamePoseBits(other_base, base), "scripted, another condition: its base pose is another one");
     Expect(StartBoth(window, agent), "scripted, another condition: both start");
     Expect(PumpBoth(window, agent, [&] { return window_script->calls.load() == 7 && agent_script->calls.load() == 7; }), "scripted, another condition: both estimate once");
     reasons_are(7, LiveFullReason::condition_reloaded, "scripted, another condition");
@@ -607,9 +607,53 @@ void ScriptedAgreement() {
     Expect(serial && BothSettled(window, agent, LivePlacementSource::auto_start, *serial), "scripted, another condition: the next session draws P");
     Expect(BothCalledOnly(window, agent, *window_script, *agent_script, 7), "scripted, another condition: the next session asks for none");
     ExpectSameLines(window, "scripted, another condition");
+
+    // 7. A condition whose position a person kept (#471): its revision in force is a manual adjustment, with a base pose of its own. Its first
+    // session asks for no estimate on either side: both draw the condition's own position and say so with the same sentence. The button works as
+    // before, and its estimate starts from the base pose that was kept.
+    ClearBothLogs(window);
+    StopBoth(window, agent);
+    const auto kept = MakeSettingsWithMovedBase("agree-scripted-kept", kOtherRegion);
+    RemoveAll(folder);
+    CopyFolder(kept, folder);
+    const auto kept_base = BasePoseOf(folder);
+    Expect(!SamePoseBits(kept_base, other_base), "scripted, kept by hand: its base pose is another one");
+    Expect(StartBoth(window, agent), "scripted, kept by hand: both start");
+    std::optional<std::uint64_t> kept_serial;
+    Expect(PumpBoth(window, agent, [&] {
+               const auto runtime = window.Runtime();
+               if (!runtime) return false;
+               const auto mine = runtime->Status().placement;
+               if (mine.source != LivePlacementSource::fixed_condition || mine.activity != LivePlacementActivity::idle) return false;
+               if (!WindowSettled(window, mine.source, mine.serial) || !AgentSettled(agent, mine.source, mine.serial)) return false;
+               kept_serial = mine.serial;
+               return true;
+           }),
+        "scripted, kept by hand: both draw the condition's own position (fixed-condition, the same serial)");
+    Expect(BothCalledOnly(window, agent, *window_script, *agent_script, 7), "scripted, kept by hand: the first session asks for no estimate on either side");
+    ExpectSameSaid(window, agent, "scripted, kept by hand");
+    {
+        const auto w = WindowSaid(window);
+        const auto a = AgentSaid(agent);
+        Expect(w.view && w.view->condition_kept_by_hand && a.view && a.view->condition_kept_by_hand, "scripted, kept by hand: both know that a person kept the position");
+        const std::string sentence = "Cは手で合わせて校正に入れた位置で描いています。自動では動かしません。映像から合わせ直す時は［自動調整］を押してください";
+        Expect(w.state.find(sentence) != std::string::npos && a.state.find(sentence) != std::string::npos,
+            "scripted, kept by hand: both say that the position is the one kept by hand and is not moved (window [" + w.state + "]; agent [" + a.state + "])");
+    }
+    ExpectSameLines(window, "scripted, kept by hand");
+    Expect(window.PressEstimate().kind == LiveEstimatePressResult::answered, "scripted, kept by hand, button: the window's button asks for an estimate");
+    Expect(agent.session.AskEstimate(AgentSerial(agent)), "scripted, kept by hand, button: the Agent's button is taken");
+    Expect(kept_serial && BothSettled(window, agent, LivePlacementSource::auto_button, *kept_serial + 1),
+        "scripted, kept by hand, button: both drew the button's estimate (auto-button, the next serial)");
+    Expect(BothCalledOnly(window, agent, *window_script, *agent_script, 8), "scripted, kept by hand, button: one estimate on each side");
+    ExpectSameSaid(window, agent, "scripted, kept by hand, button");
+    mapping_is(kept_base, 8, "scripted, kept by hand, button");
+    reasons_are(8, LiveFullReason::button, "scripted, kept by hand, button");
+    ExpectSameLines(window, "scripted, kept by hand, button");
     Expect(!window_script->hold_expired && !agent_script->hold_expired, "scripted: no hold of an entrance ran out");
     StopBoth(window, agent);
     RemoveAll(other);
+    RemoveAll(kept);
     RemoveAll(folder);
 }
 

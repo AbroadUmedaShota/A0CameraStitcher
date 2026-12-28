@@ -2510,9 +2510,11 @@ void Sources(const fs::path& root) {
         const auto begins = session_source.find("AgentHandSessionBegins(");
         CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < copy_after && copy_after < begins && begins != std::string::npos);
     }
-    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once. The one other
-    // caller is the change of the placement (#463), which begins the lanes again as a start does.
-    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 2);
+    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once. The other
+    // callers are the change of the placement (#463) and the reload of the condition after a keep (#471), which begin the lanes again as a start
+    // does.
+    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 3);
+    CHECK(Count(session_source, "if((BodiesBeingLookedFor() || base_.LiveRunning()) && !OneCameraSession())BeginLanes();") == 1);
     {
         const auto call = session_source.find("BeginLanesOrThrow();");
         const auto opened = session_source.rfind("try{", call);
