@@ -246,6 +246,10 @@ inline double MaximumSeamDisplacement(const cr::PoseModel& model,const cr::Plane
         make.sequence=current.revision.sequence+1;
         make.parent_sha256=active->file_sha256;
         orientation=current.orientation;make.raster=current.raster;make.seam_column=current.seam.column;make.seam_origin=current.seam.origin;
+        // The placement of the two bodies (#463, v4) is part of the rig's identity like the orientation: a revision that follows another
+        // keeps it. Without it a revision after a swapped placement was refused for its profile's camera order, and one after quarter
+        // turns would have been written as an unturned v3 record (#471).
+        make.placement=current.placement;
         profile_name=current.source.profile_file;
         const auto bytes=ReadSmallRegularFile(folder/current.source.profile_file,m2::kMaximumFixedCompositeProfileBytes);
         if(!bytes)return refuse("profile を読めません。作りません");
@@ -284,7 +288,7 @@ inline double MaximumSeamDisplacement(const cr::PoseModel& model,const cr::Plane
             try{
                 const auto restored=m2::ParseFixedCompositeConditionV3(*text);
                 if(restored.source.profile_file_sha256!=current.source.profile_file_sha256 || restored.source.profile_file!=current.source.profile_file ||
-                    restored.orientation!=current.orientation || restored.seam.column!=current.seam.column || restored.seam.origin!=current.seam.origin)
+                    restored.orientation!=current.orientation || restored.placement!=current.placement || restored.seam.column!=current.seam.column || restored.seam.origin!=current.seam.origin)
                     return refuse("戻す先の改訂は、有効な改訂と別の rig の識別を持っています。作りません");
                 make.policy_sha256=restored.source.policy_sha256;
                 make.registration=restored.registration;make.seam_gate=restored.seam_gate;make.revision_rules=restored.revision_rules;make.base_pose=restored.base_pose;

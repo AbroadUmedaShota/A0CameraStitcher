@@ -5,6 +5,7 @@
 #include "a0/phase0/experimental/fixed_composite_tool_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "rig_turn_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -654,6 +655,65 @@ void PhotoCorrectionByValues(){
     std::error_code ignored;fs::remove_all(root,ignored);
 }
 
+// #471: a revision that follows a record with a placement (condition v4, #463) keeps the placement. The tool did not carry it: after quarter
+// turns the next revision would have been an unturned v3 record, and after a swap it was refused for the profile's camera order.
+void PlacementIsCarried(){
+    const auto root=NewFolder("placement");
+    WriteAll(root/"wpd-registration-policy.json",Policy());
+    auto r=px::MakeFixedCompositeConditionV3File(Request(root),kHash,kNow);
+    Check(r.made,("placement, created: "+r.message).c_str());
+    const auto first=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+    CHECK(first && !first->condition.placement);
+    if(!first){std::error_code ignored;fs::remove_all(root,ignored);return;}
+    // r000002 by hand: the same condition with both bodies turned a quarter. CAM-A stays on the left, so the profile's camera order is the
+    // parent's and the profile file is the same one.
+    const auto turned=rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,1,rig_turn_cases_detail::B,1);
+    CHECK(!m2::IsMountOrientationPlacement(turned) && m2::IsSupportedPlacement(turned));
+    auto second=first->condition;
+    second.revision.sequence=2;second.revision.parent_sha256=first->file_sha256;
+    second.revision.change={};second.revision.change.kind=Kind::values;
+    second.placement=turned;second.orientation=m2::UniformMountOrientation(turned).value_or(m2::MountOrientation::normal);
+    m2::WriteFixedCompositeConditionV3(root/kRevisions,second);
+    const auto second_text=ReadAll(root/kRevisions/"r000002.json");
+    const auto with_placement=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+    CHECK(with_placement && with_placement->condition.revision.sequence==2 && with_placement->condition.placement==turned);
+    CHECK(m2::FixedCompositeConditionSchemaOf(second_text)=="a0.fixed-composite-condition.v4");
+
+    // manual adjustment: r000003 is v4 with the same placement and the same orientation.
+    auto manual=Request(root,Kind::manual_adjustment);
+    manual.entered=m2::FixedCompositeRevisionChangeV3::Entered{1,0,0};
+    r=px::MakeFixedCompositeConditionV3File(manual,kHash,kNow);
+    Check(r.made,("placement, manual: "+r.message).c_str());
+    {
+        const auto active=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+        CHECK(active && active->condition.revision.sequence==3 && active->condition.revision.change.kind==Kind::manual_adjustment);
+        CHECK(active && active->condition.placement==turned && active->condition.orientation==second.orientation);
+        CHECK(m2::FixedCompositeConditionSchemaOf(ReadAll(root/kRevisions/"r000003.json"))=="a0.fixed-composite-condition.v4");
+    }
+    // values: r000004 keeps it too.
+    WriteAll(root/"wpd-registration-policy.json",Policy(6));
+    r=px::MakeFixedCompositeConditionV3File(Request(root,Kind::values),kHash,kNow);
+    Check(r.made,("placement, values: "+r.message).c_str());
+    {
+        const auto active=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+        CHECK(active && active->condition.revision.sequence==4 && active->condition.placement==turned);
+    }
+    // rollback: to r000002 (the same placement) is made and keeps the placement; to r000001 (another placement) is refused, as another
+    // orientation is.
+    auto back=Request(root,Kind::rollback);back.restore_sequence=1;
+    r=px::MakeFixedCompositeConditionV3File(back,kHash,kNow);
+    CHECK(!r.made && Contains(r.message,"別の rig"));
+    back.restore_sequence=2;
+    r=px::MakeFixedCompositeConditionV3File(back,kHash,kNow);
+    Check(r.made,("placement, rollback: "+r.message).c_str());
+    {
+        const auto active=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+        CHECK(active && active->condition.revision.sequence==5 && active->condition.placement==turned);
+    }
+    CHECK(ReadAll(root/kRevisions/"r000002.json")==second_text);
+    std::error_code ignored;fs::remove_all(root,ignored);
+}
+
 int main(int argc,char* argv[]){
     try{
         if(argc!=2)throw std::invalid_argument("expected the shared rig profile v2 fixture folder");
@@ -662,7 +722,7 @@ int main(int argc,char* argv[]){
         draft=ReadAll(profile_path);
         if(draft.empty())throw std::runtime_error("fixture profile is missing");
         const auto step=[](const char* name){std::cerr<<"["<<name<<"]"<<std::endl;};
-        step("refusals");Refusals();step("chain");Chain();step("migration");MigrationAndLayers();step("direct");CreationCheckDirect();step("brute force");AgainstBruteForce();step("photo correction member");PhotoCorrectionByValues();
+        step("refusals");Refusals();step("chain");Chain();step("migration");MigrationAndLayers();step("direct");CreationCheckDirect();step("brute force");AgainstBruteForce();step("photo correction member");PhotoCorrectionByValues();step("placement carried");PlacementIsCarried();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
