@@ -209,6 +209,7 @@ public:
             advance.composed = std::move(tick.composed->first);
             advance.composed_purpose = tick.composed->second;
             advance.seam_view = std::move(tick.seam_view);
+            advance.remake = std::move(tick.remake);
         }
         return advance;
     }

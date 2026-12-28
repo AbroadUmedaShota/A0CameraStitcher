@@ -1831,12 +1831,13 @@ namespace wpd_agent_v3_detail {
         if (element.kind != JsonKind::string) return "a row of the result adjust is not a string";
         out.rows.push_back(element.string);
     }
-    if (!HasExactKeys(*allowed, {"step", "reset", "remake"})) return "the buttons of the result adjust are not the documented fields";
+    if (!HasExactKeys(*allowed, {"step", "reset", "remake", "keep"})) return "the buttons of the result adjust are not the documented fields";
     const JsonValue* step = Member(*allowed, "step", JsonKind::boolean);
     const JsonValue* reset = Member(*allowed, "reset", JsonKind::boolean);
     const JsonValue* remake = Member(*allowed, "remake", JsonKind::boolean);
-    if (step == nullptr || reset == nullptr || remake == nullptr) return "a button of the result adjust has the wrong type";
-    out.allowed = WpdAgentV3ResultAdjustAllowed{step->boolean, reset->boolean, remake->boolean};
+    const JsonValue* keep = Member(*allowed, "keep", JsonKind::boolean);
+    if (step == nullptr || reset == nullptr || remake == nullptr || keep == nullptr) return "a button of the result adjust has the wrong type";
+    out.allowed = WpdAgentV3ResultAdjustAllowed{step->boolean, reset->boolean, remake->boolean, keep->boolean};
     return nullptr;
 }
 

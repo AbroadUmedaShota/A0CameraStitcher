@@ -239,7 +239,9 @@ enum class WpdAgentV3SeamCropSlot { Top, Middle, Bottom };
 // answer to `calibration` (wpd_camera_agent_v3_calibration.hpp), so that a choice's action is sent back as it is.
 enum class WpdAgentV3RecalibrationAction { Open, ShootMat, ShootDrawing, Abort, Use, UseUnchecked, Retake, Quit, Leave };
 // The action of an AdjustResult press (#445): one hand step, back to no hand amount, or make the composite again from the saved photos.
-enum class WpdAgentV3ResultAdjustAction { Step, Reset, Remake };
+// Keep (#471): keep the position that the hand amount gives as the calibration (the next revision of the condition); it carries the
+// fields of Reset and Remake (no direction, no size) and sends nothing to a camera.
+enum class WpdAgentV3ResultAdjustAction { Step, Reset, Remake, Keep };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -412,7 +414,7 @@ inline constexpr std::string_view kWpdAgentV3PrepareRecordingDestinationPressNam
     "PrepareRecordingDestination";
 inline constexpr std::array<std::string_view, 9> kWpdAgentV3RecalibrationActionNames{
     "open", "shootMat", "shootDrawing", "abort", "use", "useUnchecked", "retake", "quit", "leave"};
-inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultAdjustActionNames{"step", "reset", "remake"};
+inline constexpr std::array<std::string_view, 4> kWpdAgentV3ResultAdjustActionNames{"step", "reset", "remake", "keep"};
 // The fixed press table: the seven presses of v2, the three focus presses and
 // the estimate button, added at the end so that the presses before it keep
 // their places. PrepareRecordingDestination is not in it.

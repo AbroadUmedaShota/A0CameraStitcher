@@ -1092,7 +1092,8 @@ public:
             return loaded;
         };
         b.compose_pair = [](const WpdAgentCalibrationShot&, const std::optional<m2e::LoadedFixedCompositeConditionV3>&,
-                             WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&) -> WpdAgentV3Result {
+                             WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&,
+                             std::optional<WpdAgentRemakeBasis>&) -> WpdAgentV3Result {
             throw std::logic_error("no composite is made in these scenes");
         };
         b.settings_read_folder = fs::path("unread-settings-folder");

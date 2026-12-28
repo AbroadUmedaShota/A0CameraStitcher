@@ -102,9 +102,11 @@ using WpdAgentRecalibrationBeginShot = std::function<WpdAgentRecalibrationShotBe
 // shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the
 // shot). `seam_view`: the answer to seamView of the composite (empty when no composite was saved). Given by the Agent's main, which holds the
 // capture's code; the calibration's parts do not read it. Called on the calibration's worker; it never uses a camera.
+// `remake` (#471): what the hand adjustment of the result needs of that composite (the basis that a pair capture leaves, made by the same
+// lines); empty when no composite was saved or the basis cannot be made. The desk hands it on with the composite and does not read it.
 using WpdAgentRecalibrationCompose = std::function<WpdAgentV3Result(const WpdAgentCalibrationShot& shot,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
-    std::optional<WpdAgentV3SeamView>& seam_view)>;
+    std::optional<WpdAgentV3SeamView>& seam_view, std::optional<WpdAgentRemakeBasis>& remake)>;
 
 // What a tick of the calibration gives the session.
 struct WpdAgentRecalibrationAdvance {
@@ -114,6 +116,8 @@ struct WpdAgentRecalibrationAdvance {
     std::optional<WpdAgentV3Result> composed;
     WpdAgentCapturePurpose composed_purpose{WpdAgentCapturePurpose::calibration_decided};
     std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
+    // With `composed` (#471): what the hand adjustment of that result needs (empty: it is not offered for it).
+    std::optional<WpdAgentRemakeBasis> remake;
     // A revision of the condition was written in this tick, or may have been placed by a commit that stopped after its write began (#304).
     // The session has the view of the placement read the condition again exactly then; a flow that ends without it (abandoned, refused, a
     // pair that could not be composed) leaves the condition that was read as it is.

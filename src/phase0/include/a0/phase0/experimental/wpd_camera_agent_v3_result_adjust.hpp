@@ -4,8 +4,8 @@
 // which makes the composite again from the two saved photos with a position the person moved by hand). The operation takes no field and
 // changes nothing in the Agent. The answer tells which result the rest belongs to (its run and its version), whether the adjustment is
 // offered for it, what the Agent is doing (nothing, making the composite again, or the last remake failed), the number a press must
-// send back (`adjustSerial`), the amount entered so far as a sentence, the sentences to show, and which of the three buttons (a step,
-// back to no hand amount, make the composite again) may be pressed now.
+// send back (`adjustSerial`), the amount entered so far as a sentence, the sentences to show, and which of the four buttons (a step,
+// back to no hand amount, make the composite again, keep the position as the calibration, #471) may be pressed now.
 //
 // The press (`AdjustResult`) and the version of a result (`revision`) are not here: their fields are in wpd_camera_agent_protocol_v3.hpp,
 // which this header builds on and does not change. Like the v3 header, this one only reads and writes bytes: the sentences are made by
@@ -47,6 +47,8 @@ struct WpdAgentV3ResultAdjustAllowed {
     bool step{false};
     bool reset{false};
     bool remake{false};
+    // #471: the position that the hand amount gives may be kept as the calibration (the press AdjustResult with the action keep).
+    bool keep{false};
     friend bool operator==(const WpdAgentV3ResultAdjustAllowed&, const WpdAgentV3ResultAdjustAllowed&) = default;
 };
 
@@ -82,7 +84,7 @@ struct WpdAgentV3ResultAdjust {
         if (*answer.revision < 1U || *answer.revision > kWpdAgentV3MaxResultRevision) return "the version of the answer is out of range";
     }
     if (WpdAgentV3ResultAdjustStatusName(answer.status).empty()) return "the status of the answer is unknown";
-    const bool nothing_allowed = !answer.allowed.step && !answer.allowed.reset && !answer.allowed.remake;
+    const bool nothing_allowed = !answer.allowed.step && !answer.allowed.reset && !answer.allowed.remake && !answer.allowed.keep;
     if (!answer.run_id.has_value()) {
         if (answer.available || answer.status != WpdAgentV3ResultAdjustStatus::Idle || !answer.entered.empty() || !answer.rows.empty() ||
             !nothing_allowed) {
@@ -129,7 +131,8 @@ struct WpdAgentV3ResultAdjust {
     }
     output += "],\"allowed\":{\"step\":" + std::string(flag(answer.allowed.step));
     output += ",\"reset\":" + std::string(flag(answer.allowed.reset));
-    output += ",\"remake\":" + std::string(flag(answer.allowed.remake)) + "}}}";
+    output += ",\"remake\":" + std::string(flag(answer.allowed.remake));
+    output += ",\"keep\":" + std::string(flag(answer.allowed.keep)) + "}}}";
     RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
     return output;
 }
@@ -152,8 +155,54 @@ enum class RemakeFailure { prior_changed, composite_unavailable, write_failed, i
 }
 
 // The scope of the hand adjustment: said right after the heading, whenever it is offered (#456). It is the second row of an offered answer.
-[[nodiscard]] inline std::string OnlyThisSheetText() {
+// `keep_offered` (#471): this Agent can keep the position as the calibration, and the sentence says which button makes the position the one
+// of the next captures and of the live view.
+[[nodiscard]] inline std::string OnlyThisSheetText(bool keep_offered = false) {
+    if (keep_offered)
+        return "この手直しは、この 1 枚だけに使います。次の撮影とライブの映像にも使う時は、［この位置を校正に入れる］を押してください";
     return "この手直しは、この 1 枚だけに使います。次の撮影には使いません";
+}
+
+// ---- The keeping of the position as the calibration (#471) ----
+
+// Why a keep did not place a revision, said in KeepFailedText. Never an exception's own words (they can carry a path).
+enum class KeepFailure { outside_range, not_covered, same_position, unreadable, write_failed, may_be_written };
+
+// While the keep runs: also the reason that a button cannot be pressed meanwhile.
+[[nodiscard]] inline std::string KeepingText() {
+    return "この位置を校正に入れています…（カメラは使いません）";
+}
+
+// The position on the screen is the one that was kept: said while the amount entered is the amount that was kept.
+[[nodiscard]] inline std::string KeptText() {
+    return "この位置を校正に入れました。次の撮影とライブの映像は、この位置で合わせます（手で合わせた校正です。確かめの撮影はしていません）";
+}
+
+[[nodiscard]] inline std::string KeepFailedText(KeepFailure failure) {
+    switch (failure) {
+    case KeepFailure::outside_range:
+        return "この位置は校正で使える範囲の外のため、校正に入れられませんでした。矢印で戻すか、「設置・校正」で校正し直してください";
+    case KeepFailure::not_covered:
+        return "この位置では 2 台の写真が用紙の全体に届かないため、校正に入れられませんでした。矢印で戻すか、カメラの向きを直してください";
+    case KeepFailure::same_position: return "この位置は今の校正と同じです。校正は変えていません";
+    case KeepFailure::unreadable:
+        return "今の校正の記録を読めなかったため、校正に入れられませんでした。もう一度押してください。続く時は「設置・校正」で校正し直してください";
+    case KeepFailure::write_failed:
+        return "校正の記録を書けませんでした。校正は変わっていません。もう一度押してください";
+    case KeepFailure::may_be_written:
+        return "校正の記録を書いている途中で止まりました。校正に入ったか確かめられません。次の撮影の合成で位置を確かめてください";
+    }
+    return "校正の記録を書けませんでした。校正は変わっていません。もう一度押してください";
+}
+
+// The result was made with a placement of the two cameras that has no calibration of its own: a position cannot be kept on it.
+[[nodiscard]] inline std::string KeepNeedsCalibrationText() {
+    return "この並び・向きではまだ校正していないため、この位置は校正に入れられません。先に「設置・校正」で 1 回校正してください";
+}
+
+// The composite was made with a height or a slope of the paper that the photos gave: the keep takes the position only.
+[[nodiscard]] inline std::string KeepPositionOnlyText() {
+    return "この合成は、写真から用紙の高さと傾きも合わせています。校正に入るのは位置だけなので、次の撮影では少し違って見えることがあります";
 }
 
 // The amount entered so far on the result screen: the sum of the steps taken from the position that the capture's own composite was made
