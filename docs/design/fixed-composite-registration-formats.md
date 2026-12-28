@@ -49,7 +49,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 | `source.profileFingerprintSha256` | `source.profile_fingerprint_sha256` | ハッシュ | — | 必須 | V3 | |
 | `source.policySha256` | `source.policy_sha256` | ハッシュ（`wpd-registration-policy.json` の） | — | 必須 | V3 | |
 | `mountOrientation` | `orientation` | `normal`／`rotated-180` | — | 必須 | V3 | |
-| `outputRaster` | `raster` | v2 と同じ（`regionUm{left,top,right,bottom}`・`dpi`・`widthPixels`・`heightPixels`） | µm・DPI・px | 必須 | V3 | |
+| `outputRaster` | `raster` | v2 と同じ（`regionUm{left,top,right,bottom}`・`dpi`・`widthPixels`・`heightPixels`）。ただし v3 と v4 の `regionUm` は負の値と用紙の外も読む（ワンボタン校正が範囲を決め直した改訂。#470。v2 は用紙の内側のまま） | µm・DPI・px | 必須 | V3 | |
 | `seam` | `seam` | v2 と同じ（`column`・`origin`） | 出力 px | 必須 | V3 | |
 | `basePose` | `base_pose` | `{rxDeg, ryDeg, rzDeg, txMm, tyMm, tzPercent}` 有限 | 度・mm・% | 必須 | V3 | `registration.envelope` の内。手直しの記録は書く時も外を許し、条件を使う読み手が断る |
 | `registration.envelope` | `registration.envelope` | `{positionMm, rotationDeg, tiltDeg, heightPercent}` 正の有限 | mm・度・度・% | 必須 | V3 | |

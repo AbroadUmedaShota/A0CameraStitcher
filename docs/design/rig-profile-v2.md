@@ -152,7 +152,7 @@ us = fx * xd + cx;   vs = fy * yd + cy   # 生 pixel
 
 - 向き: `documentPlane.orientation`（リグの決定）。用紙の寸法は向きから決まり、schema が A0 の値に固定する。製品コードは A0 の寸法を持たず、profile から読む
 - DPI: `outputRaster.dpi`。1〜65535 の整数（JPEG の JFIF の密度欄が 16 bit のため）。値は所有者の決定（HG-0001・#42）
-- 領域: `outputRaster.regionMm`（left, top, right, bottom）。用紙の内側に置く（0 ≤ left < right ≤ 用紙の幅。上下も同じ）。用紙全体なら横で (0, 0, 1189, 841)。原稿の押さえ具が写る縁を切るときは内側へ寄せる
+- 領域: `outputRaster.regionMm`（left, top, right, bottom）。用紙の内側に置く（0 ≤ left < right ≤ 用紙の幅。上下も同じ）。用紙全体なら横で (0, 0, 1189, 841)。原稿の押さえ具が写る縁を切るときは内側へ寄せる。例外は 1 つ: ワンボタン校正が決め直した固定の合成条件の範囲を、置き場所で読む検査（`ValidateCalibrationForEvaluationInSides`）に通す時だけ、用紙の外へ各辺 1 枚分までを通す（#470。`docs/design/recalibration-from-pair.md` の 3.3）。profile 自身の領域と承認済みの profile は用紙の内側のまま
 - 画素数: `widthPixels`・`heightPixels` を profile に書き、実行時に 3.3 節の式と一致するかを確かめる。承認する人が画素数を目で確かめられ、DPI の打ち間違い（18 と 180 など）を実行時に捕まえられる
 - 出力 JPEG: JFIF の密度を `dpi` にする（印刷すると A0 の実寸になる）。EXIF Orientation は書かない。圧縮後 64 MiB の上限（`kMaximumCompressedJpegBytes`）と、画素数の上限（1 辺 32,768、全体 2 億画素。`offline_stitcher.cpp` の `PixelCount`）は今のまま。schema の上限 65535 は JPEG の形式の上限で、engine の上限はそれより小さい。8426×5960 は約 5,000 万画素で、どちらの内側にも入る
 - 用紙の外へ余白をつけた出力（領域が用紙より大きい）は 2.0.0 では受け付けない（所有者の確認事項）
