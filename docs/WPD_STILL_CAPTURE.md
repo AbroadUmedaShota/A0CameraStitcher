@@ -12,7 +12,7 @@
 
 `--pair-preflight-diagnostics` は同じ登録A/Bを非撮影で確認してCloseする明示診断。原画像やtransport画像partialを作らず、private `wpd-preflights` に状態journalだけを保持する。ウィンドウ終了要求は未送信の露光を止め、既に送信済み一枚は元のdeadline内で回収・保存を続ける。次のカメラは撮らない。事前確認で拒否した場合は画面で「A/Bの撮影0」と区別し、撮影失敗後の自動再開は行わない。
 
-取得したchunkはprivateな `*-transport.jpg.partial` に逐次保持する。最終転送、JPEG全画素復号と実寸、SHA-256、atomic original.jpg publish、再読込size/hashを検証する。保存先は `%LOCALAPPDATA%/A0CameraStitcher/wpd-captures/<run>/capture/CAM-A|CAM-B/original.jpg`。実画像・EXIFはリポジトリやIssueに載せない。成功時もtransport partialを診断用に保持する。180秒を越えて次工程・成功状態へ進めず、取得済みのpartial/originalを消さない。未確定シャッター後に帰属可能な候補を回収できた場合もprivate partialに留め、canonical originalには昇格させない。
+取得したchunkはprivateな `*-transport.jpg.partial` に逐次保持する。最終転送、JPEG全画素復号と実寸、SHA-256、atomic original.jpg publish、再読込size/hashを検証する。保存先は `%LOCALAPPDATA%/A0CameraStitcher/wpd-captures/<run>/capture/CAM-A|CAM-B/original.jpg`。実画像・EXIFはリポジトリやIssueに載せない。成功時もtransport partialを診断用に保持する（開発用プレビューの動き。撮影用アプリは、原本を確かめた後にこの写しを消す。#469、ADR-0039決定4の追記）。180秒を越えて次工程・成功状態へ進めず、取得済みのpartial/originalを消さない。未確定シャッター後に帰属可能な候補を回収できた場合もprivate partialに留め、canonical originalには昇格させない。
 
 12秒停滞したI/OはCancelを一度試み、Closeが返るまでleaseを保持する。Open/identityのdriver内部停止やCancel自体の停止を強制終了で安全と扱わない。保存成功とsession終了の両方を確認できない場合、プレビューは再開しない。
 
