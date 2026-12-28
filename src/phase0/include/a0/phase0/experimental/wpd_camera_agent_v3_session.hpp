@@ -2288,6 +2288,21 @@ private:
         }
     }
 
+    // A position was kept as the calibration (#471): the view of the placement reads the condition again, and a Live View that runs draws
+    // with the new revision from now on (the stage 2 session begins its lanes again, as at a change of the placement). While a capture runs
+    // nothing of the live session is touched: the start of Live View after it reads the condition. Nothing is sent to a camera.
+    void ReloadRigCondition() {
+        if constexpr (requires(Stage2Session& stage) { stage.ReloadCondition(); }) {
+            if (!capture_) {
+                try {
+                    stage2_.ReloadCondition();
+                    return;
+                } catch (...) {}
+            }
+        }
+        ForgetRigCondition();
+    }
+
     // The words that name CAM-A and CAM-B in the sentences of the settings: the place each stands in now ("左" or "右"). The sentences go
     // through the pipe, whose displayed sentences never name an alias (the state would be refused), so no alias is added. The order is the
     // order of the cameras, not of the sides.
@@ -4178,8 +4193,8 @@ private:
             }
             MoveAdjustBasis();
         }
-        // The end of a keep (#471). A revision that was placed, or that may have been, is read again by the view of the placement (as after a
-        // calibration that wrote one); the lanes draw with it from the next start of Live View, and so does the next capture.
+        // The end of a keep (#471). A revision that was placed, or that may have been, is read again (ReloadRigCondition): a Live View that
+        // runs draws with it at once, one that is stopped from its next start, and so does the next capture.
         if (keep_ && ready(keep_->worker)) {
             auto ended = std::move(*keep_);
             keep_.reset();
@@ -4187,7 +4202,7 @@ private:
             try { outcome = ended.worker.get(); }
             catch (...) { outcome = {}; }
             const bool kept = outcome.end == WpdAgentHandKeepEnd::kept && !outcome.revision_sha256.empty();
-            if (kept || outcome.may_be_written) ForgetRigCondition();
+            if (kept || outcome.may_be_written) ReloadRigCondition();
             LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", kept ? "kept" : "failed"},
                 {"reason", KeepEndCode(outcome.end)}});
             if (result_adjust_ && result_adjust_->run_id == ended.run_id) {
