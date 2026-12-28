@@ -20,7 +20,8 @@
     "allowed": {
       "step": true,
       "reset": true,
-      "remake": true
+      "remake": true,
+      "keep": false
     }
   }
 }

@@ -22,6 +22,7 @@ internal static partial class WpdCaptureStageContracts
         await ResultAdjustScopeNoteIsTakenByPositionAsync();
         await ResultAdjustPressesBeforeARefusalAreSentOnceAndCountedByTheAgentAsync();
         await ResultAdjustPressesFollowTheAnswerAsync();
+        await ResultAdjustKeepFollowsTheAnswerAsync();
         await ResultAdjustIsReadAboutOncePerSecondAsync();
         await ResultAdjustNewVersionIsCheckedBeforeItIsShownAsync();
         await ResultAdjustOutputIsTheShownVersionAsync();
@@ -118,7 +119,7 @@ internal static partial class WpdCaptureStageContracts
     // The Agent's answer for a result: its run and version, the permissions given, and the sentences as placeholders.
     private static WpdV3ResultAdjust AdjustAnswerFor(WpdV3CaptureResult shown, int serial = 1, bool available = true,
         WpdV3ResultAdjustStatus status = WpdV3ResultAdjustStatus.Idle, bool step = true, bool reset = true, bool remake = true,
-        string entered = "entered-0", IReadOnlyList<string>? rows = null) => new()
+        string entered = "entered-0", IReadOnlyList<string>? rows = null, bool keep = false) => new()
     {
         RunId = shown.RunId,
         Revision = shown.Revision ?? 1,
@@ -128,7 +129,7 @@ internal static partial class WpdCaptureStageContracts
         Entered = entered,
         // The order the Agent writes for an offered answer: the heading, the sentence of what the adjustment is used for, then the rest (#456).
         Rows = rows ?? new[] { "row-heading", "row-scope", "row-detail" },
-        Allowed = new WpdV3ResultAdjustAllowed { Step = step, Reset = reset, Remake = remake },
+        Allowed = new WpdV3ResultAdjustAllowed { Step = step, Reset = reset, Remake = remake, Keep = keep },
     };
 
     private static async Task AdjustPollAfterAsync(AdjustClock clock, TimeSpan wait, FakeClient client,
@@ -168,7 +169,7 @@ internal static partial class WpdCaptureStageContracts
             await stage.ApplyStateAsync(first);
             Check.False(stage.IsAdjustVisible, "Nothing is shown before the Agent has answered.");
 
-            var answer = AdjustAnswerFor(shown, serial: 3, entered: "entered-3");
+            var answer = AdjustAnswerFor(shown, serial: 3, entered: "entered-3", keep: true);
             client.Answer = answer;
             await OnePollAsync(client, stage, first);
             Check.True(stage.IsAdjustVisible && stage.IsAdjustOffered && !stage.IsAdjustNotOffered, "The answer of the shown version is shown.");
@@ -194,7 +195,8 @@ internal static partial class WpdCaptureStageContracts
                 Check.False(stage.IsAdjustVisible || stage.IsAdjustOffered, "An answer about another result or version is not shown.");
                 Check.Equal(string.Empty, stage.AdjustHeading);
                 Check.False(stage.AdjustStepCommand.CanExecute("Left") || stage.AdjustResetCommand.CanExecute(null) ||
-                    stage.AdjustRemakeCommand.CanExecute(null), "Nothing can be pressed on an answer about another result or version.");
+                    stage.AdjustRemakeCommand.CanExecute(null) || stage.AdjustKeepCommand.CanExecute(null),
+                    "Nothing can be pressed on an answer about another result or version.");
             }
 
             // An answer that says the adjustment is not offered shows the Agent's sentences and no control.
@@ -202,21 +204,22 @@ internal static partial class WpdCaptureStageContracts
             {
                 Available = false,
                 Rows = new[] { "row-why" },
-                Allowed = new WpdV3ResultAdjustAllowed { Step = false, Reset = false, Remake = false },
+                Allowed = new WpdV3ResultAdjustAllowed { Step = false, Reset = false, Remake = false, Keep = false },
             };
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.True(stage.IsAdjustVisible && !stage.IsAdjustOffered && stage.IsAdjustNotOffered, "A reason without controls is shown.");
             Check.True(stage.AdjustNotOfferedRows.SequenceEqual(new[] { "row-why" }), "The reason is the Agent's sentence.");
             Check.Equal(string.Empty, stage.AdjustHeading);
             Check.False(stage.AdjustStepCommand.CanExecute("Left") || stage.AdjustResetCommand.CanExecute(null) ||
-                stage.AdjustRemakeCommand.CanExecute(null), "Nothing can be pressed when the Agent does not offer the adjustment.");
+                stage.AdjustRemakeCommand.CanExecute(null) || stage.AdjustKeepCommand.CanExecute(null),
+                "Nothing can be pressed when the Agent does not offer the adjustment.");
 
             // An answer with no sentence at all shows nothing.
             client.Answer = answer with
             {
                 Available = false,
                 Rows = Array.Empty<string>(),
-                Allowed = new WpdV3ResultAdjustAllowed { Step = false, Reset = false, Remake = false },
+                Allowed = new WpdV3ResultAdjustAllowed { Step = false, Reset = false, Remake = false, Keep = false },
             };
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.False(stage.IsAdjustVisible, "An unavailable answer without a sentence shows nothing.");
@@ -487,6 +490,58 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-result-adjust the presses follow the Agent's allowed and carry the answer's run and serial");
+    }
+
+    // The keep (#471) follows allowed.keep alone. One press sends one keep with the run and the serial of the answer on the screen, with no
+    // direction and no size. What came of it is the Agent's sentence; the screen makes none and sends nothing again.
+    private static async Task ResultAdjustKeepFollowsTheAnswerAsync()
+    {
+        var client = new AdjustFake();
+        var (stage, root, clock, first) = AdjustStage(client);
+        try
+        {
+            var shown = first.Capture.Result!;
+            await stage.ApplyStateAsync(first);
+            client.Answer = AdjustAnswerFor(shown, serial: 5);
+            await OnePollAsync(client, stage, first);
+            Check.False(stage.AdjustKeepCommand.CanExecute(null), "The keep is off while the Agent does not allow it, whatever else it allows.");
+            stage.AdjustKeepCommand.Execute(null);
+            await OneSettleAsync();
+            await AdjustPressDirectlyAsync(stage, "AdjustKeepAsync");
+            Check.Equal(0, client.AdjustPresses.Count);
+
+            client.Answer = AdjustAnswerFor(shown, serial: 6, step: false, reset: false, remake: false, keep: true);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.AdjustKeepCommand.CanExecute(null), "The keep can be pressed while the Agent allows it.");
+            client.AfterAdjustPress = _ => client.Answer = AdjustAnswerFor(shown, serial: 6, step: false, reset: false, remake: false,
+                rows: new[] { "row-heading", "row-scope", "row-keeping" });
+            var readsBefore = client.AdjustReads;
+            stage.AdjustKeepCommand.Execute(null);
+            await OneSettleAsync();
+            var keep = client.AdjustPresses.Single();
+            Check.True(keep.Action == WpdV3ResultAdjustAction.Keep && keep.RunId == shown.RunId && keep.SeenAdjustSerial == 6 &&
+                keep.Direction is null && keep.Size is null, "The keep carries the run and the serial of the answer, and nothing of a step.");
+            Check.Equal(readsBefore + 1, client.AdjustReads);
+            Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "row-keeping" }), "What the press does is said by the Agent.");
+            Check.False(stage.AdjustKeepCommand.CanExecute(null), "The keep is off again when the Agent says so.");
+
+            // A refused keep is sent once.
+            client.AfterAdjustPress = null;
+            client.OnAdjustPress = _ => OnePressNotAllowed("seenSerialChanged", "refusal-text");
+            client.Answer = AdjustAnswerFor(shown, serial: 7, keep: true);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            stage.AdjustKeepCommand.Execute(null);
+            await OneSettleAsync();
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.Equal(2, client.AdjustPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-adjust the keep follows allowed.keep and sends one press");
     }
 
     // About once a second, not at every pass of the poll.
@@ -1182,7 +1237,7 @@ internal static partial class WpdCaptureStageContracts
             Check.False(panel.IsVisible, "Nothing of the adjustment is on the screen before the Agent offers it.");
 
             var shown = first.Capture.Result!;
-            client.Answer = AdjustAnswerFor(shown, serial: 7, step: true, reset: false, remake: true, entered: "entered-window");
+            client.Answer = AdjustAnswerFor(shown, serial: 7, step: true, reset: false, remake: true, entered: "entered-window", keep: true);
             await OnePollAsync(client, stage, first);
             window.UpdateLayout();
             Check.True(panel.IsVisible, "The adjustment is on the screen when the Agent offers it.");
@@ -1210,6 +1265,8 @@ internal static partial class WpdCaptureStageContracts
                 "The reset follows the Agent's allowed.");
             Check.True(ReferenceEquals(buttons["WpdAdjustRemake"].Command, stage.AdjustRemakeCommand) && buttons["WpdAdjustRemake"].IsEnabled,
                 "The remake follows the Agent's allowed.");
+            Check.True(ReferenceEquals(buttons["WpdAdjustKeep"].Command, stage.AdjustKeepCommand) && buttons["WpdAdjustKeep"].IsEnabled &&
+                Equals(buttons["WpdAdjustKeep"].Content, "この位置を校正に入れる"), "The keep follows the Agent's allowed.");
             var texts = VisualDescendants<TextBlock>(window).Where(text => text.IsVisible).Select(text => text.Text).ToArray();
             Check.True(texts.Contains("entered-window") && texts.Contains("row-detail"), "The amount and the sentences are the Agent's, as they came.");
 

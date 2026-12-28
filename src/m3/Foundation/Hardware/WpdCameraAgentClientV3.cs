@@ -205,9 +205,9 @@ public interface IWpdResultAdjustClient
     Task<WpdV3Reply<WpdV3ResultAdjust>> ReadResultAdjustAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// A step, back to no hand amount, or make the composite again from the saved photos, made by a person. The answer comes when the
-    /// Agent has taken the press (or refused it); the remake itself is not waited for, and its progress and result are read from
-    /// <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
+    /// A step, back to no hand amount, make the composite again from the saved photos, or keep the position as the calibration (#471),
+    /// made by a person. The answer comes when the Agent has taken the press (or refused it); the remake and the keep are not waited for,
+    /// and their progress and result are read from <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
     /// </summary>
     Task<WpdV3Reply<WpdV3PressResult>> AdjustResultAsync(WpdV3AdjustResultPress press, CancellationToken cancellationToken = default);
 }
@@ -772,7 +772,7 @@ public sealed class WpdCameraAgentClientV3 :
 
     /// <summary>
     /// The press is checked before a press ID is made. The Agent answers when it has taken the press, as it does for a hand step: a
-    /// remake goes on afterwards and is read from <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
+    /// remake or a keep goes on afterwards and is read from <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
     /// </summary>
     public Task<WpdV3Reply<WpdV3PressResult>> AdjustResultAsync(
         WpdV3AdjustResultPress press,

@@ -4,9 +4,9 @@ namespace A0CameraStitcher.M3.Foundation.Hardware;
 
 // The hand adjustment of the result screen of a0.camera-agent.wpd-dual.v3 (#445): the operation `resultAdjust` that reads whether the
 // adjustment is offered for the result on the screen, what the Agent is doing, the amount entered and which buttons may be pressed, and
-// the optional press `AdjustResult` with its three actions (a step, back to no hand amount, make the composite again from the saved
-// photos). The names of the operation, the press and the codes of the press are with the other names of the agreement in
-// WpdCameraAgentProtocolV3.cs; the writer of the press and the reader of the answer are here.
+// the optional press `AdjustResult` with its four actions (a step, back to no hand amount, make the composite again from the saved
+// photos, keep the position as the calibration, #471). The names of the operation, the press and the codes of the press are with the
+// other names of the agreement in WpdCameraAgentProtocolV3.cs; the writer of the press and the reader of the answer are here.
 //
 // The reader makes the checks that the answer decides alone: the types, the ranges, the sentences, and the rules that tie one field of
 // the answer to another (the result there or not, what an answer that is not offered or that is at work allows). Whether a press is really
@@ -47,9 +47,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
     }
 
     /// <summary>
-    /// The checks of an AdjustResult press before anything is written: the action is one of the three, the run has its form, the serial is
-    /// not negative, a step has a direction and a size and a reset or a remake has neither. A violation is thrown with the code the Agent
-    /// would refuse with.
+    /// The checks of an AdjustResult press before anything is written: the action is one of the four, the run has its form, the serial is
+    /// not negative, a step has a direction and a size and a reset, a remake or a keep has neither. A violation is thrown with the code
+    /// the Agent would refuse with.
     /// </summary>
     public static void ValidateAdjustResultPress(WpdV3AdjustResultPress press)
     {
@@ -61,7 +61,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
     {
         if (!Enum.IsDefined(press.Action))
         {
-            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The action of an AdjustResult press is step, reset or remake.");
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The action of an AdjustResult press is step, reset, remake or keep.");
         }
 
         if (!IsValidRunId(press.RunId) || press.SeenAdjustSerial < 0)
@@ -90,7 +90,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         }
         else if (press.Direction is not null || press.Size is not null)
         {
-            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A reset and a remake have no direction and no size.");
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A reset, a remake and a keep have no direction and no size.");
         }
     }
 
@@ -112,7 +112,8 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3ResultAdjustAction.Step => "step",
         WpdV3ResultAdjustAction.Reset => "reset",
         WpdV3ResultAdjustAction.Remake => "remake",
-        _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The action of an AdjustResult press is step, reset or remake."),
+        WpdV3ResultAdjustAction.Keep => "keep",
+        _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The action of an AdjustResult press is step, reset, remake or keep."),
     };
 
     // The fields of the payload of an AdjustResult press, in the order they are written. The acceptance repeats them.
@@ -206,14 +207,15 @@ public static partial class WpdCameraAgentProtocolV3Codec
             rows.Add(ReadDisplayText(rowElement, "rows", allowEmpty: false));
         }
 
-        var buttons = ReadExactObject(fields["allowed"], "step", "reset", "remake");
+        var buttons = ReadExactObject(fields["allowed"], "step", "reset", "remake", "keep");
         var allowed = new WpdV3ResultAdjustAllowed
         {
             Step = ReadBool(buttons["step"], "step"),
             Reset = ReadBool(buttons["reset"], "reset"),
             Remake = ReadBool(buttons["remake"], "remake"),
+            Keep = ReadBool(buttons["keep"], "keep"),
         };
-        var nothingAllowed = !allowed.Step && !allowed.Reset && !allowed.Remake;
+        var nothingAllowed = !allowed.Step && !allowed.Reset && !allowed.Remake && !allowed.Keep;
 
         // The rules that tie one field to another, the ones of CheckWpdAgentV3ResultAdjust of the Agent's own codec.
         if (!hasRun && (available || status != WpdV3ResultAdjustStatus.Idle || entered.Length > 0 || rows.Count > 0 || !nothingAllowed))

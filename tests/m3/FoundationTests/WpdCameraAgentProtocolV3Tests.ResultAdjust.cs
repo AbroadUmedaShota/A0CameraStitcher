@@ -4,7 +4,7 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
 /// The tests of the hand adjustment of the result screen of <c>a0.camera-agent.wpd-dual.v3</c> (#445): the operation <c>resultAdjust</c>,
-/// the press <c>AdjustResult</c> with its three actions, and the field <c>revision</c> of the result of a composite made again from the
+/// the press <c>AdjustResult</c> with its four actions, and the field <c>revision</c> of the result of a composite made again from the
 /// saved photos. The answers of the first tests are built in code; the last tests read the section <c>resultAdjust</c> of the index, as
 /// the C++ codec's tests do. The sentences are placeholders: the Agent makes the real ones.
 /// </summary>
@@ -15,17 +15,23 @@ static partial class WpdCameraAgentProtocolV3Tests
 
     // The Agent's second sentence of an offered answer (#456), held here only to pin its place in the samples. The screen holds no sentence.
     private const string OnlyThisSheetSentence = "この手直しは、この 1 枚だけに使います。次の撮影には使いません";
+
+    // The same sentence of an Agent that can keep the position as the calibration (#471).
+    private const string OnlyThisSheetKeepOfferedSentence =
+        "この手直しは、この 1 枚だけに使います。次の撮影とライブの映像にも使う時は、［この位置を校正に入れる］を押してください";
+    private static readonly string ResultAdjustKeepPressId = string.Concat(Enumerable.Repeat("a4", 16));
     private static readonly string ResultAdjustStepPressId = string.Concat(Enumerable.Repeat("a5", 16));
     private static readonly string ResultAdjustResetPressId = string.Concat(Enumerable.Repeat("a6", 16));
     private static readonly string ResultAdjustRemakePressId = string.Concat(Enumerable.Repeat("a7", 16));
 
     // ---- the answers and the presses, built in code ---------------------------------------------------
 
-    private static JsonObject ResultAdjustButtons(bool step, bool reset, bool remake) => new()
+    private static JsonObject ResultAdjustButtons(bool step, bool reset, bool remake, bool keep = false) => new()
     {
         ["step"] = step,
         ["reset"] = reset,
         ["remake"] = remake,
+        ["keep"] = keep,
     };
 
     internal static JsonObject ResultAdjustPayload() => new()
@@ -83,6 +89,13 @@ static partial class WpdCameraAgentProtocolV3Tests
         SeenAdjustSerial = 3,
     };
 
+    private static WpdV3AdjustResultPress ResultAdjustKeepPress() => new()
+    {
+        Action = WpdV3ResultAdjustAction.Keep,
+        RunId = ResultAdjustRunId,
+        SeenAdjustSerial = 3,
+    };
+
     private static WpdV3Reply<WpdV3ResultAdjust> ReadResultAdjustAnswer(string json) =>
         WpdCameraAgentProtocolV3Codec.DeserializeResultAdjustResponse(json, ResultAdjustRequestId);
 
@@ -135,7 +148,7 @@ static partial class WpdCameraAgentProtocolV3Tests
     {
         string PressIdOf(string file) => Node(file)["payload"]!["pressId"]!.GetValue<string>();
 
-        // A step carries its direction and its size; a reset and a remake carry neither.
+        // A step carries its direction and its size; a reset, a remake and a keep carry neither.
         var step = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8511", ResultAdjustStepPressId, ResultAdjustStepPress());
         Check.Equal(Compact(Read("result-adjust-press-step.request.json")), step);
         Check.SequenceEqual(
@@ -159,6 +172,12 @@ static partial class WpdCameraAgentProtocolV3Tests
         var remake = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8513", ResultAdjustRemakePressId, ResultAdjustRemakePress());
         Check.Equal(Compact(Read("result-adjust-press-remake.request.json")), remake);
         Check.Equal(PressIdOf("result-adjust-press-remake.request.json"), ResultAdjustRemakePressId);
+
+        var keep = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8515", ResultAdjustKeepPressId, ResultAdjustKeepPress());
+        Check.Equal(Compact(Read("result-adjust-press-keep.request.json")), keep);
+        Check.SequenceEqual(
+            new[] { "press", "pressId", "action", "runId", "seenAdjustSerial" },
+            JsonNode.Parse(keep)!["payload"]!.AsObject().Select(pair => pair.Key));
 
         // The corner: the largest serial, a rotation and a coarse step.
         var corner = new WpdV3AdjustResultPress
@@ -188,6 +207,8 @@ static partial class WpdCameraAgentProtocolV3Tests
         Refused("UnexpectedField", ResultAdjustResetPress() with { Size = WpdV3StepSize.Fine });
         Refused("UnexpectedField", ResultAdjustRemakePress() with { Direction = WpdV3StepDirection.Left });
         Refused("UnexpectedField", ResultAdjustRemakePress() with { Size = WpdV3StepSize.Fine });
+        Refused("UnexpectedField", ResultAdjustKeepPress() with { Direction = WpdV3StepDirection.Left });
+        Refused("UnexpectedField", ResultAdjustKeepPress() with { Size = WpdV3StepSize.Fine });
         Refused("UnknownDirection", press with { Direction = (WpdV3StepDirection)99 });
         Refused("UnknownStepSize", press with { Size = (WpdV3StepSize)99 });
         Violates("InvalidPressId", () => WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8503", "short", press));
@@ -238,11 +259,12 @@ static partial class WpdCameraAgentProtocolV3Tests
         BrokenStep(payload => payload["seenAdjustSerial"] = 3.5);
         BrokenStep(payload => payload["direction"] = 1);
 
-        // A reset and a remake are accepted with their five fields, and a field of a step is one too many.
+        // A reset, a remake and a keep are accepted with their five fields, and a field of a step is one too many.
         foreach (var (press, pressId) in new[]
         {
             (ResultAdjustResetPress(), ResultAdjustResetPressId),
             (ResultAdjustRemakePress(), ResultAdjustRemakePressId),
+            (ResultAdjustKeepPress(), ResultAdjustKeepPressId),
         })
         {
             var sent = new WpdV3PressResult { Press = WpdV3Press.AdjustResult, PressId = pressId, AdjustResult = press };
@@ -312,6 +334,13 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal("Placeholder sentence for the amount entered", answer.Entered);
         Check.SequenceEqual(new[] { "Placeholder sentence of a row" }, answer.Rows);
         Check.True(answer.Allowed.Step && answer.Allowed.Reset && answer.Allowed.Remake, "The three buttons are allowed as they were said.");
+        Check.False(answer.Allowed.Keep, "The keep is off as it was said.");
+
+        var keepOnly = ResultAdjustPayload();
+        keepOnly["allowed"] = ResultAdjustButtons(false, false, false, keep: true);
+        var keepOnlyAllowed = ReadResultAdjustAnswer(ResultAdjustAnswer(keepOnly)).Value!.Allowed;
+        Check.True(keepOnlyAllowed.Keep && !keepOnlyAllowed.Step && !keepOnlyAllowed.Reset && !keepOnlyAllowed.Remake,
+            "The keep is read by itself.");
 
         // The three states, the version of a result made again, and the amount of an answer that is at work.
         foreach (var (word, status) in new[]
@@ -429,6 +458,8 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken("a button that is a number", payload => payload["allowed"]!["step"] = 1);
         Broken("a button that is a string", payload => payload["allowed"]!["reset"] = "true");
         Broken("a button that is null", payload => payload["allowed"]!["remake"] = null);
+        Broken("the three buttons without the keep", payload => payload["allowed"]!.AsObject().Remove("keep"));
+        Broken("a keep that is a string", payload => payload["allowed"]!["keep"] = "true");
 
         // The rules that tie one field to another.
         Broken("no result with an offer", payload => payload["available"] = true, ResultAdjustPayloadWithoutResult);
@@ -439,6 +470,18 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken("no result with a button", payload => payload["allowed"]!["step"] = true, ResultAdjustPayloadWithoutResult);
         Broken("no result with a reset button", payload => payload["allowed"]!["reset"] = true, ResultAdjustPayloadWithoutResult);
         Broken("no result with a remake button", payload => payload["allowed"]!["remake"] = true, ResultAdjustPayloadWithoutResult);
+        Broken("no result with a keep button", payload => payload["allowed"]!["keep"] = true, ResultAdjustPayloadWithoutResult);
+        Broken("an adjustment that is not offered with a keep button", payload =>
+        {
+            payload["available"] = false;
+            payload["entered"] = string.Empty;
+            payload["allowed"] = ResultAdjustButtons(false, false, false, keep: true);
+        });
+        Broken("a remake at work with a keep button", payload =>
+        {
+            payload["status"] = "remaking";
+            payload["allowed"] = ResultAdjustButtons(false, false, false, keep: true);
+        });
         Broken("an adjustment that is not offered but at work", payload =>
         {
             payload["available"] = false;
@@ -536,6 +579,7 @@ static partial class WpdCameraAgentProtocolV3Tests
             "step" => (WpdV3ResultAdjustAction?)WpdV3ResultAdjustAction.Step,
             "reset" => WpdV3ResultAdjustAction.Reset,
             "remake" => WpdV3ResultAdjustAction.Remake,
+            "keep" => WpdV3ResultAdjustAction.Keep,
             _ => null,
         };
         if (action is null)
@@ -733,10 +777,12 @@ static partial class WpdCameraAgentProtocolV3Tests
                 // The order of the rows the screen takes by position (#456): an offered answer has the heading, then the sentence of what
                 // the adjustment is used for, then the rest; an answer that is not offered has no such sentence. The text is the Agent's
                 // (the C++ tests judge the same samples); this test holds it only to pin the place.
+                // The sample of an Agent that can keep the position has the sentence that names the button (#471).
+                var scopeSentence = id == "result-adjust-state-keep-offered" ? OnlyThisSheetKeepOfferedSentence : OnlyThisSheetSentence;
                 if (read.Available)
                 {
-                    Check.True(read.Rows.Count >= 2 && read.Rows[1] == OnlyThisSheetSentence && !read.Rows.Skip(2).Contains(OnlyThisSheetSentence) &&
-                        read.Rows[0] != OnlyThisSheetSentence, $"{id}: the second row of an offered answer is the sentence of what the adjustment is used for.");
+                    Check.True(read.Rows.Count >= 2 && read.Rows[1] == scopeSentence && !read.Rows.Skip(2).Contains(scopeSentence) &&
+                        read.Rows[0] != scopeSentence, $"{id}: the second row of an offered answer is the sentence of what the adjustment is used for.");
                 }
                 else
                 {
@@ -746,6 +792,8 @@ static partial class WpdCameraAgentProtocolV3Tests
                 Check.Equal(written["allowed"]!["step"]!.GetValue<bool>(), read.Allowed.Step);
                 Check.Equal(written["allowed"]!["reset"]!.GetValue<bool>(), read.Allowed.Reset);
                 Check.Equal(written["allowed"]!["remake"]!.GetValue<bool>(), read.Allowed.Remake);
+                Check.Equal(written["allowed"]!["keep"]!.GetValue<bool>(), read.Allowed.Keep);
+                Check.Equal(id == "result-adjust-state-keep-offered", read.Allowed.Keep);
                 statuses.Add(written["status"]!.GetValue<string>());
 
                 // The answer is not the answer of another request or of another operation.
@@ -813,14 +861,14 @@ static partial class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(8, states);
+        Check.Equal(9, states);
         Check.Equal(2, readRefusals);
-        Check.Equal(4, pressAccepts);
+        Check.Equal(5, pressAccepts);
         Check.Equal(12, pressRefusals);
         Check.Equal(1, withRevision);
         Check.Equal(ownCodes.Count, codes.Count);
         Check.True(statuses.SetEquals(["idle", "remaking", "failed"]), "The status is idle, remaking and failed in some sample.");
-        Check.True(actions.SetEquals(["step", "reset", "remake"]), "The press is a step, a reset and a remake in some sample.");
+        Check.True(actions.SetEquals(["step", "reset", "remake", "keep"]), "The press is a step, a reset, a remake and a keep in some sample.");
         foreach (var needed in new[]
         {
             "UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "UnknownDirection", "UnknownStepSize", "PressNotAllowed",

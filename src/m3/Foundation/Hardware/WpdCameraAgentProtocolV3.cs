@@ -224,9 +224,10 @@ public static partial class WpdCameraAgentProtocolV3
         public const string MoveAfAreaJoined = "MoveAfAreaJoined";
 
         /// <summary>
-        /// Optional (#445) and not in <see cref="Required"/>: one press for the three actions of the hand adjustment of the result screen
-        /// (a step, back to no hand amount, make the composite again from the saved photos), with its <c>action</c>. It names the run and the
-        /// serial of the answer that was on the screen, and for a step a direction and a size, never an amount.
+        /// Optional (#445) and not in <see cref="Required"/>: one press for the four actions of the hand adjustment of the result screen
+        /// (a step, back to no hand amount, make the composite again from the saved photos, keep the position as the calibration, #471),
+        /// with its <c>action</c>. It names the run and the serial of the answer that was on the screen, and for a step a direction and a
+        /// size, never an amount.
         /// </summary>
         public const string AdjustResult = "AdjustResult";
 

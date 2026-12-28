@@ -142,6 +142,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private readonly AsyncRelayCommand<string> _adjustStep;
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
+    private readonly AsyncRelayCommand _adjustKeep;
     private readonly AsyncRelayCommand _retake;
     private readonly AsyncRelayCommand _recheckReview;
     private readonly AsyncRelayCommand _restartAgent;
@@ -279,7 +280,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private bool _adjustSerialMoving;
 
     // The steps a person pressed while a step was being sent (#446): kept on the screen, at most StepClickQueueMax, and sent one by one as
-    // soon as the step before has been answered. They are put away when the reset or the remake is pressed and when the result on the
+    // soon as the step before has been answered. They are put away when the reset, the remake or the keep is pressed and when the result on the
     // screen changes (its run or its version), and are never sent again after a refusal.
     private readonly Queue<PendingStepClick> _stepClicks = new();
     private (string RunId, int Revision)? _stepClicksOf;
@@ -453,6 +454,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             direction => ParseDirection(direction) is not null && CanAdjustStep);
         _adjustReset = new AsyncRelayCommand(AdjustResetAsync, () => CanAdjustReset);
         _adjustRemake = new AsyncRelayCommand(AdjustRemakeAsync, () => CanAdjustRemake);
+        _adjustKeep = new AsyncRelayCommand(AdjustKeepAsync, () => CanAdjustKeep);
         _retake = new AsyncRelayCommand(RetakeAsync, () => RetakeAllowed);
         _recheckReview = new AsyncRelayCommand(RecheckReviewAsync, () => CanRecheckReview);
         _restartAgent = new AsyncRelayCommand(RestartAgentAsync, () => CanRestartAgent);
@@ -1582,6 +1584,12 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     /// <summary>Makes the composite again from the saved photos with the amount entered.</summary>
     public ICommand AdjustRemakeCommand => _adjustRemake;
 
+    /// <summary>
+    /// Keeps the position that the amount entered gives as the calibration (#471). The Agent decides when it may be pressed, and says what
+    /// came of it in its own sentences.
+    /// </summary>
+    public ICommand AdjustKeepCommand => _adjustKeep;
+
     private static int VersionOf(WpdV3CaptureResult result) => result.Revision ?? 1;
 
     private WpdV3ResultAdjust? AdjustOfShown =>
@@ -1674,8 +1682,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     private bool CanAdjustReset => CanAdjust(allowed => allowed.Reset) || CanAdjustBesideSteps(allowed => allowed.Reset);
 
-    // The remake is made with the amount the person sees: not while a step is being sent or kept to be sent.
-    private bool CanAdjustRemake => !_stepPump && _stepClicks.Count == 0 && CanAdjust(allowed => allowed.Remake);
+    // The remake and the keep act on the amount the person sees: not while a step is being sent or kept to be sent.
+    private bool CanAdjustShownAmount(Func<WpdV3ResultAdjustAllowed, bool> allows) =>
+        !_stepPump && _stepClicks.Count == 0 && CanAdjust(allows);
+
+    private bool CanAdjustRemake => CanAdjustShownAmount(allowed => allowed.Remake);
+
+    private bool CanAdjustKeep => CanAdjustShownAmount(allowed => allowed.Keep);
 
     /// <summary>The most steps the screen keeps while a step is being sent (#446). The Agent keeps its own queue of the same length.</summary>
     internal const int StepClickQueueMax = 10;
@@ -1761,13 +1774,15 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     private Task AdjustRemakeAsync() => AdjustActionAsync(WpdV3ResultAdjustAction.Remake, allowed => allowed.Remake);
 
-    // The reset and the remake put the kept steps away. The remake names the serial of the answer on the screen when it was pressed: it is
-    // made with the amount the person saw, and the Agent refuses it when that is no longer the current one. The reset may be pressed while
-    // a step is being answered and is sent after it; like a step, it names the serial read last, of the same result.
+    private Task AdjustKeepAsync() => AdjustActionAsync(WpdV3ResultAdjustAction.Keep, allowed => allowed.Keep);
+
+    // The reset, the remake and the keep put the kept steps away. The remake and the keep name the serial of the answer on the screen when
+    // they were pressed: they act on the amount the person saw, and the Agent refuses them when that is no longer the current one. The reset
+    // may be pressed while a step is being answered and is sent after it; like a step, it names the serial read last, of the same result.
     private async Task AdjustActionAsync(WpdV3ResultAdjustAction action, Func<WpdV3ResultAdjustAllowed, bool> allows)
     {
-        var remake = action == WpdV3ResultAdjustAction.Remake;
-        var pressable = remake ? CanAdjustRemake : CanAdjust(allows) || CanAdjustBesideSteps(allows);
+        var onShownAmount = action is WpdV3ResultAdjustAction.Remake or WpdV3ResultAdjustAction.Keep;
+        var pressable = onShownAmount ? CanAdjustShownAmount(allows) : CanAdjust(allows) || CanAdjustBesideSteps(allows);
         if (!pressable || ShownKey is not { } shown || AdjustOfShown is not { RunId: { } runId } answer)
             return;
         _stepClicks.Clear();
@@ -1778,7 +1793,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                 {
                     Action = action,
                     RunId = runId,
-                    SeenAdjustSerial = remake ? seen : latest.AdjustSerial,
+                    SeenAdjustSerial = onShownAmount ? seen : latest.AdjustSerial,
                 }
                 : null,
             allows).ConfigureAwait(true);
@@ -4233,6 +4248,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _adjustStep.NotifyCanExecuteChanged();
         _adjustReset.NotifyCanExecuteChanged();
         _adjustRemake.NotifyCanExecuteChanged();
+        _adjustKeep.NotifyCanExecuteChanged();
         _joinedMove.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         ApplyRigLayoutToPanes();

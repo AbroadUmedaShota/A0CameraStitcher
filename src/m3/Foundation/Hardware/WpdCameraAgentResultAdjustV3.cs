@@ -7,7 +7,8 @@ namespace A0CameraStitcher.M3.Foundation.Hardware;
 // conversion of a step into pixels and no sentence of their own. The checks that the answer decides alone are made by
 // WpdCameraAgentProtocolV3Codec when the answer is read (the file WpdCameraAgentProtocolV3ResultAdjust.cs).
 
-public enum WpdV3ResultAdjustAction { Step, Reset, Remake }
+/// <summary>Keep (#471): the position that the amount entered gives becomes the calibration.</summary>
+public enum WpdV3ResultAdjustAction { Step, Reset, Remake, Keep }
 
 public enum WpdV3ResultAdjustStatus { Idle, Remaking, Failed }
 
@@ -16,6 +17,7 @@ public sealed record WpdV3ResultAdjustAllowed
     public required bool Step { get; init; }
     public required bool Reset { get; init; }
     public required bool Remake { get; init; }
+    public required bool Keep { get; init; }
 }
 
 /// <summary>The answer to <c>resultAdjust</c> (#445). The app shows it as it is: it computes no amount and makes no sentence.</summary>

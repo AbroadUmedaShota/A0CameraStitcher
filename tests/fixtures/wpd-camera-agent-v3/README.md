@@ -316,18 +316,19 @@
 
 | 見本 | 状態 |
 | --- | --- |
-| `result-adjust-idle` | 結果あり（`runId`・版 1）。手直しを出せる。入れた量があり、矢印・戻す・作り直しの 3 つとも押せる |
+| `result-adjust-idle` | 結果あり（`runId`・版 1）。手直しを出せる。入れた量があり、矢印・戻す・作り直しの 3 つが押せる（校正に入れるは押せない） |
 | `result-adjust-checking` | 押した矢印を確かめている間。`rows` に「確かめています」の文があり、どれも押せない |
 | `result-adjust-remaking` | 作り直している間（`status` が `remaking`）。どれも押せない |
-| `result-adjust-failed` | 作り直しに失敗した後（`status` が `failed`）。入れた量はそのまま、3 つとも押せる |
+| `result-adjust-failed` | 作り直しに失敗した後（`status` が `failed`）。入れた量はそのまま、矢印・戻す・作り直しが押せる |
 | `result-adjust-not-offered`・`-condition-changed` | 手直しの対象外の合成、条件が撮影の時と違う合成（`available` が偽。理由の文が 1 行あり、どれも押せない） |
 | `result-adjust-no-result` | 結果が無い。`runId` と `revision` が null、`rows` は空、どれも押せない |
 | `result-adjust-revision` | 版 2 を出している。入れた量は作り直した時のまま（作り直しは押せない） |
+| `result-adjust-keep-offered` | 位置を校正に入れられる答え。4 つとも押せる。`rows` の 2 行目は［この位置を校正に入れる］を案内する文（#471） |
 | `result-adjust-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
 | `result-adjust-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
-| `result-adjust-press-step`・`-press-reset`・`-press-remake`・`-press-step-corner` | 受けた押下（欄をそのまま返す）。矢印は `direction` と `size` を持ち、戻すと作り直しは持たない。最後の 1 つは通し番号の最大（2^31 - 1）と最大の長さの run |
+| `result-adjust-press-step`・`-press-reset`・`-press-remake`・`-press-keep`・`-press-step-corner` | 受けた押下（欄をそのまま返す）。矢印は `direction` と `size` を持ち、戻す・作り直し・校正に入れるは持たない。最後の 1 つは通し番号の最大（2^31 - 1）と最大の長さの run |
 | `result-adjust-refuse-*`（`capture-running`・`seen-serial-changed`・`composite-not-ready`） | 押下の断り（`PressNotAllowed` と、既存の 3 つの符号） |
-| `result-adjust-refuse-unknown-action` | `action` が 3 つのどれでもない押下（`UnknownPress`） |
+| `result-adjust-refuse-unknown-action` | `action` が 4 つのどれでもない押下（`UnknownPress`） |
 | `result-adjust-refuse-unexpected-field-*` | `action` の無い押下、戻すのに `direction` と `size` を持つ押下（`UnexpectedField`） |
 | `result-adjust-refuse-invalid-field-type-*` | run の形が違う、通し番号が負（`InvalidFieldType`） |
 | `result-adjust-refuse-unknown-direction`・`-unknown-step-size`・`-invalid-press-id` | 表に無い方向、表に無い大きさ、書式の違う `pressId` |
@@ -335,10 +336,10 @@
 | `state-capture-composite-revision` | 状態。作り直した合成。結果の最後の欄が `revision`（2）で、行に kind `revision` がある |
 
 - 文は見本の文。本物の文は Agent が 1 度だけ作る（`result_adjust_text`）。見本は文の中身を決めない
-- 手直しを出せる答え（`available` が真）の `rows` は、1 行目が見出し、2 行目がこの手直しの効く範囲の文（「この手直しは、この 1 枚だけに使います。次の撮影には使いません」。`result_adjust_text::OnlyThisSheetText`。#456）、3 行目からが確かめ中・断り・進み・失敗の文。出せない答え（`available` が偽）には 2 行目の文は無い
+- 手直しを出せる答え（`available` が真）の `rows` は、1 行目が見出し、2 行目がこの手直しの効く範囲の文（`result_adjust_text::OnlyThisSheetText`。#456。位置を校正に入れられない Agent は「この手直しは、この 1 枚だけに使います。次の撮影には使いません」、入れられる Agent は［この位置を校正に入れる］を案内する文。#471）、3 行目からが確かめ中・断り・進み・失敗の文。出せない答え（`available` が偽）には 2 行目の文は無い
 - 値は作り物（run、通し番号 3〜7）。`adjustSerial` は 0 から 2^31 - 1 まで、`revision` は 1 から 999 まで。状態の結果の `revision` は 2 以上の時だけ書く。版 1 と合成の無い結果には欄そのものが無い
 - 押下の欄の順は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`、矢印だけ続けて `direction`・`size`。量（px・度）は線に載せない
-- 答えの `allowed` が全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間
+- 答えの `allowed` はちょうど 4 つ（`step`・`reset`・`remake`・`keep` の順）。全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間・校正に入れている間（`status` は `idle` のまま、`rows` に文が出る）
 
 ## 結果の画面の下見（任意。#446）
 

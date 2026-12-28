@@ -3459,6 +3459,9 @@
                                                                                     AutomationProperties.AutomationId="WpdAdjustReset" />
                                                                             <Button Content="作り直す" Command="{Binding AdjustRemakeCommand}" Margin="0,4,0,0"
                                                                                     AutomationProperties.AutomationId="WpdAdjustRemake" />
+                                                                            <!-- 手直しの位置を校正に入れる（Issue #471）。押せるかどうかと、押した後の文はカメラ用プログラムの物。 -->
+                                                                            <Button Content="この位置を校正に入れる" Command="{Binding AdjustKeepCommand}" Margin="0,4,0,0"
+                                                                                    AutomationProperties.AutomationId="WpdAdjustKeep" />
                                                                         </StackPanel>
                                                                     </Expander>
                                                                 </StackPanel>

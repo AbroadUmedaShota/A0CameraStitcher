@@ -3,7 +3,7 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
 /// The client's part of the hand adjustment of the result screen (#445): the read of <c>resultAdjust</c> and the press
-/// <c>AdjustResult</c> with its three actions. The answers are built in code. The waits of the calls and the calls that are not written
+/// <c>AdjustResult</c> with its four actions. The answers are built in code. The waits of the calls and the calls that are not written
 /// before an accepted hello are covered with the other calls in the tests of the whole client.
 /// </summary>
 static partial class WpdCameraAgentClientV3Tests
@@ -45,7 +45,7 @@ static partial class WpdCameraAgentClientV3Tests
             Check.True(reply.Succeeded, "An answer that is right is read as an acceptance.");
             Check.True(
                 reply.Value!.Available && reply.Value.Status == WpdV3ResultAdjustStatus.Idle && reply.Value.AdjustSerial == 3 &&
-                reply.Value.Allowed.Step && reply.Value.Allowed.Reset && reply.Value.Allowed.Remake,
+                reply.Value.Allowed.Step && reply.Value.Allowed.Reset && reply.Value.Allowed.Remake && !reply.Value.Allowed.Keep,
                 "The answer is handed on as it was read.");
         }
 
@@ -91,7 +91,7 @@ static partial class WpdCameraAgentClientV3Tests
         var client = await AcceptedClientAsync(transport, pressIdFactory: ids.Next);
         var adjustClient = (IWpdResultAdjustClient)client;
 
-        // A step carries the direction and the size; a reset and a remake carry neither. Each press has a press ID of its own.
+        // A step carries the direction and the size; a reset, a remake and a keep carry neither. Each press has a press ID of its own.
         var step = new WpdV3AdjustResultPress
         {
             Action = WpdV3ResultAdjustAction.Step,
@@ -102,9 +102,10 @@ static partial class WpdCameraAgentClientV3Tests
         };
         var reset = new WpdV3AdjustResultPress { Action = WpdV3ResultAdjustAction.Reset, RunId = "run-111-1", SeenAdjustSerial = 4 };
         var remake = new WpdV3AdjustResultPress { Action = WpdV3ResultAdjustAction.Remake, RunId = "run-111-1", SeenAdjustSerial = 5 };
+        var keep = new WpdV3AdjustResultPress { Action = WpdV3ResultAdjustAction.Keep, RunId = "run-111-1", SeenAdjustSerial = 6 };
         var pressIds = new List<string>();
         var count = 0;
-        foreach (var (press, fieldCount, action) in new[] { (step, 7, "step"), (reset, 5, "reset"), (remake, 5, "remake") })
+        foreach (var (press, fieldCount, action) in new[] { (step, 7, "step"), (reset, 5, "reset"), (remake, 5, "remake"), (keep, 5, "keep") })
         {
             var before = transport.Requests.Count;
             var answer = await adjustClient.AdjustResultAsync(press);
@@ -124,7 +125,7 @@ static partial class WpdCameraAgentClientV3Tests
             pressIds.Add(written["pressId"]!.GetValue<string>());
         }
 
-        Check.Equal(3, pressIds.Distinct().Count());
+        Check.Equal(4, pressIds.Distinct().Count());
 
         // A press that the codec refuses is refused before a press ID is made and before anything is written.
         var sent = transport.Requests.Count;
@@ -138,6 +139,8 @@ static partial class WpdCameraAgentClientV3Tests
             step with { Size = (WpdV3StepSize)99 },
             reset with { Direction = WpdV3StepDirection.Left },
             remake with { Size = WpdV3StepSize.Fine },
+            keep with { Direction = WpdV3StepDirection.Left },
+            keep with { Size = WpdV3StepSize.Fine },
             step with { Action = (WpdV3ResultAdjustAction)9 },
         })
         {
@@ -145,7 +148,7 @@ static partial class WpdCameraAgentClientV3Tests
         }
 
         await Check.ThrowsAsync<ArgumentNullException>(() => adjustClient.AdjustResultAsync(null!));
-        Check.Equal(3, ids.Count);
+        Check.Equal(4, ids.Count);
         Check.Equal(sent, transport.Requests.Count);
         Check.False(client.IsDistrusted, "A press the client refused to write is not the Agent's fault.");
 
