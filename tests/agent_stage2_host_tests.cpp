@@ -348,6 +348,76 @@ void PlacementGoesOn(const fs::path& folder) {
     fs::remove_all(root, ignored);
 }
 
+// #471: a condition placed in the folder while Live View runs, or while a start still looks for the bodies, is read by ReloadCondition and
+// drawn without a stop and a start by hand (a position that a person kept as the calibration on the result screen). The cameras run on. With
+// Live View stopped nothing begins.
+void ConditionIsReloadedWhileLiveRuns(const fs::path& folder) {
+    const auto place = [](const fs::path& from, const fs::path& to) {
+        std::error_code ignored;
+        fs::remove_all(to, ignored);
+        fs::create_directories(to);
+        for (const auto& entry : fs::directory_iterator(from)) fs::copy(entry.path(), to / entry.path().filename(), fs::copy_options::recursive);
+    };
+    const auto drawn_with = [](Agent& agent, const fs::path& root) {
+        const auto reference = ReferenceSha(root, m2::MountOrientation::normal, nullptr);
+        return PumpUntil(agent, [&] {
+            const auto picture = CompositeFrame(agent);
+            return picture && picture->placement_serial == State(agent).placement.serial && ShaOfFakeJpeg(picture->jpeg) == reference;
+        }, 20000);
+    };
+    const auto other = MakeSettings("reload-other", false, kOtherRegion);
+    std::error_code ignored;
+    // While Live View runs.
+    {
+        const auto root = NewFolder("reload-running");
+        place(folder, root);
+        Agent agent(Boundaries(root));
+        CHECK(StartAndDraw(agent).has_value());
+        const auto before = agent.session.ConditionInForce();
+        CHECK(before && before->Read());
+        place(other, root);
+        agent.session.ReloadCondition();
+        const auto after = agent.session.ConditionInForce();
+        CHECK(before && after && after->Read() && after->sha256 != before->sha256);
+        CHECK(drawn_with(agent, root));
+        const auto state = State(agent);
+        CHECK(state.cameras.size() == 2 && state.cameras[0].state == WpdAgentCameraState::Live && state.cameras[1].state == WpdAgentCameraState::Live);
+        StopAndWait(agent);
+        // Stopped: the next start reads the condition; the reload begins no session and draws nothing.
+        place(folder, root);
+        agent.session.ReloadCondition();
+        CHECK(!agent.session.LanesRunning());
+        std::string code;
+        CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
+        const auto again = StartAndDraw(agent);
+        CHECK(again && ShaOfFakeJpeg(again->jpeg) == ReferenceSha(root, m2::MountOrientation::normal, nullptr));
+        StopAndWait(agent);
+        fs::remove_all(root, ignored);
+    }
+    // While a start still looks for the bodies: the lanes that the press began had read the condition of before.
+    {
+        const auto root = NewFolder("reload-looking");
+        place(folder, root);
+        Agent agent(Boundaries(root));
+        world.discover_ms = 3000;
+        CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+        const auto before = agent.session.ConditionInForce();
+        place(other, root);
+        agent.session.ReloadCondition();
+        const auto looking = State(agent);
+        world.discover_ms = 0;
+        CHECK(looking.cameras.size() == 2 && looking.cameras[0].state == WpdAgentCameraState::Starting && looking.cameras[0].frame_count == 0);
+        const auto after = agent.session.ConditionInForce();
+        CHECK(before && before->Read() && after && after->Read() && after->sha256 != before->sha256);
+        CHECK(agent.session.LanesRunning());
+        CHECK(drawn_with(agent, root));
+        StopAndWait(agent);
+        fs::remove_all(root, ignored);
+    }
+    world.discover_ms = 0;
+    fs::remove_all(other, ignored);
+}
+
 // A condition that the Agent cannot use is said with a fixed sentence; nothing of the folder or of an exception leaves the Agent.
 void ConditionRefused() {
     const std::string needle = "zq7needleuser";
@@ -2967,6 +3037,8 @@ int main(int argc, char* argv[]) {
         LogLines();
         step("placement goes on");
         PlacementGoesOn(normal);
+        step("condition is reloaded while live runs");
+        ConditionIsReloadedWhileLiveRuns(normal);
         step("condition refused");
         ConditionRefused();
         step("condition does not need the mount file");

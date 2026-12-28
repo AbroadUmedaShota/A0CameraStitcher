@@ -168,7 +168,8 @@ struct ReadPlaces {
 // it (ReadConditionV3InForce), and it must be the condition that the result was made with; its profile is read from the same folder and held
 // to the SHA-256 that the record names. The record is the library's (MakeHandRevision: the pose bit for bit, the parent's identity, the pose
 // range and the cover at the pose). The write is the one write of a revision (PublishWpdAgentRevision), which reads the revision in force once
-// more and places the record only as its next one. Never throws: what fails after the write was begun is write_failed with may_be_written.
+// more and places the record only as its next one, and the revision in force is read back before "kept" is said. Never throws: what fails
+// after the write was begun is write_failed with may_be_written.
 [[nodiscard]] inline WpdAgentHandKeepOutcome KeepHandRevision(const record_store::TrustedSettingsRoot& settings,
     const a0::m2::experimental::FixedCompositeSha256& hash, const WpdAgentHandKeepRequest& request,
     std::chrono::system_clock::time_point created) noexcept {
@@ -219,6 +220,10 @@ struct ReadPlaces {
         const std::string text = PublishWpdAgentRevision(settings, hash, *made.condition);
         out.sequence = made.condition->revision.sequence;
         out.revision_sha256 = hash(std::vector<unsigned char>(text.begin(), text.end()));
+        // Read back as the capture reads it, as the confirmation of a calibration does: "kept" is said only when the revision in force now is
+        // the one just written. Otherwise the end stays write_failed with may_be_written.
+        const auto written = ReadConditionV3InForce(settings.Path(), hash);
+        if (!written || written->file_sha256 != out.revision_sha256) return out;
         out.end = WpdAgentHandKeepEnd::kept;
         return out;
     } catch (...) {

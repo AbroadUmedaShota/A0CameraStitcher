@@ -697,11 +697,13 @@ public:
     }
     // A revision of the condition was placed while Live View may run (#471: a position that a person kept as the calibration on the result
     // screen). The view of the placement reads the condition again, and when Live View runs the lanes of the session begin again, as at a
-    // change of the placement (ChangeRig), so that the picture is drawn with the new revision without a stop and a start by hand. Nothing is
-    // sent to a camera and stage 1's session is left as it is. With Live View stopped the next start reads the condition anyway.
+    // change of the placement (ChangeRig), so that the picture is drawn with the new revision without a stop and a start by hand. A start
+    // that still looks for the bodies has read the condition already (StartLive begins the lanes at the press), so it begins them again
+    // too: the two states are read in Tick's order. Nothing is sent to a camera and stage 1's session is left as it is. With Live View
+    // stopped the next start reads the condition anyway.
     void ReloadCondition(){
         ForgetRigCondition();
-        if(base_.LiveRunning() && !OneCameraSession())BeginLanes();
+        if((BodiesBeingLookedFor() || base_.LiveRunning()) && !OneCameraSession())BeginLanes();
     }
     // The state of each registered camera as stage 1 says it (the cameras of State(), without the rows, the composite and the level that
     // State() builds). Read only; it takes stage 1's mutex for a moment and sends nothing. Empty when stage 1 gives no state.

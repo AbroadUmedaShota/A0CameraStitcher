@@ -238,7 +238,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 resultAdjust samples are read and their press requests written byte for byte (#445)", WpdCameraAgentProtocolV3Tests.ResultAdjustSamplesAreReadAndWrittenAsync),
     ("WPD dual v3 result hand adjustment sources hold no sentence of the refusal table (#445)", WpdCameraAgentProtocolV3Tests.TheResultAdjustSourcesHoldNoSentenceAsync),
     ("WPD dual v3 client reads the result hand adjustment, or the refusal of an Agent without it (#445)", WpdCameraAgentClientV3Tests.ResultAdjustIsReadOrRefusedAsUnsupportedAsync),
-    ("WPD dual v3 client presses the result hand adjustment as a step, a reset or a remake (#445)", WpdCameraAgentClientV3Tests.ResultAdjustIsPressedAsAStepAResetOrARemakeAsync),
+    ("WPD dual v3 client presses the result hand adjustment as a step, a reset, a remake or a keep (#445, #471)", WpdCameraAgentClientV3Tests.ResultAdjustIsPressedAsAStepAResetOrARemakeAsync),
     ("WPD dual v3 result preview names and tables are the names of the agreement (#446)", WpdCameraAgentProtocolV3Tests.ResultPreviewNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 resultPreview request is written field for field (#446)", WpdCameraAgentProtocolV3Tests.ResultPreviewRequestsAreWrittenFieldForFieldAsync),
     ("WPD dual v3 resultPreview answer is read as the Agent said it (#446)", WpdCameraAgentProtocolV3Tests.ResultPreviewAnswerIsReadAsTheAgentSaidItAsync),
