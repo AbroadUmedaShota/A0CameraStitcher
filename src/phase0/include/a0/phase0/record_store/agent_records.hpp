@@ -7,6 +7,9 @@
 //   - a run folder is made exclusively under that root (RecordRun::CreateExclusive),
 //   - names are checked once (SafeName::Check, RunId::Check) and only the checked types are accepted afterwards,
 //   - places inside a run are named by RunPart, never by a path.
+// Nothing that was written is taken away again, with one exception (#469): the copy of a photograph that its transfer wrote
+// (transport\<alias>.jpg.partial) goes once the original of that photograph was read again and verified
+// (RetireTransportAfterVerifiedOriginal).
 // Declarations only: there is no function body in this header, so a translation unit that includes it carries no write call.
 // The functions that take a path live in a separate header for the operator window and the command line tool.
 
@@ -185,7 +188,8 @@ private:
 };
 
 // Places inside a run folder.
-//   transport           the folder transport under the run
+//   transport           the folder transport under the run (the copies that the transfers write; RetireTransportAfterVerifiedOriginal says
+//                       which of them goes, and every other one stays as evidence)
 //   capture             the folder capture/<alias> under the run
 //   quarantine_capture  the folder quarantine/capture/<alias> under the run
 //   state               the folder state under the run
@@ -323,5 +327,153 @@ using StateCallback = std::function<void(std::string_view state, std::string_vie
     const std::vector<CaptureCandidate>& candidates,
     std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state);
+
+// What came of the copy that a transfer wrote (RetireTransportAfterVerifiedOriginal). Only Removed took the file away; every other
+// value left the run as it was.
+enum class TransportRetire {
+    Removed,
+    KeptOriginalMissing,   // the run holds no original of this camera
+    KeptOriginalDiffers,   // the original could not be read, or it is not the photograph that was recorded
+    KeptNoTransferFile,    // there is no copy (nothing to do)
+    KeptTransferDiffers,   // the copy could not be read, is not a plain file, or does not hold the bytes of the recorded photograph
+    KeptRemoveFailed,      // the copy is in use, or the operating system did not take it away
+};
+
+// Takes away the copy of a photograph that its transfer wrote, transport\<alias>.jpg.partial of this run, once the same photograph stands as
+// capture\<alias>\original.jpg (#469: a kept photograph is on the disk once, not twice). `bytes` and `sha256` are what
+// PersistOriginalExactlyOne answered with success. The original is read again here, and the copy is compared with the same size and SHA-256;
+// when either is not that photograph, the copy stays. The name is made here, so no other file of the run, no other camera's copy and no
+// file of another run can go. The caller asks once for a camera, after its camera transaction and only while time is left.
+//
+// Not covered, and kept as evidence on purpose:
+//   - the copy that a process left when it ended before this call (nothing looks for it later);
+//   - the empty file of a capture that was refused after its transfer was opened and before anything was received;
+//   - the copies of the development preview, which has an entrance and a name of its own (<alias>-transport.jpg.partial).
+// Never throws, and the answer changes nothing of the capture: it is for the diagnostic line.
+[[nodiscard]] TransportRetire RetireTransportAfterVerifiedOriginal(
+    const RecordRun& run, const SafeName& alias, std::uint64_t bytes, std::string_view sha256) noexcept;
+
+// How many bytes the current user may still write on the volume that holds the root (#469). nullopt when it cannot be told: the root is not
+// made yet, or the operating system does not answer. Reads only and never throws.
+[[nodiscard]] std::optional<std::uint64_t> RecordVolumeFreeBytes(const TrustedRecordRoot& root) noexcept;
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Diagnostic lines.
+//
+// The lines that the camera agent writes to its standard error are kept by the operator application in memory only (200 lines, the
+// rest is dropped, and all of it is gone when the application closes). This is the file for the same lines, so that a failed capture
+// can be followed after the application or the agent has ended.
+//   - Place: <capture records root>\diagnostics\diag-<milliseconds>-<sequence>.log. The folder is made under a root that is there
+//     already (the root itself is never made here, so the first-run check of the holds is not touched) and only when no reparse point
+//     is in the chain from the volume down. Nothing else is ever written in it, and nothing in it is ever removed, replaced, moved or
+//     overwritten: a file is made new and is only appended to by the process that made it. Another process may open a file for reading
+//     only while it is written (a line is in the file as soon as it is accepted, with no buffer of the store's own); it cannot open it
+//     for writing or appending, delete it or move it.
+//   - Content: one line per record, "<UTC time> <line>". A line is kept only when IsKeptDiagnosticLine says it has the shape of a fixed
+//     line of the agent and a head that the list of kept heads names (see there). Anything else is refused at this entrance and only
+//     counted.
+//   - Size: at most kDiagnosticFileMaxBytes in a file, then the next file is started. At most kDiagnosticFilesMax files of the exact name
+//     shape stand directly in the folder (a plain file of that name counts; another name, a folder, a link and a file anywhere else do
+//     not). When that many stand there, no new file is made and nothing is removed to make room: the lines are dropped and counted
+//     (unwritten), and the next try, after the wait, counts the files again.
+//   - Failure: nothing here throws. When no file can be made or written, the lines are held in memory (the most recent
+//     kDiagnosticPendingMaxLines of them), written when a file can be made again, and counted when they are lost (a full folder drops
+//     them at once, as above). The camera work never waits for the disk: DiagnosticLogSink writes from a thread of its own.
+// Declarations only, like the rest of this header.
+
+inline constexpr std::size_t kDiagnosticLineMaxChars = 200;
+inline constexpr std::size_t kDiagnosticFileMaxBytes = 256U * 1024U;
+inline constexpr std::size_t kDiagnosticFilesMax = 256;
+inline constexpr std::size_t kDiagnosticPendingMaxLines = 64;
+inline constexpr std::size_t kDiagnosticQueueMaxLines = 256;
+
+// The shape of a line that may be written: 1 to kDiagnosticLineMaxChars characters of printable ASCII, words separated by one space,
+// at most 16 words. A word is one of
+//   - lower case letters, '_' and '-' (no digit, not a run of eight or more letters of a to f), at most 40 characters;
+//   - a camera alias, CAM-A to CAM-D;
+//   - <key>=<value>. The key is a letter and then letters, digits and '_' (2 to 40 characters) and does not hold a word of a measurement,
+//     an identifier, a path or a secret (serial, digest, sha, hash, label, path, folder, secret, token, password, user, value, map,
+//     tilt, seam, delta, shift, offset, scale, angle, degree, pitch, roll, position, residual). The value is a word as above, a
+//     camera alias, a decimal number of 1 to 6 digits with no sign or point, or "0x" and lower case hexadecimal digits when the key is
+//     a result code: 1 to 8 digits for hr, mtp and start_ready, 1 to 4 digits for notice_code. The key "reasons" alone may also hold 1 to
+//     8 words of the first kind joined by ',' with no space (the reasons an estimate was refused for, #467).
+// A backslash, a slash, a colon, a point, a quote, a non-ASCII character, a control character, a long number and a mix of letters and
+// digits in a value are therefore all refused.
+[[nodiscard]] bool IsDiagnosticLine(std::string_view line) noexcept;
+
+// A line that may be written: IsDiagnosticLine and a head on the list of kept heads. The head is the first word of the line cut at '='
+// ("lease=acquired" has the head "lease"); when the first word is a camera alias, the head is the word after it ("CAM-A failure code=101"
+// has the head "failure"). The list holds the heads of the lines that follow a person's press, a step of a capture, the start and the end
+// of a Live View session, a failure, and the start and the end of the process, so that what a person does, and not the number of frames
+// or turns of a loop, decides how many lines the file takes. A line whose head is not on the list is refused like a line of the wrong
+// shape.
+[[nodiscard]] bool IsKeptDiagnosticLine(std::string_view line) noexcept;
+
+struct DiagnosticCounts {
+    std::uint64_t written{};       // lines that reached a file
+    std::uint64_t refused{};       // lines whose shape or head the entrance refused
+    std::uint64_t unwritten{};     // lines of the right shape that were lost (no place, a failed write, a full queue, a full folder)
+    std::uint32_t files_opened{};
+};
+
+// The limits of a file. The camera agent uses the defaults. A caller (a test) can only make them tighter: a larger size or a larger
+// number of files is brought back to the constants above, a size below 256 bytes to 256 and a number of files below 1 to 1.
+struct DiagnosticLimits {
+    std::size_t file_max_bytes{kDiagnosticFileMaxBytes};
+    std::size_t files_max{kDiagnosticFilesMax};
+    // How long after a failure to make or write a file the next try waits (at most one minute).
+    std::chrono::milliseconds retry_after{2000};
+};
+
+// The file itself. One thread at a time may call Append and NoteCounts. The root is held, not made: the constructor touches nothing.
+class DiagnosticFile final {
+public:
+    explicit DiagnosticFile(const TrustedRecordRoot& root, const DiagnosticLimits& limits = DiagnosticLimits{});
+    ~DiagnosticFile();
+    DiagnosticFile(const DiagnosticFile&) = delete;
+    DiagnosticFile& operator=(const DiagnosticFile&) = delete;
+
+    // Writes "<UTC time of at> <line>" and returns true when the record reached the file. Never throws.
+    [[nodiscard]] bool Append(std::string_view line, std::chrono::system_clock::time_point at) noexcept;
+    // Writes one line "diagnostic_log refused=<n> unwritten=<n>" when either count changed since the last one. Never throws.
+    void NoteCounts() noexcept;
+    // For a caller that refused or lost a line before it reached Append. Both are safe from any thread.
+    void CountRefused() noexcept;
+    void CountUnwritten() noexcept;
+    [[nodiscard]] DiagnosticCounts Counts() const noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+// The file with a thread of its own: Submit never waits for the disk. At most kDiagnosticQueueMaxLines lines wait; a line that finds
+// the queue full is dropped and counted. The destructor writes what is queued and ends the thread.
+class DiagnosticLogSink final {
+public:
+    explicit DiagnosticLogSink(const TrustedRecordRoot& root, const DiagnosticLimits& limits = DiagnosticLimits{});
+    ~DiagnosticLogSink();
+    DiagnosticLogSink(const DiagnosticLogSink&) = delete;
+    DiagnosticLogSink& operator=(const DiagnosticLogSink&) = delete;
+
+    // The sink on the capture records root of the current user (TrustedRecordRoot::ForKnownFolder). nullptr when the root cannot be made or
+    // the thread cannot be started: the caller then goes on without a file.
+    [[nodiscard]] static std::unique_ptr<DiagnosticLogSink> ForKnownFolder() noexcept;
+
+    // Checks the shape and the head (a line that fails is counted and dropped), queues the line with the time now and returns. Never throws.
+    void Submit(std::string_view line) noexcept;
+    // Waits until everything queued before the call has been given to the file, or the limit passes. True when it was.
+    [[nodiscard]] bool Flush(std::chrono::milliseconds limit) noexcept;
+    [[nodiscard]] DiagnosticCounts Counts() const noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+static_assert(!std::is_copy_constructible_v<DiagnosticFile>);
+static_assert(!std::is_copy_constructible_v<DiagnosticLogSink>);
+static_assert(!std::is_constructible_v<DiagnosticFile, std::filesystem::path>);
+static_assert(!std::is_constructible_v<DiagnosticLogSink, std::filesystem::path>);
 
 } // namespace a0::phase0::record_store

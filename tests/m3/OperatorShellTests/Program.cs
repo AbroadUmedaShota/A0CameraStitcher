@@ -239,7 +239,7 @@ if (args is ["--wpd-agent-restart"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunAgentRestartAsync);
-        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button (no window); hardwareOperations=0");
+        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button, and the reason of the old Agent for the placement does not stay for the new one (no window); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)
@@ -259,6 +259,20 @@ if (args is ["--wpd-read-guard"])
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the guard of the read loop: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-settings-return"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunSettingsReturnAsync);
+        Console.WriteLine("PASS the setup screen goes back to the preparation screen when the panel was closed and Live View started again, and stays when it did not, and the AF buttons of one camera do not wait for ever for the layout (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the way back from the setup screen: {error}");
         return 1;
     }
 }
@@ -360,6 +374,56 @@ if (args is ["--wpd-live-grid"])
         return 1;
     }
 }
+if (args is ["--wpd-rig-turn"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigTurnAsync);
+        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was; the reason of a press not sent never covers another notice, the mark of a refused turn is per press, and a set-aside layout read leaves one line in the diagnostics; the grid shows the counts that were set at every quarter turn, the callout follows the picture's angle, and while a result is on the screen no button, band drop, command, key or invoke reaches the swap or the turn, and the reason of a press not taken is shown beside another notice, and the swap button and every turn button are in a bubble that the button [並び・向き] opens (only while the Agent answers a layout; it sends nothing, stays open through a press, lists the left camera first and closes with the layout or a result) and in no camera's row (windows, never resized); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the turn of a camera's picture: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-rig-placement-mark"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigPlacementMarkAsync);
+        Console.WriteLine("PASS while the Agent answers a placement that is not the calibrated one (calibrated false), a dot is on the button [並び・向き] (its help text is the Agent's line as it came) and, only while the joined view has no picture, the Agent's line is also in the place of the picture, under the Agent's own row there and wrapped inside the cell for a newline or a space between two sentences; a joined picture, a calibrated placement and an Agent without the layout show neither and the one line below the picture is as it was; nothing is read from a sentence, nothing is sent and no button is taken away (windows, never resized); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the sign of a placement that is not the calibrated one: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-rig-mouse"])
+{
+    // This group moves the real mouse (an interactive desktop, a hand off the mouse, about ten seconds). It reports SKIP, not PASS, for what it could not do.
+    // Exit code: 0 = passed, 1 = failed, 2 = skipped (not run, or not fully run); a skip is never counted as a pass.
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigMouseAsync);
+        if (WpdCaptureStageContracts.RigMouseSkipReason is { } skipped)
+        {
+            Console.WriteLine($"SKIP the placement through the real mouse was not (fully) run: {skipped}; hardwareOperations=0");
+            return 2;
+        }
+
+        Console.WriteLine("PASS a heading band dragged onto the other with the real mouse sends one swap and a refused drag sends nothing and shows the reason, and a click on the picture turned once reaches the pixel of the JPEG as it was sent (window on the screen, the cursor put back); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the placement through the real mouse: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-af-buttons"])
 {
     try
@@ -385,6 +449,34 @@ if (args is ["--wpd-close-when-sends-ended"])
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the shutdown when the Agent sends nothing more: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-rig-layout-client"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutClientAsync);
+        Console.WriteLine("PASS the client that the lifecycle hands to the screen carries the placement part: the read is passed through and is not a press, the swap and the two turns are counted as presses, and a client without the part is answered as an Agent without it and sent nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the placement part of the lifecycle's client: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-rig-layout-stage"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutStageAsync);
+        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read, one swap press and one press of each turn (a camera, both cameras) reach the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken, and stay held when the read after a press fails and are let go by the next good read (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the screen on the connection that the product makes: {error}");
         return 1;
     }
 }
@@ -666,6 +758,20 @@ if (args is ["--single-handoff-stop-order"])
     catch (Exception exception)
     {
         Console.Error.WriteLine($"FAIL late Live View frame is not dropped while stop ordering is serialized: {exception}");
+        return 1;
+    }
+}
+if (args is ["--unhandled-exception-policy"])
+{
+    try
+    {
+        UnhandledExceptionContracts.Run();
+        Console.WriteLine("PASS the catch-all for unexpected exceptions takes what can be survived, tells once, ends on what cannot be survived or keeps coming, and is registered in the app (pure policy and source checks, no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception exception)
+    {
+        Console.Error.WriteLine($"FAIL the catch-all for unexpected exceptions: {exception}");
         return 1;
     }
 }

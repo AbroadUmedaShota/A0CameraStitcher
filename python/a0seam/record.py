@@ -18,6 +18,7 @@ import platform
 import numpy as np
 
 from . import __version__
+from .errors import InputError
 from .jsonio import dumps
 from .rowfield import DESIGN_KEYS, REASON_BEYOND_LIMIT, REASON_NO_WINDOWS, REASON_TRIMMED
 
@@ -37,6 +38,50 @@ MIN_USED_KNOTS = 2
 # The median of A / B' over the flat windows must stay within this factor of G
 # (either way); outside it, B' was probably not the uncorrected sample. Proposal.
 MAX_STRIP_RATIO_TO_GLOBAL = 1.08
+
+# The placement of the two cameras (#463), in the form of the rig layout record:
+# {"left": {"camera": "CAM-A", "quarterTurns": 0}, "right": {"camera": "CAM-B", "quarterTurns": 0}}.
+# The plan is made for A at the left of the seam and B' at the right, both
+# turned alike by 0 or 180 degrees (today's placement). Any other placement is
+# refused with a reason, never estimated (#464 D4).
+RIG_LAYOUT_SIDES = ("left", "right")
+RIG_LAYOUT_SIDE_KEYS = ("camera", "quarterTurns")
+RIG_LAYOUT_CAMERAS = ("CAM-A", "CAM-B")
+TODAY_QUARTER_TURNS = (0, 2)
+
+
+def check_today_placement(rig_layout):
+    """Refuse a placement the plan is not made for. Raises InputError with the reason.
+
+    None (no placement said) is today's placement. A malformed placement is
+    refused as malformed; a well-formed one other than CAM-A at the left and
+    CAM-B at the right, both turned by 0 or both by 180 degrees, is refused
+    with what differs.
+    """
+    if rig_layout is None:
+        return
+    if not isinstance(rig_layout, dict) or set(rig_layout) != set(RIG_LAYOUT_SIDES):
+        raise InputError("rigLayout must be an object with exactly left and right")
+    sides = {}
+    for side in RIG_LAYOUT_SIDES:
+        placed = rig_layout[side]
+        if not isinstance(placed, dict) or set(placed) != set(RIG_LAYOUT_SIDE_KEYS):
+            raise InputError(f"rigLayout.{side} must have exactly camera and quarterTurns")
+        camera, turns = placed["camera"], placed["quarterTurns"]
+        if camera not in RIG_LAYOUT_CAMERAS:
+            raise InputError(f"rigLayout.{side}.camera must be CAM-A or CAM-B")
+        if isinstance(turns, bool) or not isinstance(turns, int) or not 0 <= turns <= 3:
+            raise InputError(f"rigLayout.{side}.quarterTurns must be an integer in 0..3")
+        sides[side] = (camera, turns)
+    (left_camera, left_turns), (right_camera, right_turns) = sides["left"], sides["right"]
+    if left_camera == right_camera:
+        raise InputError(f"rigLayout names {left_camera} on both sides")
+    if left_camera != "CAM-A":
+        raise InputError("rigLayout puts CAM-B at the left; the seam colour plan is made only for CAM-A at the left and CAM-B at the right")
+    if left_turns != right_turns:
+        raise InputError("rigLayout turns the two cameras differently; the seam colour plan is made only for both turned by 0 or both by 180 degrees")
+    if left_turns not in TODAY_QUARTER_TURNS:
+        raise InputError(f"rigLayout turns both cameras by {left_turns * 90} degrees; the seam colour plan is made only for both turned by 0 or both by 180 degrees")
 
 
 def environment():

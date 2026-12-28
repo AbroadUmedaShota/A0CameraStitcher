@@ -7,7 +7,9 @@
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/fixed_composite_tool_v2.hpp"
 #include "a0/phase0/experimental/live_registration_tracker.hpp"
+#include "live_turn_reference.hpp"
 #include "registration_fixtures.hpp"
+#include "rig_turn_cases.hpp"
 #include "synthetic_live_view_maps.hpp"
 #include <algorithm>
 #include <array>
@@ -709,6 +711,154 @@ void Determinism(const LoadedFixedCompositeConditionV2& v2){
     CHECK(LiveMappingDifferencePx(a,m,RegisteredMapping{},9)==LiveMappingDifferencePx(b,m,RegisteredMapping{},9));
 }
 
+// ---- Quarter turns by side (#463 stage 2) ----
+// A condition v3 calibrated with `placement`, in the record's one form for it: `orientation` alone for the placements that one
+// MountOrientation says with camera A at the left, the placement otherwise. The cameras are the fixture's for every placement, so the tables
+// of two placements differ by the turns of the frames only.
+LoadedFixedCompositeConditionV3 MakeV3At(const LoadedFixedCompositeConditionV2& v2,const RigPlacement& placement){
+    auto v3=MakeV3(v2,Pose{},true);
+    if(IsMountOrientationPlacement(placement)){v3.condition.orientation=*UniformMountOrientation(placement);v3.condition.placement.reset();}
+    else{v3.condition.orientation=MountOrientation::normal;v3.condition.placement=placement;}
+    return v3;
+}
+// S of one camera, written out again: the stored order of the reduced frame of a raw pixel.
+render::Point StoredOfRaw(const StillToLiveMapping& map,const render::Point& raw){return {raw.x*map.scale_x+map.offset_x,raw.y*map.scale_y+map.offset_y};}
+int MaxByteDifference(const render::BgrImage& a,const render::BgrImage& b){
+    if(a.width!=b.width || a.height!=b.height || a.bgr.size()!=b.bgr.size())return 256;
+    int largest=0;
+    for(size_t i=0;i<a.bgr.size();++i)largest=std::max(largest,std::abs(int(a.bgr[i])-int(b.bgr[i])));
+    return largest;
+}
+
+// T-B1 (R4): the plan of each of the twelve placements, with a synthetic S whose scales differ across and down and between the two cameras.
+// (a) the plan keeps the stored order of the frames and the counts; (b) each table is TurnPoint of S of the raw pixel over the stored size,
+// with the count of its side, bit for bit; (c) the frames of a side are of the turned size, and the picture drawn from frames turned like the
+// view is the picture of placement #0 (the same cameras), up to the last bit of the bilinear weights; (d) the placements #0 and #4 are the
+// forms that take one MountOrientation and the formula of stage 1, bit for bit; (e) counts that the condition was not made with, and a pair
+// whose stored sizes differ (the reduction gives 0 x 0), are refusals and not exceptions.
+void QuarterTurnPlans(const LoadedFixedCompositeConditionV2& v2){
+    namespace sm=synthetic_live_view_maps;
+    const unsigned w=640,h=427;
+    const auto maps=sm::SyntheticD810Maps(w,h);
+    CHECK(maps.camera_a.scale_x!=maps.camera_a.scale_y && maps.camera_a.scale_x!=maps.camera_b.scale_x);
+    const auto base=PlanFixedPreviewV3(MakeV3At(v2,kTwelvePlacements[0]),SideTurns{},w,h,&maps);
+    Check(!base.skip && base.mapped,"QuarterTurnPlans: the plan of placement #0");
+    if(base.skip || !base.mapped)return;
+    const auto frame_a=Textured(w,h,1),frame_b=Textured(w,h,2);
+    const auto picture0=RenderFixedPreview(base,frame_a,frame_b);
+    for(size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=SideTurnsOf(placement);
+        const std::string label="QuarterTurnPlans #"+std::to_string(i);
+        const auto v3=MakeV3At(v2,placement);
+        Check(SideTurnsOfCondition(v3.condition)==turns,label.c_str());
+        const auto plan=PlanFixedPreviewV3(v3,turns,w,h,&maps);
+        Check(!plan.skip && plan.live && plan.mapped,label.c_str());
+        if(plan.skip || !plan.live || !plan.mapped){std::cerr<<"  "<<plan.detail<<'\n';continue;}
+        // (a)
+        Check(plan.view_width==w && plan.view_height==h && plan.turns==turns && plan.live->turns==turns && plan.live->view_width==w &&
+            plan.live->view_height==h,label.c_str());
+        Check(plan.scale_x==w/7360.0 && plan.scale_y==h/4912.0 && SamePlanFields(base,plan),label.c_str());
+        // (b)
+        const auto& profile=v3.profile.parameters;
+        bool a_same=true,b_same=true;
+        std::uint64_t compared=0;
+        for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+            const render::Point at{double(x),double(y)};
+            const render::Point document{plan.grid.left_mm+(x+.5)*plan.grid.pitch_mm,plan.grid.top_mm+(y+.5)*plan.grid.pitch_mm};
+            render::Point raw_a{},raw_b{},got_a{},got_b{};
+            const bool placed_a=render::TryProjectDocument(profile.camera_a,document,raw_a),placed_b=render::TryProjectDocument(profile.camera_b,document,raw_b);
+            const bool shown_a=plan.mapped->camera_a(at,got_a),shown_b=plan.mapped->camera_b(at,got_b);
+            a_same=a_same && placed_a==shown_a && (!placed_a || SamePoint(TurnPoint(StoredOfRaw(maps.camera_a,raw_a),w,h,turns.left),got_a));
+            b_same=b_same && placed_b==shown_b && (!placed_b || SamePoint(TurnPoint(StoredOfRaw(maps.camera_b,raw_b),w,h,turns.right),got_b));
+            ++compared;
+        }
+        Check(a_same && b_same && compared>1000,label.c_str());
+        // (c)
+        const auto turned_a=TurnImage(frame_a,turns.left),turned_b=TurnImage(frame_b,turns.right);
+        Check(turned_a.width==TurnedSize(w,h,turns.left).width && turned_b.height==TurnedSize(w,h,turns.right).height,label.c_str());
+        const auto picture=RenderFixedPreview(plan,turned_a,turned_b);
+        Check(picture.record.seam_x==picture0.record.seam_x && MaxByteDifference(picture.image,picture0.image)<=2,label.c_str());
+        if(turns.left.Odd())REJECT(RenderFixedPreview(plan,frame_a,turned_b));
+        if(turns.right.Odd())REJECT(RenderFixedPreview(plan,turned_a,frame_b));
+        // (d)
+        if(i==0 || i==4){
+            const auto orientation=i==0?MountOrientation::normal:MountOrientation::rotated_180;
+            const bool turned=i==4;
+            const auto old=PlanFixedPreviewV3(v3,orientation,w,h,&maps);
+            Check(!old.skip && SamePlanFields(old,plan) && SameTables(old,plan,true,true),label.c_str());
+            Check(plan.live->turned==turned && old.live && old.live->turned==turned,label.c_str());
+            bool reference=true;
+            for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+                const render::Point at{double(x),double(y)};
+                const render::Point document{plan.grid.left_mm+(x+.5)*plan.grid.pitch_mm,plan.grid.top_mm+(y+.5)*plan.grid.pitch_mm};
+                render::Point raw_a{},raw_b{},got_a{},got_b{};
+                if(!render::TryProjectDocument(profile.camera_a,document,raw_a) || !render::TryProjectDocument(profile.camera_b,document,raw_b) ||
+                    !plan.mapped->camera_a(at,got_a) || !plan.mapped->camera_b(at,got_b)){reference=false;continue;}
+                reference=reference && SamePoint(live_turn_reference::LiveViewOfRaw(maps.camera_a,raw_a,w-1.0,h-1.0,turned),got_a) &&
+                    SamePoint(live_turn_reference::LiveViewOfRaw(maps.camera_b,raw_b,w-1.0,h-1.0,turned),got_b);
+            }
+            Check(reference,label.c_str());
+            Check(RenderFixedPreview(old,turned_a,turned_b).image.bgr==picture.image.bgr,label.c_str());
+        }
+    }
+    // (e)
+    auto refused=PlanFixedPreviewV3(MakeV3At(v2,kTwelvePlacements[8]),SideTurns{},w,h,&maps);
+    CHECK(refused.skip==FixedCompositeSkip::orientation_differs && refused.detail=="condition turns L1 R3, live turns L0 R0" && !refused.mapped);
+    refused=PlanFixedPreviewV3(MakeV3At(v2,kTwelvePlacements[4]),SideTurns{},w,h,&maps);
+    CHECK(refused.skip==FixedCompositeSkip::orientation_differs && refused.detail=="condition rotated-180, live normal" && !refused.mapped);
+    refused=PlanFixedPreviewV3(MakeV3At(v2,kTwelvePlacements[2]),SideTurnsOf(kTwelvePlacements[3]),w,h,&maps);
+    CHECK(!refused.skip);   // the same counts with the bodies exchanged: the planner reads the counts only
+    for(const auto& placement:kTwelvePlacements){
+        const auto zero=PlanFixedPreviewV3(MakeV3At(v2,placement),SideTurnsOf(placement),0,0,&maps);
+        CHECK(zero.skip==FixedCompositeSkip::size_differs && !zero.mapped && !zero.live);
+    }
+}
+
+// T-B2: for each placement, B's table baked for three registrations is the JPEG's registered mapping of camera B: the table's position taken
+// back to the stored order (UnturnPoint with the right side's count) and through S of camera B backwards is the raw pixel that the JPEG's
+// mapping gives at the same point of the drawing, within 1e-6 pixel of the capture.
+void QuarterTurnRebakeAgreesWithJpeg(const LoadedFixedCompositeConditionV2& v2){
+    namespace sm=synthetic_live_view_maps;
+    const unsigned w=640,h=427;
+    const auto maps=sm::SyntheticD810Maps(w,h);
+    const auto& sb=maps.camera_b;
+    const std::vector<RegisteredMapping> mappings{
+        RegisteredMapping{Pose{0.15,-0.1,0.3,2.0,-1.5,0.4},{},std::nullopt},
+        RegisteredMapping{Pose{-0.1,0.05,-0.2,-1.0,2.5,-0.3},{},std::nullopt},
+        RegisteredMapping{Pose{0.15,-0.1,0.3,2.0,-1.5,0.4},SurfacePlane{9.0,0.005,-0.003},std::nullopt}};
+    for(size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto turns=SideTurnsOf(kTwelvePlacements[i]);
+        const std::string label="QuarterTurnRebakeAgreesWithJpeg #"+std::to_string(i);
+        const auto v3=MakeV3At(v2,kTwelvePlacements[i]);
+        const auto& profile=v3.profile.parameters;
+        const auto& raster=v3.condition.raster;
+        const content_registration::PoseModel model(profile.camera_b);
+        const auto plan=PlanFixedPreviewV3(v3,turns,w,h,&maps);
+        Check(!plan.skip && plan.live,label.c_str());
+        if(plan.skip || !plan.live)continue;
+        const double s=plan.scale_x,pitch_jpeg=25.4/raster.dpi,pitch_live=pitch_jpeg/s;
+        const double left_mm=raster.region_um.left/1000.0,top_mm=raster.region_um.top/1000.0;
+        for(const auto& mapping:mappings){
+            const auto r=RebakePreviewB(plan,mapping);
+            Check(r.ok,label.c_str());
+            if(!r.ok){std::cerr<<"  "<<r.detail<<'\n';continue;}
+            const auto jpeg=RegisteredDocumentOutputToCamera(raster,profile.camera_a,profile.camera_b,model,mapping,v3.condition.seam.column);
+            double worst=0;int n=0;
+            for(std::uint32_t y=0;y<plan.output_height;y+=3)for(std::uint32_t x=0;x<plan.output_width;x+=3){
+                const render::Point drawing{left_mm+(x+.5)*pitch_live,top_mm+(y+.5)*pitch_live};
+                const render::Point at{(drawing.x-left_mm)/pitch_jpeg-.5,(drawing.y-top_mm)/pitch_jpeg-.5};
+                render::Point raw{},live{};
+                if(!jpeg(at,raw) || !r.plan.mapped->camera_b({double(x),double(y)},live))continue;
+                const auto stored=UnturnPoint(live,w,h,turns.right);
+                const render::Point back{(stored.x-sb.offset_x)/sb.scale_x,(stored.y-sb.offset_y)/sb.scale_y};
+                worst=std::max(worst,std::hypot(back.x-raw.x,back.y-raw.y));++n;
+            }
+            Check(n>100 && worst<1e-6,label.c_str());
+        }
+    }
+}
+
 double MillisecondsSince(std::chrono::steady_clock::time_point t0){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();}
 void Measure(const LoadedFixedCompositeConditionV2& v2){
     // The size of the whole sheet (the fixture cameras reach from 0 to 1175 mm across): the grid of a real rig.
@@ -785,6 +935,9 @@ int main(int argc,char* argv[]){
                 FollowsTheCamera("FollowsTheCamera normal",n,MountOrientation::normal);
                 FollowsTheCamera("FollowsTheCamera rotated-180",t,MountOrientation::rotated_180);
                 Determinism(n);
+                // Quarter turns by side (#463 stage 2).
+                QuarterTurnPlans(n);
+                QuarterTurnRebakeAgreesWithJpeg(n);
                 if(measure)Measure(n);
             }
         }

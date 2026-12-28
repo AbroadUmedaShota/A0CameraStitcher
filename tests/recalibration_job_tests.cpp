@@ -173,7 +173,8 @@ RecalibrationComputation FakeComputation(Fake mode, std::vector<std::string>* st
         if (mode == Fake::throws) throw std::runtime_error("a failure inside the computation (C:\\secret\\path\\x.jpg)");
         if (mode == Fake::throws_memory) throw std::bad_alloc();
         const auto parent = RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
-        // outside_sheet: B far enough along the sheet that the new raster leaves the profile's sheet (the real pieces refuse it).
+        // outside_sheet: B far enough along the sheet that the new raster would leave the profile's sheet. The real pieces hold the range inside
+        // the sheet (#468) and then refuse it, because no band of overlap is left on it.
         const auto pose = PoseForShift(parent.camera_b, mode == Fake::outside_sheet ? 500.0 : 30.0);
         const rc::ProfileFit fit{0.1, 0.3, 50};
         rc::Proposal p;
@@ -717,16 +718,50 @@ void Decisions() {
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, false) == RecalibrationVerdict::unusable);
-                // The gate's own findings are read for an excess too: any of them leaves a rejection, whatever the policy about suspect content.
-                for (const char* own : {"nothing-measured", "unconfirmed-content", "one-sided-content", "transition-outside-band", "content-unmeasured", "gate-undetermined", "something-new"})
-                    for (const auto policy : {SuspectContentPolicy::allow_with_warning, SuspectContentPolicy::reject}) {
-                        f = one([&](auto& t) {
-                            t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
-                            t.gate_findings = {own};
-                        }, policy);
+                // The gate's own findings are read for an excess too (#468). One that is never offered leaves a rejection, whatever the policy about
+                // suspect content; one that is offered is its own finding after the excess, and the person decides on all of them.
+                const auto beside = [&](std::vector<std::string> own, SuspectContentPolicy policy) {
+                    return one([&](auto& t) {
+                        t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
+                        t.gate_findings = std::move(own);
+                    }, policy);
+                };
+                for (const auto policy : {SuspectContentPolicy::allow_with_warning, SuspectContentPolicy::reject}) {
+                    for (const char* own : {"transition-outside-band", "gate-undetermined", "something-new"}) {
+                        f = beside({own}, policy);
                         CHECK(Is(f, FindingClass::rejected, "gate-fail"));
                         CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+                        f = beside({"content-unmeasured", own}, policy);
+                        CHECK(Is(f, FindingClass::rejected, "gate-fail"));
                     }
+                    for (const auto& [own, code] : std::vector<std::pair<std::string, std::string>>{{"nothing-measured", "gate-nothing-measured"},
+                             {"content-unmeasured", "gate-content-unmeasured"}, {"dx-unmeasured", "gate-dx-unmeasured"}, {"placement-unverified", "gate-placement-unverified"}}) {
+                        f = beside({own, own}, policy);
+                        CHECK(f.size() == 2 && f[0].klass == FindingClass::unverified && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == code);
+                        CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+                        CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
+                    }
+                }
+                // A point near the line that a second measurement did not confirm, beside the excess: the same finding as when the seam could not be measured.
+                f = beside({"unconfirmed-content", "content-unmeasured"}, SuspectContentPolicy::reject);
+                CHECK(f.size() == 3 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-line-unconfirmed" && f[2].code == "gate-content-unmeasured");
+                CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+                f = beside({"unconfirmed-content"}, SuspectContentPolicy::allow_with_warning);
+                CHECK(f.size() == 2 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-unconfirmed-content");
+                // Content in one camera only is offered by the policy about suspect content alone.
+                f = beside({"one-sided-content"}, SuspectContentPolicy::reject);
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                f = beside({"one-sided-content"}, SuspectContentPolicy::allow_with_warning);
+                CHECK(f.size() == 2 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-one-sided-content");
+                // Beside an excess that is not offered (an estimate that is not verified, the policy of before), the findings are not listed: one rejection.
+                f = one([&](auto& t) { t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true; t.gate_findings = {"content-unmeasured"}; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                {
+                    auto t = s; t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
+                    t.gate_findings = {"content-unmeasured"};
+                    f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::reject);
+                    CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                }
                 // What the seam gate's reasons say: a measured misalignment alone is a measured excess. A prediction, a placement that the
                 // surroundings contradict, a transition outside the band, a reason that is not known, or no misalignment among them: not.
                 for (const auto& reasons : std::vector<std::vector<std::string>>{
@@ -804,6 +839,25 @@ void Decisions() {
             auto out_of_range = p; out_of_range.verification.state = cr::RegistrationState::out_of_envelope;
             CHECK(!CandidateCheckVerified(rc::Proposal{}) && !CandidateCheckVerified(not_ready) && !CandidateCheckVerified(not_run) && !CandidateCheckVerified(not_passed) &&
                 !CandidateCheckVerified(undetermined) && !CandidateCheckVerified(out_of_range));
+            // What the sample's seam asks of that check (#468): the same, or a candidate that the computation kept when the check's estimate was verified
+            // and only its displacement was over the line. No candidate, another refusal beside it, or an estimate that was not verified: not.
+            CHECK(CandidateCheckEstimateHeld(p) && !CandidateCheckEstimateHeld(rc::Proposal{}) && !CandidateCheckEstimateHeld(not_passed));
+            // A candidate that only has to be there (no field of it is read here). It is written out because a candidate cannot be made
+            // empty: the render parameters of its binding have no default.
+            const render::CameraProjection no_camera{render::CameraIntrinsics{0, 0, 0, 0}, render::LensDistortion{0, 0, 0, 0, 0}, render::Matrix3{}};
+            auto kept = not_passed; kept.ready = false; kept.refusals = {rc::Refusal::reestimate_displacement};
+            kept.candidate = rc::Candidate{std::string{}, std::string{}, m2e::FixedCompositeConditionV3{}, std::string{}, std::string{},
+                m2e::FixedCompositeProfileBinding{render::DocumentRenderParameters{render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0},
+                    no_camera, no_camera, a0::m2::StitchLayout::camera_a_left_camera_b_right, render::Resampling::bilinear}, std::nullopt, std::string{}, std::string{}},
+                m2e::CreationCheckDetailsV3{}};
+            CHECK(CandidateCheckEstimateHeld(kept) && !CandidateCheckVerified(kept));
+            auto dropped = kept; dropped.candidate.reset();
+            auto two = kept; two.refusals.push_back(rc::Refusal::tilt_exceeded);
+            auto other = kept; other.refusals = {rc::Refusal::reestimate_not_verified};
+            auto kept_undetermined = kept; kept_undetermined.verification.state = cr::RegistrationState::undetermined;
+            auto kept_not_run = kept; kept_not_run.verification.performed = false;
+            CHECK(!CandidateCheckEstimateHeld(dropped) && !CandidateCheckEstimateHeld(two) && !CandidateCheckEstimateHeld(other) &&
+                !CandidateCheckEstimateHeld(kept_undetermined) && !CandidateCheckEstimateHeld(kept_not_run));
         }
         // too-few-points on the sample's estimate, told by the same counts: the blocks that were counted agree and the fine stage stopped on
         // its first measurement (a shortage); more than half of the blocks disagree, or the stop came on the second measurement (a doubt).
@@ -1172,6 +1226,7 @@ struct GridCalls {
     std::vector<std::array<std::string, 2>> propose_mat_sha;
     rc::Proposal answer;
     std::function<rc::Proposal(const rc::Inputs&)> make_answer;   // when set, the answer is made from the inputs it is given
+    std::function<void(std::size_t, rc::MatGridReading&)> edit_reading;   // when set, each camera's reading of the mat is changed by it
 };
 rc::MatGridReading ReadingOf(std::size_t camera, const std::string& refusal = {}) {
     const double d = static_cast<double>(camera) + 1.0;
@@ -1198,7 +1253,9 @@ RecalibrationComputation GridComputation(Fake mode, GridCalls& calls, std::array
         calls.first_pixel.push_back(picture.bgr.empty() ? -1 : static_cast<int>(picture.bgr[0]));
         calls.projection_shift.push_back(projection.document_to_image[2]);
         if (stop) stop->request_stop();
-        return ReadingOf(camera, refusals[camera]);
+        auto reading = ReadingOf(camera, refusals[camera]);
+        if (calls.edit_reading) calls.edit_reading(camera, reading);
+        return reading;
     };
     c.propose_from_mat = [&calls](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>& readings, const std::array<std::string, 2>& mat_sha, std::int64_t root_bottom_um) {
         calls.propose_mat_sha.push_back(mat_sha);
@@ -1398,7 +1455,8 @@ void MatPairFirst(const Pair& pair) {
     }
     {   // A candidate of the mat path that its own check passed (ready) is offered as it stands, and one whose paper's shift could not be measured is offered with the
         // finding that says so. A candidate whose check could not be made for want of marks alone is offered as unchecked, as the proposal gave it (not rebuilt from a pose), when the paper's shift was measured.
-        // Every other way not to pass leaves no candidate, and so does a check that was not made when the paper's shift was not measured either.
+        // A check that was not made when the paper's shift was not measured either is offered too (#470: a calibration is not stopped for want of marks on the paper),
+        // with the finding that says that nothing on the paper confirmed the numbering. A proposal that carries no candidate is not offered.
         const auto make = [](const rc::Inputs& in) {
             const auto parent = RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
             auto p = rc::ProposeFromPose(in, PoseForShift(parent.camera_b, 30.0), rc::ProfileFit{0.1, 0.3, 50}, kRecord);
@@ -1418,8 +1476,8 @@ void MatPairFirst(const Pair& pair) {
                 p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-not-verified"}}},
             {"not checked and shift not measured", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"}; p.verification.evidence = StoppedFirstNothingCounted();
-                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
-                {{FindingClass::rejected, "mat-refused"}}},
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, true,
+                {{FindingClass::unverified, "reestimate-not-verified"}, {FindingClass::unverified, "paper-shift-not-measured"}, {FindingClass::unverified, "numbering-not-confirmed"}}},
             {"refused for want of any check", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::mat_refused}; p.refusal_reason[rc::Refusal::mat_refused] = "mat-paper-shift-not-measured";
                 p.candidate.reset(); p.verification.performed = true; p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"};
                 p.verification.evidence = StoppedFirstNothingCounted(); p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
@@ -1427,8 +1485,36 @@ void MatPairFirst(const Pair& pair) {
             {"doubt", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.candidate.reset(); p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted(); },
                 false, {{FindingClass::rejected, "reestimate-doubtful"}}},
+            // #470: a check that looked wrong keeps its candidate, and the job offers it with the finding (its policy for a finding of that kind).
+            {"doubt, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-doubtful"}}},
+            // #470: the check found the pose out of range on a candidate that the path kept: it has its own code (not the one of a check that could not be made),
+            // and with the paper's shift left out, nothing on the paper confirms the numbering either.
+            {"out of range, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"};
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-out-of-range"}}},
+            {"out of range, shift left out", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"};
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->paper_shift_left_out = rc::mat::Refusal::paper_shift_over_line; }, true,
+                {{FindingClass::unverified, "reestimate-out-of-range"}, {FindingClass::unverified, "paper-shift-left-out"}, {FindingClass::unverified, "numbering-not-confirmed"}}},
+            {"out of range, no candidate", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.candidate.reset(); p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::out_of_envelope; p.verification.reasons = {"pose-out-of-range"}; }, false,
+                {{FindingClass::rejected, "reestimate-not-verified"}}},
+            // #470: the numbering was moved by whole cells on the paper's word: offered, and never as confirmed.
+            {"numbering moved", [&](rc::Proposal& p) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->numbering_moved_cells = std::array<int, 2>{-1, 5}; }, true,
+                {{FindingClass::unverified, "numbering-moved"}}},
             {"seam still moves", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_displacement}; p.candidate.reset(); p.verification.performed = true; }, false,
                 {{FindingClass::rejected, "reestimate-displacement"}}},
+            // #468: a candidate that the computation kept is offered with the finding, for the person to decide.
+            {"seam still moves, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_displacement}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::verified; p.verification.seam_displacement_px = 4.7;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-displacement"}}},
+            {"right edge not confirmed", [&](rc::Proposal& p) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->right_edge_looked = true;
+                p.mat->right_edge.findings = {rc::mat::Finding{rc::mat::Refusal::right_edge_too_few_nodes, -1}}; }, true,
+                {{FindingClass::unverified, "right-edge-not-confirmed"}}},
         };
         int serial = 0;
         for (const auto& c : cases) {
@@ -1442,12 +1528,28 @@ void MatPairFirst(const Pair& pair) {
                 // The mat path's own findings come first; whatever the sample of a flat pair adds comes after (gate, estimate), so only the ones of the path are compared.
                 std::vector<std::pair<FindingClass, std::string>> own;
                 for (const auto& f : o.findings)
-                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
+                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "right-edge-not-confirmed" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run" ||
+                        f.code == "numbering-not-confirmed" || f.code == "reestimate-out-of-range" || f.code == "paper-shift-left-out" || f.code == "numbering-moved")
                         own.emplace_back(f.klass, f.code);
                 if (own != c.findings) std::cerr << "case: " << c.name << std::endl;
                 CHECK(own == c.findings);
-                if (std::string(c.name) == "not checked and shift not measured" || std::string(c.name) == "refused for want of any check")
+                if (std::string(c.name) == "refused for want of any check")
                     CHECK(o.findings.front().reason == "mat-paper-shift-not-measured" && !o.ready && o.verdict == RecalibrationVerdict::unusable);
+                if (std::string(c.name) == "not checked and shift not measured" || std::string(c.name) == "doubt, candidate kept" || std::string(c.name) == "numbering moved" ||
+                    std::string(c.name) == "out of range, candidate kept" || std::string(c.name) == "out of range, shift left out")
+                    CHECK(o.verdict != RecalibrationVerdict::usable);   // offered, and never as confirmed
+                // The reason of a numbering that nothing confirms: empty for a want of marks, "not-agreed" when the check was made and did not hold.
+                for (const auto& f : o.findings) {
+                    if (f.code == "numbering-not-confirmed")
+                        CHECK(f.reason == (std::string(c.name) == "out of range, shift left out" ? "not-agreed" : ""));
+                    if (f.code == "numbering-moved") {
+                        CHECK(f.reason == "5");
+                        CHECK(std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_mat_numbering_moved cells=-1,5", 0) == 0; }));
+                        const auto tree = Tree(ReadAll(r.staging_folder / "recalibration-report.json"));
+                        const auto& moved = At(At(At(tree, "matPath"), "paperShift"), "numberingMovedCells");
+                        CHECK(moved.kind == json::JsonKind::array && moved.array.size() == 2);
+                    }
+                }
                 CHECK(o.candidate.has_value() == c.candidate);
                 CHECK(!HasCode(o, "mat-check-not-run") && !HasCode(o, "profile-invalid"));
                 if (!c.candidate) CHECK(!o.ready && o.verdict == RecalibrationVerdict::unusable && Snapshot(r.staging_folder).size() == 1);
@@ -1460,6 +1562,163 @@ void MatPairFirst(const Pair& pair) {
                     At(At(report, "matPath"), "numbering").kind == json::JsonKind::object && At(At(At(report, "matPath"), "lines"), "tilt").array.size() == 2);
                 CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
             }
+        }
+        // #470: what the job says of a candidate that the path offered past a softened line. A grid whose three ways of measuring the tilt differ by more than
+        // usual, a grid whose points lie further off the fitted lattice than usual, and a candidate made with the registration's ranges held to a share: each is
+        // offered with its own finding (class unverified, the number in the reason) and never as confirmed. A reading at the usual values adds none of them.
+        {
+            struct Softened { const char* name; double spread_deg, rms_px, share; const char* code; const char* reason; };
+            const std::vector<Softened> softened{
+                {"usual", 0.1, 0.5, 1.0, "", ""},
+                {"methods differ", 0.42, 0.5, 1.0, "mat-grid-methods-differ", "0.42"},
+                {"fit loose", 0.1, 0.95, 1.0, "mat-grid-fit-loose", "0.95"},
+                {"range narrowed", 0.1, 0.5, 0.35, "alignment-range-narrowed", "35"},
+            };
+            for (const auto& c : softened) {
+                GridCalls calls;
+                calls.edit_reading = [&](std::size_t camera, rc::MatGridReading& reading) {
+                    // Camera A reads as usual; camera B carries the case's values (the job takes the larger of the two).
+                    reading.method_spread_deg = camera == 1 ? c.spread_deg : 0.05;
+                    reading.fit.rms_px = camera == 1 ? c.rms_px : 0.4;
+                };
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    auto p = make(in);
+                    p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.alignment_range_share = c.share;
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-softened-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                std::vector<std::string> said;
+                for (const auto& f : o.findings)
+                    if (f.code == "mat-grid-methods-differ" || f.code == "mat-grid-fit-loose" || f.code == "alignment-range-narrowed") {
+                        said.push_back(f.code);
+                        CHECK(f.klass == FindingClass::unverified && f.reason == c.reason);
+                    }
+                if (said != (std::string(c.code).empty() ? std::vector<std::string>{} : std::vector<std::string>{c.code})) std::cerr << "softened case: " << c.name << std::endl;
+                CHECK(said == (std::string(c.code).empty() ? std::vector<std::string>{} : std::vector<std::string>{c.code}));
+                CHECK(o.candidate.has_value());
+                if (!std::string(c.code).empty()) CHECK(o.verdict != RecalibrationVerdict::usable && o.verdict != RecalibrationVerdict::unusable);
+                const bool range_line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_alignment_range share=0.35 candidate=1", 0) == 0; });
+                CHECK(range_line == (c.share < 1.0));
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines));
+            }
+        }
+        // The three lines of the mat path offered (the owner, 2026-12-27): a candidate that the computation made past a line (MatReport::over_line) is
+        // offered with one finding for each line (class unverified, the state or the number in the reason) and never as confirmed, also when its own
+        // check came out verified. A right edge that was measured and is past its line is not said to be "not confirmed" as well.
+        {
+            using MatRefusal = rc::mat::Refusal;
+            struct Over { const char* name; std::vector<rc::mat::Finding> over; double bottom_cut_mm, right_edge_mm; bool ready; std::vector<std::pair<std::string, std::string>> said; };
+            const std::vector<Over> overs{
+                {"inside every line", {}, 12.0, 1.0, true, {}},
+                {"tilt exceeded", {{MatRefusal::tilt_exceeded, 0}}, 0.0, 0.0, true, {{"tilt-over-line", "exceeded"}}},
+                {"tilt on the boundary, both cameras", {{MatRefusal::tilt_boundary, 0}, {MatRefusal::tilt_boundary, 1}}, 0.0, 0.0, true, {{"tilt-over-line", "boundary"}}},
+                {"tilt exceeded and on the boundary", {{MatRefusal::tilt_boundary, 0}, {MatRefusal::tilt_exceeded, 1}}, 0.0, 0.0, true,
+                    {{"tilt-over-line", "exceeded"}, {"tilt-over-line", "boundary"}}},
+                {"bottom cut", {{MatRefusal::bottom_cut_exceeded, -1}}, 42.04, 0.0, true, {{"bottom-cut-over-line", "4.2"}}},
+                {"right edge", {{MatRefusal::right_edge_exceeded, -1}}, 0.0, -3.24, true, {{"right-edge-over-line", "3.2"}}},
+                {"all three, the check held back", {{MatRefusal::tilt_exceeded, 0}, {MatRefusal::bottom_cut_exceeded, -1}, {MatRefusal::right_edge_exceeded, -1}}, 51.0, 4.06, false,
+                    {{"tilt-over-line", "exceeded"}, {"bottom-cut-over-line", "5.1"}, {"right-edge-over-line", "4.1"}}},
+            };
+            for (const auto& c : overs) {
+                GridCalls calls;
+                rc::MatLinePolicy asked = rc::MatLinePolicy::stop;
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    asked = in.mat_line_policy;
+                    auto p = make(in);
+                    if (c.ready) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified; }
+                    else {
+                        p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                        p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                    }
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.mat->over_line = c.over;
+                    p.mat->bottom_cut_looked = true; p.mat->bottom_cut_mm = c.bottom_cut_mm;
+                    p.mat->right_edge_looked = true; p.mat->right_edge.measured = true; p.mat->right_edge.value_mm = c.right_edge_mm;
+                    for (const auto& over : c.over)
+                        if (over.refusal == MatRefusal::right_edge_exceeded) p.mat->right_edge.findings = {over};
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-over-line-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                CHECK(asked == rc::MatLinePolicy::offer);   // the product's policy asks the computation to offer a calibration past the lines
+                std::vector<std::pair<std::string, std::string>> said;
+                for (const auto& f : o.findings)
+                    if (f.code == "tilt-over-line" || f.code == "bottom-cut-over-line" || f.code == "right-edge-over-line") {
+                        said.emplace_back(f.code, f.reason);
+                        CHECK(f.klass == FindingClass::unverified);
+                    }
+                if (said != c.said) std::cerr << "over-line case: " << c.name << std::endl;
+                CHECK(said == c.said);
+                CHECK(o.candidate.has_value() && !HasCode(o, "right-edge-not-confirmed") && !HasCode(o, "mat-refused"));
+                if (!c.said.empty()) CHECK(o.verdict == RecalibrationVerdict::usable_unverified);   // offered, and never as confirmed
+                const bool line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& text) { return text.rfind("recalibration_mat_over_line ", 0) == 0 && text.find(" candidate=1") != std::string::npos; });
+                CHECK(line == !c.over.empty());
+                // Each finding has its own sentence on the screen: none falls to the default of the mat stage, and none calls the line one that stops.
+                for (const auto& text : o.screen_lines)
+                    CHECK(text.find("マットの方眼からの校正が成り立ちませんでした") == std::string::npos && text.find("止める線") == std::string::npos);
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+            }
+            // A tilt past its line and no candidate for another reason: the tilt is still said (it used to be the reason itself), after that reason,
+            // and without sending to a sample.
+            for (const auto& state : {std::pair<MatRefusal, const char*>{MatRefusal::tilt_exceeded, "exceeded-stopped"}, std::pair<MatRefusal, const char*>{MatRefusal::tilt_boundary, "boundary-stopped"}}) {
+                GridCalls calls;
+                calls.make_answer = [&](const rc::Inputs& in) {
+                    auto p = make(in);
+                    p.candidate.reset(); p.ready = false; p.refusals = {rc::Refusal::reestimate_not_verified};
+                    p.verification.performed = true; p.verification.state = cr::RegistrationState::undetermined; p.verification.passed = false;
+                    p.verification.reasons = {"too-few-points"}; p.verification.evidence = StoppedFirstNothingCounted();
+                    p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                    p.mat->over_line = {{state.first, 0}};
+                    return p;
+                };
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-over-line-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+                const auto o = RunRecalibrationJob(r);
+                std::vector<std::pair<std::string, std::string>> said;
+                std::size_t at = 0, tilt_at = 0;
+                for (const auto& f : o.findings) {
+                    ++at;
+                    if (f.code == "tilt-over-line") { said.emplace_back(f.code, f.reason); tilt_at = at; }
+                }
+                CHECK(!o.candidate.has_value() && o.verdict == RecalibrationVerdict::unusable);
+                CHECK(said == (std::vector<std::pair<std::string, std::string>>{{"tilt-over-line", state.second}}) && tilt_at > 1);
+                const bool line = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& text) { return text.rfind("recalibration_mat_over_line ", 0) == 0 && text.find(" candidate=0") != std::string::npos; });
+                const bool told = std::any_of(o.screen_lines.begin(), o.screen_lines.end(), [](const std::string& text) { return text.find("やり直す前に、カメラの向きも直してください") != std::string::npos; });
+                CHECK(line && told);
+                for (const auto& text : o.screen_lines) CHECK(text.find("見本の四隅") == std::string::npos && text.find("止める線") == std::string::npos);
+                CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+            }
+        }
+        // The policy for a finding that says "checked and it looked wrong" (#470). `offer_with_warning` (the product's constant) offers the candidate that
+        // the computation kept and says so in the log; `reject` leaves no candidate, as it was before. The lines of the mat path follow it: the
+        // computation is asked to offer a calibration past them under the first, and to stop at them under the second.
+        CHECK(kRecalibrationFoundWrongPolicy == FoundWrongPolicy::offer_with_warning);
+        for (const auto policy : {FoundWrongPolicy::offer_with_warning, FoundWrongPolicy::reject}) {
+            GridCalls calls;
+            rc::MatLinePolicy asked = rc::MatLinePolicy::offer_tilt;
+            calls.make_answer = [&](const rc::Inputs& in) {
+                asked = in.mat_line_policy;
+                auto p = make(in);
+                p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted();
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, "");
+                return p;
+            };
+            auto r = MatRequest(settings, pair, mat, std::string("staging-mat-found-wrong-") + (policy == FoundWrongPolicy::reject ? "reject" : "offer"), GridComputation(Fake::ready, calls));
+            r.found_wrong_policy = policy;
+            const auto o = RunRecalibrationJob(r);
+            CHECK(asked == (policy == FoundWrongPolicy::offer_with_warning ? rc::MatLinePolicy::offer : rc::MatLinePolicy::stop));
+            const auto doubt = std::find_if(o.findings.begin(), o.findings.end(), [](const RecalibrationFinding& f) { return f.code == "reestimate-doubtful"; });
+            CHECK(doubt != o.findings.end());
+            if (doubt == o.findings.end()) continue;
+            const bool said = std::any_of(o.log_lines.begin(), o.log_lines.end(), [](const std::string& line) { return line.rfind("recalibration_offered_with_warning codes=", 0) == 0 && line.find("reestimate-doubtful") != std::string::npos; });
+            if (policy == FoundWrongPolicy::offer_with_warning)
+                CHECK(o.candidate.has_value() && doubt->klass == FindingClass::unverified && o.verdict == RecalibrationVerdict::usable_unverified && said);
+            else
+                CHECK(!o.candidate.has_value() && doubt->klass == FindingClass::rejected && o.verdict == RecalibrationVerdict::unusable && !said && !o.ready);
+            CHECK(Snapshot(settings) == before);
         }
     }
     {   // Mistakes of the caller are exceptions, as for the pair with the drawing.
@@ -1645,14 +1904,21 @@ void StopAfterTheComputation(const Pair& pair) {
     }
 }
 
-// A refusal that comes before the new plan is whole (the new raster leaves the sheet) must not put the "after" side on the screen, in the
-// report or on the command line: the width is known, the seam and the height are not.
+// A refusal that comes before the new plan is whole must not put the "after" side on the screen, in the report or on the command line: the
+// width is known, the seam and the height are not. The pose puts B far beyond the sheet: the range is held inside the sheet and nothing is
+// refused for the sheet (#468); what is left has no band of overlap, and that is the refusal.
 void RefusedBeforeThePlan(const Pair& pair) {
     const auto settings = MakeSettings("settings-outside");
     const auto before = Snapshot(settings);
     auto r = Request(settings, pair, "staging-outside", FakeComputation(Fake::outside_sheet));
     const auto o = RunRecalibrationJob(r);
-    CHECK(!o.ready && !o.candidate && HasCode(o, "raster-outside-sheet") && o.verdict == RecalibrationVerdict::unusable);
+    {   // What the real pieces answer to this pose, for the log of the run.
+        std::string codes;
+        for (const auto& f : o.findings) codes += (codes.empty() ? "" : " ") + f.code;
+        std::cerr << "refused before the plan: ready " << o.ready << ", candidate " << o.candidate.has_value() << ", verdict " << RecalibrationVerdictCode(o.verdict)
+                  << ", findings " << codes << '\n';
+    }
+    CHECK(!o.ready && !o.candidate && HasCode(o, "band-uncovered") && !HasCode(o, "raster-outside-sheet") && o.verdict == RecalibrationVerdict::unusable);
     CHECK(!o.facts.display.has_new && o.facts.display.has_motion);
     CHECK(!HasLine(o.screen_lines, "継ぎ目の位置") && !HasLine(o.screen_lines, "合成の画像の大きさ") && !HasLine(o.screen_lines, "画素") && HasLine(o.screen_lines, "A に対する B の位置の変化"));
     const auto report = Tree(ReadAll(r.staging_folder / "recalibration-report.json"));
@@ -1666,7 +1932,7 @@ void RefusedBeforeThePlan(const Pair& pair) {
     std::ostringstream out;
     CHECK(RunRecalibrationCommand(args, out, kHash, kNow, FakeComputation(Fake::outside_sheet)) == 1);
     const auto text = out.str();
-    CHECK(Has(text, "code=raster-outside-sheet") && Has(text, "motion right_mm=") && !Has(text, "seam previous_mm=") && !Has(text, "raster_width_px") && !Has(text, "screen 合成の画像の大きさ"));
+    CHECK(Has(text, "code=band-uncovered") && !Has(text, "code=raster-outside-sheet") && Has(text, "motion right_mm=") && !Has(text, "seam previous_mm=") && !Has(text, "raster_width_px") && !Has(text, "screen 合成の画像の大きさ"));
     CHECK(Snapshot(settings) == before);
 }
 

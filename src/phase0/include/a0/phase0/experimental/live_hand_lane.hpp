@@ -164,6 +164,11 @@ struct LiveRuntimeSetup {
     // The host has an entrance of the estimate to give the worker. False: the machine is told that the condition has no live estimate, so that no
     // estimate is ever asked for (at the start of a session or by a button), whatever the condition says.
     bool estimate_connected{true};
+    // The quarter turns of the two placed cameras by side (empty: both `mount`), copied into the runtime's configuration.
+    std::optional<a0::m2::experimental::SideTurns> turns;
+    // Which camera stands on each side (empty: the order of today, camera A on the left), copied into the runtime's configuration. Only the names
+    // of the cameras in the lines of the log are read from it; the machine of the position above (`placement`) is a different thing.
+    std::optional<a0::m2::experimental::RigPlacement> rig_placement;
 };
 // The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
 // a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
@@ -175,6 +180,8 @@ struct LiveRuntimeSetup {
     config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
     config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
+    config.turns=setup.turns;
+    config.rig_placement=setup.rig_placement;
     config.condition_sha256=loaded.file_sha256;
     config.placement=std::move(setup.placement);
     config.hand_check=std::move(setup.hand_check);
@@ -332,6 +339,12 @@ public:
         const auto after=notice_after_hand;
         SetNotice(after);
     }
+    // The notice of a press that found an estimate running goes once no estimate is asked for or running (#467).
+    void EstimateBusyEndsWhenIdle(){
+        if(notice!=LiveEstimateRefusedText(LiveAskResult::busy))return;
+        const auto runtime=Runtime();
+        if(!runtime || runtime->Status().placement.activity==LivePlacementActivity::idle)SetNotice({});
+    }
     // What an accepted check (or a run that adds up to nothing) says: in place of the notice, or, while the refusal of the estimate button is shown, after it.
     void SayAfterHandStep(const std::string& text){
         if(notice==LiveEstimateRefusedByHandText())notice_after_hand=text;
@@ -438,6 +451,7 @@ public:
         if(notice_until_drawn){const auto runtime=Runtime();if(runtime && !runtime->Status().placement.photo_corrected_wanted && runtime->DrawnWithPlacement(DrawnPlan()))SetNotice({});}
         UpdateUndrawnMark();
         EstimateRefusalEndsWhenStill();
+        EstimateBusyEndsWhenIdle();
         // A run that waits starts when the position that the run before it accepted has been drawn (nothing waits to be drawn any more).
         if(!future.valid() && run_waits){
             const auto runtime=Runtime();
@@ -620,9 +634,10 @@ public:
         }
         const auto result=runtime->RequestEstimate(LiveEstimateAsk::button);
         Log(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
-        // Empty when the estimate is asked for. A press while one is asked for or running says nothing more: the state row says so already, and a
-        // notice would stay after the estimate ended.
-        if(result!=LiveAskResult::busy)SetNotice(LiveEstimateRefusedText(result));
+        // Empty when the estimate is asked for. A press while one is asked for or running says that it runs and what to do (#467: a press that said
+        // nothing left the person pressing again, and shooting before the estimate ended); the notice goes once the estimate is over
+        // (EstimateBusyEndsWhenIdle), so that it does not stay after it.
+        SetNotice(LiveEstimateRefusedText(result));
         // The estimate is the position from now on: a press that comes after it is not waited for on the picture of a position that it replaces. (The mark is
         // up here only when the picture is drawn with P already, or when the bake of P failed.)
         if(result==LiveAskResult::accepted)undrawn=false;

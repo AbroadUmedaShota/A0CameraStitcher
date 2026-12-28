@@ -523,6 +523,46 @@ int main(){
             const auto line=DescribeWpdStillPreflightEvents("recheck",refused,&why);
             Check(line=="preflight_events stage=recheck polls=1 codes=0x4006:1,0xc102:1 refresh=1 result=refused refused_code=0xc102 kind=event");
             Check(line.find("7b")==std::string::npos);}
+        // #426: the refusal of a capture on a Live session that stays open whose check found Live View off, and the line of a read whose
+        // readiness answer "out of focus" was taken as "not busy". Live View on keeps its own kind; a line without the tolerated answer
+        // is the line it was (checked above).
+        {Check(ClassifyWpdStillRefusal(WpdStillStateRefused(WpdStillStateRefusal::LiveViewOff,"x")).kind==StillPreflightKind::LiveViewOff);
+            Check(ClassifyWpdStillRefusal(WpdStillStateRefused(WpdStillStateRefusal::LiveViewOn,"x")).kind==StillPreflightKind::LiveViewOn);
+            WpdStillPreflightRecord tolerated;tolerated.polls=2;tolerated.focus_answer_tolerated=true;
+            Check(DescribeWpdStillPreflightEvents("recheck",tolerated,nullptr)=="preflight_events stage=recheck polls=2 codes=none refresh=0 result=ready refused_code=none kind=none ready_a002=1");
+            const WpdStillRefusal off{StillPreflightKind::LiveViewOff,std::nullopt};
+            Check(DescribeWpdStillPreflightEvents("check",WpdStillPreflightRecord{},&off)=="preflight_events stage=check polls=0 codes=none refresh=0 result=refused refused_code=none kind=live_view_off");}
+        // #426 (T4): the pair transaction with the product channel of a capture on Live sessions that stay open, in the preflight step
+        // only. Each body's Live View must be on. Both on: the check passes. One off: that body is refused as live_view_off, the other
+        // body is still read, and nothing is exposed. The opposite of today's channel, whose scene stands above (Live View on refuses).
+        {const auto run=[](bool a_on,bool b_on,std::array<Fake,2>& fake,std::vector<std::string>& log){
+                fake[0].live_on=a_on;fake[1].live_on=b_on;
+                StillPairSteps steps;
+                steps.preflight=[&fake](int i,Clock::time_point){
+                    VerifiedStillPreflight status;status.closed=true;
+                    WpdProductStillChannel channel(ProductCaptureSession::Preflight,[&fake,i](auto* request){return fake[i].Emulate(request);},
+                        []{return true;},[]{return true;},std::span<const unsigned char>{},nullptr,true);
+                    try{ReadWpdStillPreflight(channel,[]{return true;});status.ready=true;}
+                    catch(const std::exception& error){
+                        const auto refusal=ClassifyWpdStillRefusal(error);
+                        status.error=error.what();status.kind=refusal.kind;status.event_code=refusal.event_code;
+                    }
+                    return status;};
+                steps.prepare=[](int,Clock::time_point){return StillPairPrepared{false,"stopped after the preflight",false};};
+                steps.shutter=[](int){return StillShutterOutcome{};};
+                steps.collect=[](int){return VerifiedStillOriginal{};};
+                steps.rescue=[](int){};
+                steps.close=[](int,VerifiedStillOriginal& original){original.closed=true;};
+                steps.log=[&log](const std::string& line){log.push_back(line);};
+                return CaptureStillPairShutterFirstOnce(steps,[]{return true;},Clock::now()+std::chrono::seconds(60));};
+            {std::array<Fake,2> fake;std::vector<std::string> log;const auto r=run(true,true,fake,log);
+                Check(r.preflight_complete && r.preflight[0].ready && r.preflight[1].ready && log.empty() && fake[0].shutters+fake[1].shutters==0);}
+            {std::array<Fake,2> fake;std::vector<std::string> log;const auto r=run(true,false,fake,log);
+                Check(!r.preflight_complete && r.preflight[0].ready && r.preflight[1].kind==StillPreflightKind::LiveViewOff && r.error=="CAM-B preflight: capture requires Live View on");
+                Check(log==std::vector<std::string>{"pair_preflight_result a=ready b=refused a_kind=none b_kind=live_view_off a_code=none b_code=none shutter_commands=0"});
+                Check(fake[0].shutters+fake[1].shutters==0 && !r.shutter_dispatched[0] && !r.shutter_dispatched[1]);}
+            {std::array<Fake,2> fake;std::vector<std::string> log;const auto r=run(false,true,fake,log);
+                Check(!r.preflight_complete && r.preflight[0].kind==StillPreflightKind::LiveViewOff && r.preflight_checked[1] && r.preflight[1].ready && fake[0].shutters+fake[1].shutters==0);}}
         try{PersistContracts();}catch(const std::exception& error){Check(false);std::cerr<<"persist contracts: "<<error.what()<<"\n";}
     }
     CoUninitialize();std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;

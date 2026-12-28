@@ -2052,13 +2052,15 @@ void RefusalsFromPose(){
         const auto middle=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),pose,fit,"{}");
         CHECK(middle.candidate && middle.refusals.empty());
     }
-    // Beyond the sheet, and beyond what the render accepts.
+    // Beyond the sheet: the range is held inside the sheet and nothing is refused for it (#468); what was given up is reported. Beyond what the render
+    // accepts there is no candidate, and the refusal is not the sheet's.
     {
         const auto proposal=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),PoseForShift(parameters.camera_b,500.0,false),fit,"{}");
-        CHECK(!proposal.candidate && has(proposal,rc::Refusal::raster_outside_sheet));
-        CHECK(!proposal.display.has_new);   // the width is known, the seam and the height are not: the screen must not show the "after" side
+        CHECK(!has(proposal,rc::Refusal::raster_outside_sheet));
+        CHECK(proposal.display.sheet_cut_right_mm>0 && proposal.display.right_new_mm>0);
+        std::cerr<<"beyond the sheet: candidate="<<proposal.candidate.has_value()<<" cut_right_mm="<<proposal.display.sheet_cut_right_mm<<" right_mm="<<proposal.display.right_new_mm<<" "<<proposal.detail<<'\n';
         const auto huge=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),PoseForShift(parameters.camera_b,3500.0,false),fit,"{}");
-        CHECK(!huge.candidate && (has(huge,rc::Refusal::raster_too_large) || has(huge,rc::Refusal::raster_outside_sheet)));
+        CHECK(!huge.candidate && !has(huge,rc::Refusal::raster_outside_sheet));
     }
     // Inputs that are wrong are the caller's error, not a refusal.
     {
@@ -2740,11 +2742,20 @@ void MatCameraBUp(){
             Check(b.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded && b.display.mat_lines.bottom_cut_mm==35.001,(name+": the line is shown").c_str());
             Check(a.display.mat_lines.bottom_cut_state==rc::MatLineShown::inside && a.display.mat_lines.bottom_cut_mm==35.0,(name+": 35.000 mm is shown as inside").c_str());
         }
-        // a root that ends above the parent is not a chain of cuts
+        // A root that ends above the parent's range is not an error (#470: a range decided anew for a camera turned a quarter may end below the root's,
+        // and so may every revision that follows it). The cut is still counted from the root; once the new range ends below the root it is 0, never negative.
         {
-            auto broken=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
-            broken.root_bottom_um=raster.region_um.bottom-1;
-            REJECT(ProposeMat(rig,broken));
+            auto above_parent=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            above_parent.root_bottom_um=raster.region_um.bottom-1;
+            const auto a=ProposeMat(rig,above_parent);
+            Check(a.candidate.has_value() && a.refusals.empty() && a.mat.has_value() && a.mat->bottom_cut_looked,(name+": a root above the parent's range still gives a candidate").c_str());
+            if(a.mat)CheckNear(a.mat->bottom_cut_mm,given_up-0.001,1e-9,name+": the cut is what lies between the root's bottom and the new one");
+            auto above_new=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            above_new.root_bottom_um=r.region_um.bottom-1000;
+            const auto b=ProposeMat(rig,above_new);
+            Check(b.candidate.has_value() && b.refusals.empty() && b.mat.has_value() && b.mat->bottom_cut_looked && b.mat->bottom_cut_mm==0.0 &&
+                b.mat->root_bottom_um==r.region_um.bottom-1000,(name+": a root that ends above the new range cuts nothing").c_str());
+            Check(b.display.mat_lines.bottom_cut_state==rc::MatLineShown::inside && b.display.mat_lines.bottom_cut_mm==0.0,(name+": and the line shows 0").c_str());
         }
     }
 }
@@ -2806,6 +2817,13 @@ void MatRefusals(){
         Check(p.mat.has_value() && !p.mat->findings.empty() && std::string(mat::RefusalCode(p.mat->findings.front().refusal))==code,(what+": the report names it").c_str());
         Check(p.detail.find(code)!=std::string::npos,(what+": the log names it").c_str());
     };
+    // #468: a right edge that the mat could not measure does not refuse the candidate. The candidate stays, nothing is refused, and the finding is kept in the
+    // report of the right edge (the job offers the candidate with it). A right edge that was measured and is over its line stops, as before.
+    const auto kept_with_edge=[&](const rc::Proposal& p,const char* code,const std::string& what){
+        Check(p.candidate.has_value() && p.refusals.empty(),(what+": the candidate is kept and nothing is refused").c_str());
+        Check(p.mat.has_value() && p.mat->findings.empty() && p.mat->right_edge_looked && !p.mat->right_edge.findings.empty() &&
+            std::string(mat::RefusalCode(p.mat->right_edge.findings.front().refusal))==code,(what+": the report of the right edge names "+code).c_str());
+    };
     // the tilt
     for(const auto& line:{std::pair<double,const char*>{3.70,"mat-tilt-exceeded"},std::pair<double,const char*>{3.40,"mat-tilt-boundary"}}){
         const std::string what="mat: A turned by "+std::to_string(line.first);
@@ -2848,14 +2866,14 @@ void MatRefusals(){
         for(auto& node:wobbly.intersections[1])node.normalised.x+=(node.i%2?0.0016:0.0004);   // 1.6 and 0.4 mm: 1.2 mm apart
         const auto q=ProposeMat(rig,wobbly);
         if(q.mat)std::cerr<<"rows 1.2 mm apart: "<<q.mat->right_edge.rows<<" rows, value "<<q.mat->right_edge.value_mm<<", spread "<<q.mat->right_edge.row_spread_mm<<", error "<<q.mat->right_edge.error_mm<<", "<<q.detail<<'\n';
-        refused_by(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
+        kept_with_edge(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
         // An error over its line is a measurement that cannot be trusted, not a value over the line of 3 mm: the screen is told "unmeasurable".
         Check(q.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && q.display.mat_lines.right_edge_error_mm>1.0 &&
             q.display.mat_lines.right_edge_state!=rc::MatLineShown::exceeded,"mat: rows 1.2 mm apart are shown as unmeasurable, not as over the line");
         auto few=base;
         few.intersections[1].clear();
         const auto f=ProposeMat(rig,few);
-        refused_by(f,"mat-right-edge-too-few-nodes","mat: no nodes of B");
+        kept_with_edge(f,"mat-right-edge-too-few-nodes","mat: no nodes of B");
         Check(f.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && f.display.mat_lines.right_edge_mm==0,"mat: no nodes of B are shown as unmeasurable");
         // 2.8 mm is inside the line
         auto inside_line=base;
@@ -3204,7 +3222,7 @@ void MatPaperJudgements(){
 }
 
 // The paper's shift in the mat path: without it the path is what it was, to the byte; with it, camera B's matrix is the stage's moved by its translations, the range
-// and the profile read that matrix, and a shift that is over its line, or doubtful, is refused.
+// and the profile read that matrix, and a shift that is over its line, or doubtful, is left out and reported (the candidate is the one of the mat alone).
 void MatPaperShiftInThePath(){
     const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
     const MatRig rig("mat: the paper's shift",false,RigText(false),raster);
@@ -3242,22 +3260,28 @@ void MatPaperShiftInThePath(){
     // The right edge is measured on the shifted matrices: a camera B that is moved by 0.7 mm to the right by the shift has its right side, and so the range, move with it.
     const long long expected=WidthAfterRightSideMoved(rig.before[1],p.mat->stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
     Check(std::llabs(static_cast<long long>(p.candidate->condition.raster.width_pixels)-expected)<=1,"mat shift: the range follows the shifted matrix");
-    // Over its line (0.3 of a cell), doubtful: refused, with the stage's own code, and no candidate.
+    // Over its line (0.3 of a cell), doubtful: the calibration is not stopped (#470). The shift is left out, so the candidate is the one of the mat alone
+    // (the same as with no shift), and the report says which of the two it was, with the stage's own code.
+    Check(!p.mat->paper_shift_left_out.has_value() && !not_measured.mat->paper_shift_left_out.has_value(),"mat shift: a shift inside its line, or not measured, is not left out");
     for(const auto& c:std::vector<std::pair<rc::PaperShift,const char*>>{
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.3*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.2*kMatCellMm;s.pose.ty_mm=0.2*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
             {[]{rc::PaperShift s;s.state=rc::PaperShiftState::doubtful;s.reason="residual-shape";return s;}(),"mat-paper-shift-doubtful"}}){
-        auto refused=mi;
-        refused.paper_shift=c.first;
-        const auto q=ProposeMat(rig,refused);
-        Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)==c.second,(std::string("mat shift: refused as ")+c.second).c_str());
+        auto left_out=mi;
+        left_out.paper_shift=c.first;
+        const auto q=ProposeMat(rig,left_out);
+        Check(q.candidate.has_value() && q.refusals.empty() && q.mat.has_value() && q.mat->paper_shift_left_out.has_value() &&
+            std::string(mat::RefusalCode(*q.mat->paper_shift_left_out))==c.second,(std::string("mat shift: left out as ")+c.second).c_str());
+        if(!q.candidate || !q.mat)continue;
+        Check(q.candidate->text==plain.candidate->text && q.candidate->profile_bytes==plain.candidate->profile_bytes,(std::string("mat shift: the candidate is the one of the mat alone, ")+c.second).c_str());
+        Check(q.mat->paper_shift.has_value() && q.mat->paper_shift->state==c.first.state,(std::string("mat shift: the report holds the shift that was given, ")+c.second).c_str());
     }
 }
 
 // What the check of the new profile does to a candidate of the mat path, by the state of the paper's shift. The scene: the numbering that R1's pose gave is one cell
-// off (the integer shift 11 where the true one is 10), a fraction of a cell that every judgement of the stage lets through. Where the paper's shift was not measured and
-// the check could not be made for want of marks, nothing on the paper says that the numbering is wrong, and the candidate is not offered; with the shift measured, or the
-// check verified, it is as it was.
+// off (the integer shift 11 where the true one is 10), a fraction of a cell that every judgement of the stage lets through. A calibration is not stopped here (#470): a
+// check that did not pass keeps the candidate with the refusal that says what the check found, whatever the state of the paper's shift, and whether the candidate is
+// offered is the job's decision (its finding numbering-not-confirmed, its policy for a check that looked wrong).
 void MatCheckDecision(){
     const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
     const MatRig rig("mat: the decision on the check",false,RigText(false),raster);
@@ -3283,20 +3307,23 @@ void MatCheckDecision(){
         }
         return v;
     };
-    struct Row{rc::PaperShiftState shift;CheckKind check;bool ready;bool candidate;std::vector<rc::Refusal> refusals;const char* mat_reason;};
+    // `kept`: the candidate is one that the rule before #470 dropped (Proposal::kept_despite_check); the whole path takes a candidate without the mark
+    // from a later run before one with it.
+    struct Row{rc::PaperShiftState shift;CheckKind check;bool ready;bool candidate;std::vector<rc::Refusal> refusals;const char* mat_reason;bool kept;};
     using S=rc::PaperShiftState;
     using R=rc::Refusal;
     const std::vector<Row> rows{
-        {S::measured,CheckKind::verified,true,true,{},""},
-        {S::not_measured,CheckKind::verified,true,true,{},""},
-        {S::measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::no_marks,false,false,{R::mat_refused},"mat-paper-shift-not-measured"},
-        {S::measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
-        {S::measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
-        {S::not_measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
-        {S::measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
-        {S::not_measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
+        {S::measured,CheckKind::verified,true,true,{},"",false},
+        {S::not_measured,CheckKind::verified,true,true,{},"",false},
+        {S::measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},"",false},
+        {S::not_measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},"",true},
+        {S::measured,CheckKind::doubt,false,true,{R::reestimate_not_verified},"",true},
+        {S::not_measured,CheckKind::doubt,false,true,{R::reestimate_not_verified},"",true},
+        {S::measured,CheckKind::out_of_range,false,true,{R::reestimate_not_verified},"",true},
+        {S::not_measured,CheckKind::out_of_range,false,true,{R::reestimate_not_verified},"",true},
+        // #468: a check that held and found a displacement over its line keeps the candidate (the job offers it with the number).
+        {S::measured,CheckKind::over_line,false,true,{R::reestimate_displacement},"",false},
+        {S::not_measured,CheckKind::over_line,false,true,{R::reestimate_displacement},"",false},
     };
     int index=0;
     for(const auto& row:rows){
@@ -3307,12 +3334,99 @@ void MatCheckDecision(){
         Check(p.ready==row.ready,(name+": ready").c_str());
         Check(p.candidate.has_value()==row.candidate,(name+": candidate").c_str());
         Check(p.refusals==row.refusals,(name+": refusals").c_str());
+        Check(p.kept_despite_check==row.kept,(name+": the mark of a candidate that used to be dropped").c_str());
         Check(rc::RefusalReasonOf(p,R::mat_refused)==row.mat_reason,(name+": the mat path's reason").c_str());
         if(row.candidate && !row.ready)Check(p.candidate->text==base.candidate->text && p.candidate->profile_bytes==base.candidate->profile_bytes,(name+": the candidate is the one that was made").c_str());
         if(std::string(row.mat_reason).size())Check(p.mat.has_value() && !p.mat->findings.empty() && p.mat->findings.back().refusal==mat::Refusal::paper_shift_not_measured,(name+": the report holds the finding").c_str());
     }
+    // A shift that was measured and left out (past its line) confirms the numbering no more than one that was not measured.
+    {
+        auto p=base;
+        p.mat->paper_shift_left_out=mat::Refusal::paper_shift_over_line;
+        p.verification=verification_of(CheckKind::no_marks);
+        rc::JudgeMatCheck(p,shift_of(S::measured),limits);
+        Check(p.candidate.has_value() && p.kept_despite_check,"mat check: with the shift left out, a check not made for want of marks is marked");
+    }
     // The code is the mat stage's own, and is not the code of another refusal.
     Check(std::string(mat::RefusalCode(mat::Refusal::paper_shift_not_measured))=="mat-paper-shift-not-measured","mat check: the code of a shift that was not measured");
+}
+
+// #470: the numbering that the paper's content agrees with. The scene of MatCheckDecision: the numbering is whole cells off the true one. The paper's shift
+// is told by a measurement that is exact here (the point of the paper that camera A shows at a place of the drawing, and the place of the drawing where the
+// stage's matrix of camera B puts that same point), so that only the search is under test: it moves the numbering by the whole cells of the shift, each way
+// round, and takes the one that the shift agrees with.
+void MatNumberingByPaper(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the numbering by the paper",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    const mat::NumberChoice right{1,10,-19};
+    const auto in=MakeInputs(rig.active,nullptr,nullptr);
+    const render::Point at{650.0,435.0};
+    int measured=0;
+    // The paper's shift of camera B against `matrices`: the point of the paper that camera A shows at `at`, and how far from `at` the stage's matrix of camera B puts it.
+    const auto exact=[&](const mat::NumberChoice&,const std::array<Mat,2>& matrices){
+        ++measured;
+        const auto on_paper=Project(render::Invert(Normalised3(truth[0])),Project(Normalised3(matrices[0]),at));
+        const auto seen=Project(render::Invert(Normalised3(matrices[1])),Project(Normalised3(truth[1]),on_paper));
+        rc::PaperShift s;
+        s.state=rc::PaperShiftState::measured;s.pose.tx_mm=seen.x-at.x;s.pose.ty_mm=seen.y-at.y;
+        return s;
+    };
+    const auto shift_of=[&](const rc::MatCandidateInputs& mi){
+        const auto plain=ProposeMat(rig,mi);
+        if(!plain.mat || !plain.mat->stage.matrices)throw std::runtime_error("the stage of the scene was not built");
+        return std::pair<rc::PaperShift,double>{exact(*mi.stage.choice,plain.mat->stage.matrices->document_to_image),plain.mat->stage.frame.cell_mm};
+    };
+    // The true numbering: the shift is far under half a cell, and nothing is moved.
+    {
+        const auto mi=MatInputsOf(rig,truth,right);
+        const auto [shift,cell]=shift_of(mi);
+        measured=0;
+        const auto found=rc::FindNumberingByPaper(in,mi,shift,cell,exact);
+        std::cerr<<"mat numbering: the true numbering, shift "<<shift.pose.tx_mm<<" "<<shift.pose.ty_mm<<" mm, cell "<<cell<<" mm\n";
+        Check(std::hypot(shift.pose.tx_mm,shift.pose.ty_mm)<0.25*cell,"mat numbering: the true numbering has a shift inside its line");
+        Check(!found.has_value() && measured==0,"mat numbering: a shift under half a cell moves nothing and measures nothing");
+    }
+    // Whole cells off on one axis, on the other, and on both: the search comes back to the true numbering.
+    for(const auto& off:std::vector<std::array<int,2>>{{1,0},{0,-2},{-1,5},{3,3}}){
+        const mat::NumberChoice wrong{right.turns,right.shift_x+off[0],right.shift_y+off[1]};
+        const auto mi=MatInputsOf(rig,truth,wrong);
+        const auto [shift,cell]=shift_of(mi);
+        const std::string name="mat numbering: off by ("+std::to_string(off[0])+","+std::to_string(off[1])+")";
+        std::cerr<<name<<", shift "<<shift.pose.tx_mm<<" "<<shift.pose.ty_mm<<" mm, cell "<<cell<<" mm\n";
+        Check(std::hypot(shift.pose.tx_mm,shift.pose.ty_mm)>0.5*cell,(name+": the shift is whole cells").c_str());
+        measured=0;
+        const auto found=rc::FindNumberingByPaper(in,mi,shift,cell,exact);
+        Check(found.has_value(),(name+": a numbering is found").c_str());
+        if(!found)continue;
+        Check(found->choice.turns==right.turns && found->choice.shift_x==right.shift_x && found->choice.shift_y==right.shift_y,(name+": it is the true numbering").c_str());
+        Check(found->moved_cells[0]==-off[0] && found->moved_cells[1]==-off[1],(name+": the cells that it was moved by").c_str());
+        Check(found->shift.state==rc::PaperShiftState::measured && std::hypot(found->shift.pose.tx_mm,found->shift.pose.ty_mm)<0.25*cell,(name+": its shift is inside the line").c_str());
+        Check(measured>=1 && measured<=8,(name+": at most the eight ways round are measured").c_str());
+    }
+    // Nothing to go by: a shift that was not measured or is doubtful, a shift past the most cells, and a measurement that never agrees.
+    {
+        const mat::NumberChoice wrong{right.turns,right.shift_x+1,right.shift_y};
+        const auto mi=MatInputsOf(rig,truth,wrong);
+        const auto [shift,cell]=shift_of(mi);
+        for(const auto state:{rc::PaperShiftState::not_measured,rc::PaperShiftState::doubtful}){
+            auto other=shift;other.state=state;
+            Check(!rc::FindNumberingByPaper(in,mi,other,cell,exact).has_value(),"mat numbering: a shift that was not measured moves nothing");
+        }
+        auto beyond=shift;beyond.pose.tx_mm=(rc::kMatNumberingMoveMostCells+1)*cell;
+        Check(!rc::FindNumberingByPaper(in,mi,beyond,cell,exact).has_value(),"mat numbering: a shift past the most cells moves nothing");
+        const auto never=[&](const mat::NumberChoice&,const std::array<Mat,2>&){rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.9*cell;return s;};
+        Check(!rc::FindNumberingByPaper(in,mi,shift,cell,never).has_value(),"mat numbering: no numbering is taken when none agrees");
+        const auto unmeasured=[&](const mat::NumberChoice&,const std::array<Mat,2>&){return rc::PaperShift{};};
+        Check(!rc::FindNumberingByPaper(in,mi,shift,cell,unmeasured).has_value(),"mat numbering: no numbering is taken when the shift cannot be measured again");
+        // A stop that is asked for during the search ends it with nothing.
+        auto stopped=MakeInputs(rig.active,nullptr,nullptr);
+        bool stop=false;
+        stopped.control.stop=[&]{return stop;};
+        const auto stopping=[&](const mat::NumberChoice& c,const std::array<Mat,2>& m){stop=true;return exact(c,m);};
+        Check(!rc::FindNumberingByPaper(stopped,mi,shift,cell,stopping).has_value(),"mat numbering: a stop ends the search with nothing");
+    }
 }
 
 // The grid readings of two cameras whose true document-to-image matrices are `truth`, over a mat whose cell and turn are the scenes' (the camera's own numbering is
@@ -3334,6 +3448,12 @@ std::array<rc::MatGridReading,2> ReadingsOfTruth(const MatRig& rig,const std::ar
     }
     return readings;
 }
+
+// How many cells further out camera B's grid is numbered in the scene of MatNarrowedRange: far enough for the seam not to hold over the ranges whole,
+// near enough for it to hold over a share of them.
+constexpr int kNarrowOverlapCells=3;
+// How far camera B is moved apart in the scene of MatLastStageAnew: far enough for the range that follows the revision to collapse.
+constexpr double kLastStageAnewShiftMm=85.0;
 
 // The whole of the mat path on rendered pictures: the paper is a texture seen by both cameras, camera B has moved 30 mm, and the mat's grid is read exactly. The path finds
 // the true numbering from the paper, makes a candidate that puts camera B where it is, and checks it.
@@ -3393,6 +3513,704 @@ void MatWholePath(){
     // range, 1800 x 1600 pixels at 254 dpi, is over its limit.)
 }
 
+// #470: two cameras whose covers overlap by little. Over the registration's whole ranges the seam cannot stay inside the overlap, and the path used to end
+// there with no candidate. The range and the creation check can be made with the ranges held to a share of themselves (Inputs::alignment_range_share), and
+// the candidate of a share keeps the ranges whole in its record. The scene is the one of the paper's shift with camera B's grid numbered whole cells
+// further out, which is where the grid would put a camera B that stands that much further away (no picture is read on this path).
+void MatNarrowedRange(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: a narrow overlap",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    const auto at=[&](int cells,double share){
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        in.alignment_range_share=share;
+        return rc::ProposeFromMat(in,MatInputsOf(rig,truth,mat::NumberChoice{1,10+cells,-19}),"{}");
+    };
+    const auto code=[](const rc::Proposal& p){
+        if(p.candidate)return std::string("candidate ")+std::to_string(p.candidate->condition.raster.width_pixels)+"x"+std::to_string(p.candidate->condition.raster.height_pixels);
+        std::string text;
+        for(const auto r:p.refusals)text+=std::string(text.empty()?"":" ")+std::string(rc::RefusalCode(r));
+        return text+" ["+(p.refusals.empty()?std::string():rc::RefusalReasonOf(p,p.refusals.front()))+"]";
+    };
+    const int cells=kNarrowOverlapCells;
+    const auto whole=at(cells,1.0);
+    std::cerr<<"mat narrowed: ranges whole: "<<code(whole)<<'\n';
+    const bool on_the_ranges=!whole.candidate && !whole.refusals.empty() && (whole.refusals.front()==rc::Refusal::creation_check_failed ||
+        whole.refusals.front()==rc::Refusal::band_uncovered || whole.refusals.front()==rc::Refusal::range_collapsed);
+    Check(on_the_ranges,"mat narrowed: over the ranges whole the path ends on the range or the creation check");
+    // The largest share of the list that gives a candidate.
+    std::optional<rc::Proposal> held;double share_held=0;
+    for(const double share:rc::kNarrowedAlignmentShares){
+        auto p=at(cells,share);
+        std::cerr<<"mat narrowed: share "<<share<<": "<<code(p)<<'\n';
+        if(p.candidate && !held){held=std::move(p);share_held=share;}
+    }
+    Check(held.has_value(),"mat narrowed: a share of the list gives a candidate");
+    if(!held)return;
+    Check(held->refusals.empty() && held->mat.has_value(),"mat narrowed: the candidate of a share has no refusal");
+    // Its record keeps the ranges whole: the share is how the range and the check were made, not what the revision allows.
+    const auto& made=held->candidate->condition.registration;
+    const auto& active=rig.active.condition.registration;
+    Check(made.envelope.position_mm==active.envelope.position_mm && made.envelope.rotation_deg==active.envelope.rotation_deg && made.envelope.tilt_deg==active.envelope.tilt_deg &&
+        made.envelope.height_percent==active.envelope.height_percent,"mat narrowed: the candidate's record keeps the pose ranges whole");
+    Check(made.surface_envelope.has_value()==active.surface_envelope.has_value() && (!made.surface_envelope || (made.surface_envelope->height_mm==active.surface_envelope->height_mm &&
+        made.surface_envelope->tilt_deg==active.surface_envelope->tilt_deg)),"mat narrowed: the candidate's record keeps the paper's ranges whole");
+    // It is of the narrowed kind: the creation check over the ranges whole does not hold for it.
+    {
+        const auto in=MakeInputs(rig.active,nullptr,nullptr);
+        bool refused=false;
+        try{MakeFixedCompositeCreationCheckV3(nullptr,CreationCheckOptionsV3{in.layer_two})(held->candidate->condition,held->candidate->binding);}
+        catch(const std::invalid_argument&){refused=true;}
+        Check(refused,"mat narrowed: over the ranges whole the candidate's creation check does not hold");
+    }
+    // Read back from its text, it is the same revision.
+    Check(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(held->candidate->text))+"\n"==held->candidate->text,"mat narrowed: the candidate reads back from its text");
+    // A share just under the whole is not the whole: it ends where the whole ends; and the same share twice gives the same bytes.
+    Check(!at(cells,0.999999).candidate.has_value(),"mat narrowed: the ranges all but whole end as the whole");
+    const auto again=at(cells,share_held);
+    Check(again.candidate.has_value() && again.candidate->text==held->candidate->text && again.candidate->profile_bytes==held->candidate->profile_bytes,"mat narrowed: the same share gives the same candidate");
+    // Where the whole ranges hold, the share changes nothing of a candidate but is not needed: the true numbering gives its candidate at the whole.
+    Check(at(0,1.0).candidate.has_value(),"mat narrowed: the scene with the true numbering holds over the ranges whole");
+    // A share that is not in (0, 1] is a mistake of the caller, on the whole path.
+    {
+        const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+        const auto readings=ReadingsOfTruth(rig,truth);
+        for(const double bad:{0.0,-0.5,1.5,std::numeric_limits<double>::quiet_NaN()}){
+            auto wrong=MakeInputs(rig.active,nullptr,nullptr);
+            wrong.alignment_range_share=bad;
+            bool threw=false;
+            try{(void)rc::ProposeRecalibrationFromMat(wrong,readings,mat_sha,raster.region_um.bottom);}catch(const std::invalid_argument&){threw=true;}
+            Check(threw,"mat narrowed: a share outside (0, 1] is refused as a mistake");
+            bool threw_at_the_stage=false;
+            try{(void)at(cells,bad);}catch(const std::invalid_argument&){threw_at_the_stage=true;}
+            Check(threw_at_the_stage,"mat narrowed: a share outside (0, 1] is refused as a mistake by the path without pictures too");
+        }
+    }
+}
+
+// #470: the choice among the shares of the registration's ranges (ChooseAmongShares), with runs that are told what to answer. The candidates are a
+// real one of the mat path with the raster's height and rows set, so that only the choice is under test.
+void MatShareChoice(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the shares",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat shares: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    // A candidate whose range decided anew is `rows_mm` tall out of 100 mm that both cameras see; `held_back`: the rule before #470 dropped it.
+    const auto candidate=[&](double rows_mm,bool held_back){
+        rc::Proposal p=real;
+        p.kept_despite_check=held_back;
+        auto& made=p.candidate->condition.raster;
+        made.region_um.top=0;made.region_um.bottom=static_cast<std::int64_t>(rows_mm*1000.0);
+        made.height_pixels=static_cast<unsigned>(rows_mm*10.0);
+        if(!p.mat)p.mat.emplace();
+        p.mat->range_anew=true;p.mat->range_anew_seen=rc::RangeAnewSeen{0.0,100.0};
+        return p;
+    };
+    const auto refused=[](rc::Refusal r){rc::Proposal p;p.refusals={r};return p;};
+    const auto on_ranges=[&]{return refused(rc::Refusal::creation_check_failed);};
+    const auto rows_of=[](const rc::Proposal& p){return p.candidate?p.candidate->condition.raster.height_pixels/10.0:-1.0;};
+    // One scene: what each share answers (a share that is not listed ends on the ranges), which share moves the numbering (0: none), what the ranges
+    // whole answer when asked again, and at which call a stop is asked for (0: never).
+    struct Scene {
+        std::vector<std::pair<double,rc::Proposal>> answers;
+        double numbering_moves_at{};
+        std::optional<rc::Proposal> whole_again;
+        int stop_at_call{};
+        bool moved_from_the_start{};
+        // The shares whose call says that a run inside it ended on the ranges although its answer ended on something else (a later run of the same call).
+        std::vector<double> ended_inside;
+    };
+    struct Ran {rc::Proposal answer;std::vector<double> shares;};
+    const auto choose=[&](const Scene& scene,double asked=1.0){
+        Ran ran;
+        bool moved=scene.moved_from_the_start,ended=false,stop=false;
+        int whole_calls=0;
+        rc::ShareRuns runs;
+        runs.run=[&](double share){
+            ran.shares.push_back(share);
+            if(scene.stop_at_call>0 && static_cast<int>(ran.shares.size())>=scene.stop_at_call){stop=true;return refused(rc::Refusal::stopped);}
+            if(scene.numbering_moves_at>0 && share==scene.numbering_moves_at)moved=true;
+            rc::Proposal p=on_ranges();
+            if(share==1.0 && ++whole_calls>1 && scene.whole_again)p=*scene.whole_again;
+            else for(const auto& answer:scene.answers)if(answer.first==share)p=answer.second;
+            // The flag is the call's own: an answer that ends elsewhere does not set it, unless the scene says that a run inside the call ended on the ranges.
+            ended=std::find(scene.ended_inside.begin(),scene.ended_inside.end(),share)!=scene.ended_inside.end();
+            return p;
+        };
+        runs.ended_on_the_ranges=[&]{return ended;};
+        runs.numbering_moved=[&]{return moved;};
+        runs.stop_asked=[&]{return stop;};
+        ran.answer=rc::ChooseAmongShares(runs,asked);
+        return ran;
+    };
+    const std::vector<double> all{1.0,0.7,0.5,0.35,0.25,0.15};
+    {   // The ranges whole hold: the answer is theirs, no share is tried, and it carries no share.
+        const auto r=choose({{{1.0,candidate(95,false)}}});
+        Check(r.shares==std::vector<double>{1.0} && r.answer.candidate.has_value() && r.answer.alignment_range_share==1.0,"mat shares: the ranges whole hold, no share is tried");
+    }
+    {   // The ranges whole end on something else than the ranges: no share is tried.
+        const auto r=choose({{{1.0,refused(rc::Refusal::mat_refused)}}});
+        Check(r.shares==std::vector<double>{1.0} && !r.answer.candidate && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused},"mat shares: another refusal of the ranges whole is the answer");
+    }
+    {   // A share given by the caller is the only one tried.
+        const auto r=choose({},0.5);
+        Check(r.shares==std::vector<double>{0.5} && !r.answer.candidate,"mat shares: a share given by the caller is the only one tried");
+    }
+    {   // The largest share that holds most of the rows is taken at once, and the candidate carries the share.
+        const auto r=choose({{{0.5,candidate(95,false)},{0.35,candidate(99,false)}}});
+        Check(r.shares==std::vector<double>({1.0,0.7,0.5}) && r.answer.candidate.has_value() && r.answer.alignment_range_share==0.5 && rows_of(r.answer)==95,
+            "mat shares: the largest share that holds most rows is taken at once and says its share");
+    }
+    {   // No share holds most of the rows: every share is tried, and the tallest candidate is the answer.
+        const auto r=choose({{{0.7,candidate(40,false)},{0.35,candidate(70,false)},{0.15,candidate(60,false)}}});
+        Check(r.shares==all && r.answer.alignment_range_share==0.35 && rows_of(r.answer)==70,"mat shares: without a share that holds most rows, the tallest candidate is the answer");
+    }
+    {   // A candidate that used to be dropped goes behind a checked one, however tall; alone, it is the answer.
+        const auto r=choose({{{0.7,candidate(80,true)},{0.35,candidate(50,false)}}});
+        Check(r.shares==all && r.answer.alignment_range_share==0.35 && !r.answer.kept_despite_check,"mat shares: a held-back candidate goes behind a checked one");
+        const auto alone=choose({{{0.7,candidate(80,true)},{0.25,candidate(60,true)}}});
+        Check(alone.answer.alignment_range_share==0.7 && alone.answer.kept_despite_check,"mat shares: held-back candidates alone, the tallest is the answer");
+        const auto most=choose({{{0.7,candidate(95,true)},{0.35,candidate(99,false)}}});
+        Check(most.shares==std::vector<double>({1.0,0.7}) && most.answer.alignment_range_share==0.7,"mat shares: a held-back candidate that holds most rows is taken at once");
+    }
+    {   // No candidate at any share: a run that ended on something else is the answer (with its share); when every run ended on the ranges, the whole's.
+        const auto r=choose({{{0.5,refused(rc::Refusal::mat_refused)},{0.25,refused(rc::Refusal::no_overlap)}}});
+        Check(r.shares==all && !r.answer.candidate && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && r.answer.alignment_range_share==0.5,
+            "mat shares: without a candidate, the first run that ended elsewhere is the answer");
+        const auto none=choose({});
+        Check(none.shares==all && !none.answer.candidate && none.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::creation_check_failed} && none.answer.alignment_range_share==1.0,
+            "mat shares: every run on the ranges, the answer is the one of the ranges whole");
+    }
+    {   // Each of the three ways of ending on the ranges sends the path to the shares, by the answer alone (the flag is not set in these scenes).
+        for(const auto way:{rc::Refusal::creation_check_failed,rc::Refusal::band_uncovered,rc::Refusal::range_collapsed}){
+            const auto r=choose({{{1.0,refused(way)},{0.7,candidate(95,false)}}});
+            Check(r.shares==std::vector<double>({1.0,0.7}) && r.answer.alignment_range_share==0.7,"mat shares: an answer that ends on the ranges sends the path to the shares");
+        }
+        // The ranges whole answer with something else, but a run inside that call ended on the ranges: the shares are tried all the same.
+        Scene inside{{{1.0,refused(rc::Refusal::mat_refused)},{0.5,candidate(95,false)}}};
+        inside.ended_inside={1.0};
+        const auto i=choose(inside);
+        Check(i.shares==std::vector<double>({1.0,0.7,0.5}) && i.answer.alignment_range_share==0.5,"mat shares: a run inside the call that ended on the ranges sends the path to the shares");
+        // The same for a share: its answer ends elsewhere, a run inside it ended on the ranges, so it is not the answer of last resort.
+        Scene share_inside{{{0.7,refused(rc::Refusal::mat_refused)},{0.35,refused(rc::Refusal::no_overlap)}}};
+        share_inside.ended_inside={0.7};
+        const auto s=choose(share_inside);
+        Check(s.shares==all && s.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::no_overlap} && s.answer.alignment_range_share==0.35,
+            "mat shares: a share whose call ended on the ranges inside is passed over");
+    }
+    {   // The flag that is read for a share is the one of its own call, not the one of the ranges whole asked again after it.
+        Scene scene{{{0.7,refused(rc::Refusal::mat_refused)}}};
+        scene.numbering_moves_at=0.7;scene.ended_inside={1.0};
+        const auto r=choose(scene);
+        Check(r.shares==std::vector<double>({1.0,0.7,1.0,0.5,0.35,0.25,0.15}) && r.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && r.answer.alignment_range_share==0.7,
+            "mat shares: asking the ranges whole again does not change what the share's own call said");
+        // A stop while the ranges whole are asked again ends as stopped.
+        Scene stopped{{{0.7,candidate(95,false)}}};
+        stopped.numbering_moves_at=0.7;stopped.stop_at_call=3;
+        const auto q=choose(stopped);
+        Check(q.shares==std::vector<double>({1.0,0.7,1.0}) && !q.answer.candidate && std::find(q.answer.refusals.begin(),q.answer.refusals.end(),rc::Refusal::stopped)!=q.answer.refusals.end(),
+            "mat shares: a stop while the ranges whole are asked again ends as stopped");
+    }
+    {   // A stop while the shares are tried ends at once as stopped.
+        Scene scene{{{0.35,candidate(95,false)}}};
+        scene.stop_at_call=3;
+        const auto r=choose(scene);
+        Check(r.shares.size()==3 && !r.answer.candidate && std::find(r.answer.refusals.begin(),r.answer.refusals.end(),rc::Refusal::stopped)!=r.answer.refusals.end(),
+            "mat shares: a stop while the shares are tried ends as stopped");
+    }
+    {   // The numbering is moved by a run of a share: the ranges whole are asked once more, and a checked candidate of them is the answer, without a share.
+        Scene scene{{{0.7,candidate(95,false)}}};
+        scene.numbering_moves_at=0.7;scene.whole_again=candidate(98,false);
+        const auto r=choose(scene);
+        Check(r.shares==std::vector<double>({1.0,0.7,1.0}) && r.answer.alignment_range_share==1.0 && rows_of(r.answer)==98,"mat shares: after the numbering moved, the ranges whole are asked again and taken");
+        // They still do not hold: the share's candidate is the answer, and they are not asked a third time.
+        Scene still{{{0.7,candidate(40,false)},{0.5,candidate(95,false)}}};
+        still.numbering_moves_at=0.7;
+        const auto s=choose(still);
+        Check(s.shares==std::vector<double>({1.0,0.7,1.0,0.5}) && s.answer.alignment_range_share==0.5,"mat shares: the ranges whole are asked again once only");
+        // A held-back candidate of the ranges whole goes behind a checked candidate of a share, and before a held-back one of a share.
+        Scene behind{{{0.7,candidate(95,false)}}};
+        behind.numbering_moves_at=0.7;behind.whole_again=candidate(98,true);
+        const auto b=choose(behind);
+        Check(b.answer.alignment_range_share==0.7 && !b.answer.kept_despite_check,"mat shares: a held-back candidate of the ranges whole goes behind a checked one of a share");
+        Scene before{{{0.7,candidate(95,true)}}};
+        before.numbering_moves_at=0.7;before.whole_again=candidate(98,true);
+        const auto f=choose(before);
+        Check(f.answer.alignment_range_share==1.0 && f.answer.kept_despite_check && rows_of(f.answer)==98,"mat shares: a held-back candidate of the ranges whole goes before a held-back one of a share");
+        // The numbering was moved before the shares: the ranges whole were already asked with it.
+        Scene early{{{0.7,candidate(95,false)}}};
+        early.moved_from_the_start=true;early.whole_again=candidate(98,false);
+        const auto e=choose(early);
+        Check(e.shares==std::vector<double>({1.0,0.7}) && e.answer.alignment_range_share==0.7,"mat shares: a numbering moved before the shares does not ask the ranges whole again");
+    }
+}
+
+// #470: a calibration in a placement whose range follows the revision, with the right camera moved so far that the range it follows no longer holds
+// (it collapses). The range is then decided anew as the last stage, from what the two cameras see, and the candidate says where the follow run ended
+// (Proposal::range_anew_fallback begins with "follow:"). The ranges of the registration stay whole: no share is needed.
+void MatLastStageAnew(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    const MatRig rig("mat: the last stage anew",false,RigText(false),raster,0.5);
+    const Case c{"mat-last-stage-anew",kLastStageAnewShiftMm,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    const auto in=MakeInputs(rig.active,&image_a,&image_b);
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,raster.region_um.bottom);
+    std::cerr<<"mat last stage: candidate="<<p.candidate.has_value()<<" share="<<p.alignment_range_share<<" fallback=["<<p.range_anew_fallback<<"] refusals";
+    for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+    if(p.candidate)std::cerr<<" width "<<p.candidate->condition.raster.width_pixels<<" height "<<p.candidate->condition.raster.height_pixels;
+    std::cerr<<'\n';
+    Check(p.candidate.has_value(),"mat last stage: a candidate is made");
+    Check(p.range_anew_fallback.rfind("follow:",0)==0,"mat last stage: the candidate says that the follow run ended on the range");
+    Check(p.mat.has_value() && p.mat->range_anew,"mat last stage: the range was decided anew");
+    Check(p.alignment_range_share==1.0,"mat last stage: the ranges of the registration stay whole");
+    if(p.candidate){
+        // The range decided anew is not the one of the revision it follows, and the candidate reads back from its text.
+        const auto& made=p.candidate->condition.raster;
+        Check(made.width_pixels!=raster.width_pixels || made.height_pixels!=raster.height_pixels,"mat last stage: the range is not the revision's");
+        Check(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(p.candidate->text))+"\n"==p.candidate->text,"mat last stage: the candidate reads back from its text");
+    }
+}
+
+// #470: how the range is decided for one share (ChooseAmongRanges), with runs that are told what to answer, and the measure that holds a range decided
+// anew against the range that follows the revision (EdgesGivenUpMm, Inputs::raster_anew_keeps_rows; the owner, 2026-12-27: the range is decided anew in
+// every placement, and that never costs a calibration what following the revision would have kept).
+void MatRangeChoice(){
+    using Region=render::DocumentRegionUm;
+    // The measure: how far an edge of the range lies inside the other range's edge, both held to the range of the revision; the largest of the four edges.
+    {
+        const Region within{560000,400000,740000,470000};
+        const auto at=[](std::int64_t left,std::int64_t top,std::int64_t right,std::int64_t bottom){return Region{left,top,right,bottom};};
+        CheckNear(rc::EdgesGivenUpMm(within,within,within),0.0,0,"edges given up: the same range gives nothing up");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,420000,740000,470000),within,within),20.0,0,"edges given up: 20 mm at the top");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,400000,740000,460000),within,within),10.0,0,"edges given up: 10 mm at the bottom");
+        CheckNear(rc::EdgesGivenUpMm(at(567000,400000,740000,470000),within,within),7.0,0,"edges given up: 7 mm at the left");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,400000,731000,470000),within,within),9.0,0,"edges given up: 9 mm at the right");
+        CheckNear(rc::EdgesGivenUpMm(at(567000,420000,731000,460000),within,within),20.0,0,"edges given up: the largest of the four edges");
+        CheckNear(rc::EdgesGivenUpMm(at(500000,300000,800000,600000),within,within),0.0,0,"edges given up: a range that holds more gives nothing up");
+        // What either range holds outside the revision's range does not count.
+        CheckNear(rc::EdgesGivenUpMm(at(560000,410000,740000,470000),at(560000,380000,740000,470000),within),10.0,0,"edges given up: the other range is held to the revision's range");
+        CheckNear(rc::EdgesGivenUpMm(at(560000,380000,740000,470000),at(560000,390000,740000,470000),within),0.0,0,"edges given up: both above the revision's top give nothing up");
+        // The other range holding less at one edge does not take away what is given up at another.
+        CheckNear(rc::EdgesGivenUpMm(at(560000,420000,740000,470000),at(560000,400000,740000,440000),within),20.0,0,"edges given up: the other range's own loss elsewhere does not count");
+        Check(rc::kRangeAnewGivesUpToleranceMm==5.0,"edges given up: the tolerance is 5 mm");
+    }
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the ranges",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat ranges: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    using Base=rc::AnewBase;
+    // A candidate over the rows from `top_mm` to `bottom_mm`. `anew`: of a run that decided the range anew, with the path's own measure `gives_up_mm`.
+    const auto candidate=[&](double top_mm,double bottom_mm,bool held_back,bool anew,double gives_up_mm=0.0){
+        rc::Proposal p=real;
+        p.kept_despite_check=held_back;
+        auto& made=p.candidate->condition.raster;
+        made.region_um.top=static_cast<std::int64_t>(top_mm*1000.0);made.region_um.bottom=static_cast<std::int64_t>(bottom_mm*1000.0);
+        if(!p.mat)p.mat.emplace();
+        p.mat->range_anew=anew;p.mat->range_anew_gives_up_mm=gives_up_mm;
+        return p;
+    };
+    const auto ended=[](rc::Refusal r,bool anew){rc::Proposal p;p.refusals={r};p.mat.emplace();p.mat->range_anew=anew;return p;};
+    struct Call {bool anew;Base base;};
+    struct Answer {bool anew;Base base;rc::Proposal answer;};
+    struct Ran {rc::Proposal answer;std::vector<Call> calls;};
+    // The answers by how the range is decided (the base is read only for a range decided anew); a run that is not listed ends on the creation check.
+    const auto choose=[&](bool asked_anew,bool keeps_rows,const std::vector<Answer>& answers,int stop_at_call=0){
+        Ran ran;
+        bool stop=false;
+        rc::RangeRuns runs;
+        runs.run=[&](const rc::Inputs& run){
+            ran.calls.push_back({run.raster_anew,run.raster_anew_base});
+            if(stop_at_call>0 && static_cast<int>(ran.calls.size())>=stop_at_call){stop=true;return ended(rc::Refusal::stopped,run.raster_anew);}
+            for(const auto& a:answers)if(a.anew==run.raster_anew && (!a.anew || a.base==run.raster_anew_base))return a.answer;
+            return ended(rc::Refusal::creation_check_failed,run.raster_anew);
+        };
+        runs.stop_asked=[&]{return stop;};
+        auto held=MakeInputs(rig.active,nullptr,nullptr);
+        held.raster_anew=asked_anew;held.raster_anew_keeps_rows=keeps_rows;
+        ran.answer=rc::ChooseAmongRanges(runs,held);
+        return ran;
+    };
+    const auto calls_are=[](const Ran& ran,const std::vector<Call>& expected){
+        if(ran.calls.size()!=expected.size())return false;
+        for(std::size_t i=0;i<expected.size();++i)
+            if(ran.calls[i].anew!=expected[i].anew || (expected[i].anew && ran.calls[i].base!=expected[i].base))return false;
+        return true;
+    };
+    const auto top_of=[](const rc::Proposal& p){return p.candidate?static_cast<double>(p.candidate->condition.raster.region_um.top)/1000.0:-1.0;};
+    const Call anew_cameras{true,Base::cameras},anew_narrow{true,Base::right_in_sheet},following{false,Base::cameras};
+    // The revision's rows are 400 to 470 mm. "whole": a range over all of them; "short": one that begins 20 mm lower.
+    const auto whole=[&](bool held_back,bool anew,double gives_up=0.0){return candidate(400,470,held_back,anew,gives_up);};
+    const auto short_top=[&](bool held_back,bool anew,double gives_up=0.0){return candidate(420,470,held_back,anew,gives_up);};
+    {   // A checked range decided anew that gives nothing up answers at once, with the flag and without it.
+        for(const bool keeps:{true,false}){
+            const auto r=choose(true,keeps,{{true,Base::cameras,whole(false,true)}});
+            Check(calls_are(r,{anew_cameras}) && r.answer.candidate.has_value() && r.answer.range_anew_fallback.empty(),"mat ranges: a checked range decided anew that gives nothing up answers at once");
+        }
+    }
+    {   // Over the tolerance by the path's measure: the following run is asked, and answers when it is checked and really keeps more.
+        const auto r=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && !r.answer.mat->range_anew,
+            "mat ranges: the following range answers when the range decided anew gives up 20 mm of the revision's rows");
+    }
+    {   // The same without the flag: the runs are those of before (the range decided anew answers at once).
+        const auto r=choose(true,false,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras}) && top_of(r.answer)==420.0 && r.answer.range_anew_fallback.empty(),"mat ranges: without the flag the range decided anew answers at once, as before");
+    }
+    {   // Exactly at the tolerance: the following run is not asked.
+        const auto r=choose(true,true,{{true,Base::cameras,candidate(405,470,false,true,5.0)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(r,{anew_cameras}) && top_of(r.answer)==405.0,"mat ranges: 5 mm given up is inside the tolerance, and no following run is made");
+    }
+    {   // The following run is asked, and does not answer: not checked, no candidate, or its own range keeps no more than the tolerance.
+        const auto held_back=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(true,false)}});
+        Check(calls_are(held_back,{anew_cameras,following}) && top_of(held_back.answer)==420.0 && held_back.answer.range_anew_fallback.empty() && !held_back.answer.kept_despite_check,
+            "mat ranges: a held-back following candidate does not go before a checked range decided anew");
+        const auto none=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)}});
+        Check(calls_are(none,{anew_cameras,following}) && top_of(none.answer)==420.0,"mat ranges: a following run without a candidate leaves the range decided anew as the answer");
+        const auto no_better=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,candidate(417,470,false,false)}});
+        Check(calls_are(no_better,{anew_cameras,following}) && top_of(no_better.answer)==420.0,"mat ranges: a following range that keeps 3 mm more does not answer");
+        const auto stopped=choose(true,true,{{true,Base::cameras,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}},2);
+        Check(calls_are(stopped,{anew_cameras,following}) && !stopped.answer.candidate && stopped.answer.refusals==std::vector<rc::Refusal>{rc::Refusal::stopped},"mat ranges: a stop during the following run is the answer");
+    }
+    {   // The narrower base is held to the same measure: its checked candidate that gives up 20 mm does not answer before a checked following one.
+        const std::vector<Answer> narrow_short{{true,Base::right_in_sheet,short_top(false,true,20.0)},{false,Base::cameras,whole(false,false)}};
+        const auto r=choose(true,true,narrow_short);
+        Check(calls_are(r,{anew_cameras,anew_narrow,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && !r.answer.mat->range_anew,
+            "mat ranges: the following range answers when the range decided anew from the narrower base gives up 20 mm");
+        const auto before=choose(true,false,narrow_short);
+        Check(calls_are(before,{anew_cameras,anew_narrow}) && top_of(before.answer)==420.0 && before.answer.range_anew_fallback.rfind("creation-check-failed",0)==0,
+            "mat ranges: without the flag the narrower base's candidate answers at once, as before");
+        const auto inside=choose(true,true,{{true,Base::right_in_sheet,whole(false,true)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(inside,{anew_cameras,anew_narrow}) && inside.answer.mat->range_anew,"mat ranges: the narrower base's candidate that gives nothing up answers without a following run");
+    }
+    {   // Held-back candidates: the one of the range decided anew answers, unless it gives up more than the tolerance against a held-back following one.
+        const std::vector<Answer> loses{{true,Base::cameras,short_top(true,true,20.0)},{false,Base::cameras,whole(true,false)}};
+        const auto r=choose(true,true,loses);
+        Check(calls_are(r,{anew_cameras,anew_narrow,following}) && top_of(r.answer)==400.0 && r.answer.range_anew_fallback=="rows" && r.answer.kept_despite_check,
+            "mat ranges: of two held-back candidates the following one answers when the range decided anew gives up 20 mm");
+        const auto before=choose(true,false,loses);
+        Check(calls_are(before,{anew_cameras,anew_narrow,following}) && top_of(before.answer)==420.0 && before.answer.range_anew_fallback.empty(),
+            "mat ranges: without the flag the held-back range decided anew answers, as before");
+        const auto same=choose(true,true,{{true,Base::cameras,whole(true,true)},{false,Base::cameras,whole(true,false)}});
+        Check(calls_are(same,{anew_cameras,anew_narrow,following}) && same.answer.mat->range_anew && same.answer.range_anew_fallback.empty(),
+            "mat ranges: of two held-back candidates over the same rows the range decided anew answers");
+        // A checked following candidate answers after a held-back range decided anew, as before, and says what the runs before it ended on.
+        const auto checked=choose(true,true,{{true,Base::cameras,whole(true,true)},{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(checked,{anew_cameras,anew_narrow,following}) && !checked.answer.kept_despite_check && !checked.answer.mat->range_anew &&
+            checked.answer.range_anew_fallback.rfind("no-candidate|",0)==0,"mat ranges: a checked following candidate answers after a held-back range decided anew");
+    }
+    {   // Not asked anew: the following range, and the range decided anew as the last stage only when the following run ends on the range.
+        const auto follows=choose(false,false,{{false,Base::cameras,whole(false,false)}});
+        Check(calls_are(follows,{following}) && follows.answer.candidate.has_value() && follows.answer.range_anew_fallback.empty(),"mat ranges: not asked anew, the following range answers");
+        const auto last=choose(false,false,{{true,Base::right_in_sheet,whole(false,true)}});
+        Check(calls_are(last,{following,anew_cameras,anew_narrow}) && last.answer.candidate.has_value() && last.answer.range_anew_fallback.rfind("follow:creation-check-failed",0)==0,
+            "mat ranges: not asked anew, the range is decided anew as the last stage after the following run ended on the range");
+        const auto other=choose(false,false,{{false,Base::cameras,ended(rc::Refusal::mat_refused,false)}});
+        Check(calls_are(other,{following}) && !other.answer.candidate,"mat ranges: not asked anew, another refusal of the following run is the answer");
+    }
+    // The path's own measure is the one of the two ranges: a run with the flag says what its range decided anew gives up against the following range.
+    {
+        const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        const auto follow=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew=true;
+        const auto plain=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew_keeps_rows=true;
+        const auto measured=rc::ProposeFromMat(in,base,"{}");
+        Check(plain.mat.has_value() && plain.mat->range_anew && plain.mat->range_anew_gives_up_mm==0.0,"mat ranges: without the flag the path measures nothing against the following range");
+        Check(measured.mat.has_value() && measured.mat->range_anew,"mat ranges: with the flag the range is still asked anew");
+        std::cerr<<"mat ranges: anew candidate="<<measured.candidate.has_value()<<" follow candidate="<<follow.candidate.has_value()<<" gives up "
+            <<(measured.mat?measured.mat->range_anew_gives_up_mm:-1.0)<<" mm; "<<measured.detail<<'\n';
+        if(measured.candidate && follow.candidate && measured.mat)
+            CheckNear(measured.mat->range_anew_gives_up_mm,rc::EdgesGivenUpMm(measured.candidate->condition.raster.region_um,follow.candidate->condition.raster.region_um,
+                rig.active.condition.raster.region_um),1e-9,"mat ranges: the path's measure is the one of the two candidates' ranges");
+        if(measured.candidate && plain.candidate)
+            Check(measured.candidate->text==plain.candidate->text,"mat ranges: the flag does not change the candidate of a run");
+    }
+    // A revision whose bottom row lies 0.2 mm inside the cameras' cover (they see down to 481.2 mm): a range decided anew cannot hold that row over
+    // the registration's ranges (the right camera may move 5 mm), the range that follows the revision keeps it, and the path says how much is given up.
+    {
+        const render::OutputRaster low=ps::Raster(560000,400000,740000,481000,254);
+        const MatRig low_rig("mat: a revision down to the cameras' edge",false,RigText(false),low);
+        const auto base=MatInputsOf(low_rig,low_rig.before,std::nullopt);
+        auto in=MakeInputs(low_rig.active,nullptr,nullptr);
+        in.raster_anew=true;
+        const auto plain=rc::ProposeFromMat(in,base,"{}");
+        in.raster_anew_keeps_rows=true;
+        const auto measured=rc::ProposeFromMat(in,base,"{}");
+        std::cerr<<"mat ranges, low: candidate="<<measured.candidate.has_value()<<" range looked="<<(measured.mat && measured.mat->range_looked)<<" gives up "
+            <<(measured.mat?measured.mat->range_anew_gives_up_mm:-1.0)<<" mm; "<<measured.detail<<'\n';
+        Check(plain.mat.has_value() && plain.mat->range_anew_gives_up_mm==0.0,"mat ranges, low: without the flag nothing is measured");
+        Check(measured.mat.has_value() && measured.mat->range_anew && measured.mat->range_anew_gives_up_mm>0.0,"mat ranges, low: the path says that the range decided anew gives up rows");
+        if(measured.candidate && measured.mat){
+            const auto& made=measured.candidate->condition.raster.region_um;
+            CheckNear(measured.mat->range_anew_gives_up_mm,static_cast<double>(low.region_um.bottom-made.bottom)/1000.0,1e-9,"mat ranges, low: what is given up is the rows below the range decided anew");
+        }
+    }
+}
+
+// The three lines of the mat path offered (rc::MatLinePolicy; the owner, 2026-12-27): past a line a run goes on and its report says so. Under `stop`,
+// the default, a run ends as it always did (MatRefusals and MatCameraBUp hold that side). The scenes are those of MatRefusals.
+void MatLinesOffered(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the lines offered",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const auto propose=[&](const rc::MatCandidateInputs& mi,rc::MatLinePolicy lines){
+        auto in=MakeInputs(rig.active,nullptr,nullptr);
+        in.mat_line_policy=lines;
+        return rc::ProposeFromMat(in,mi,"{}");
+    };
+    const auto codes_of=[](const std::vector<mat::Finding>& findings){
+        std::string text;
+        for(const auto& f:findings)text+=(text.empty()?"":",")+std::string(mat::RefusalCode(f.refusal))+"@"+std::to_string(f.camera);
+        return text;
+    };
+    const auto refused_by=[&](const rc::Proposal& p,const char* code,const std::string& what){
+        Check(!p.candidate && p.refusals.size()==1 && p.refusals.front()==rc::Refusal::mat_refused && ReasonOf(p,rc::Refusal::mat_refused)==code,(what+": refused by "+code).c_str());
+        Check(p.mat.has_value() && p.mat->over_line.empty(),(what+": nothing is listed as offered past a line").c_str());
+    };
+    Check(rc::Inputs{}.mat_line_policy==rc::MatLinePolicy::stop && mat::Inputs{}.tilt_line_refuses,"mat lines: the default stops at the lines");
+    // The tilt: under offer_tilt and offer the stage gives its matrices, lists the tilt apart from its refusals, and the path goes on past the stage.
+    for(const auto& line:{std::pair<double,mat::Refusal>{3.70,mat::Refusal::tilt_exceeded},std::pair<double,mat::Refusal>{3.40,mat::Refusal::tilt_boundary}}){
+        const std::array<Mat,2> truth{Mul3(PanOfCamera(k,line.first),rig.before[0]),rig.before[1]};
+        const auto mi=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19},0.15);
+        const auto stopped=propose(mi,rc::MatLinePolicy::stop);
+        const std::string code(mat::RefusalCode(line.second));
+        refused_by(stopped,code.c_str(),"mat lines: A turned by "+std::to_string(line.first)+", stop");
+        for(const auto lines:{rc::MatLinePolicy::offer_tilt,rc::MatLinePolicy::offer}){
+            const std::string what="mat lines: A turned by "+std::to_string(line.first)+(lines==rc::MatLinePolicy::offer?", offer":", offer_tilt");
+            const auto p=propose(mi,lines);
+            Check(p.mat.has_value(),(what+": a report").c_str());
+            if(!p.mat)continue;
+            std::cerr<<what<<": candidate="<<p.candidate.has_value()<<" over ["<<codes_of(p.mat->over_line)<<"] "<<p.detail<<'\n';
+            // Whether this one run gives a candidate is the range's business (with camera A turned this far, the rows of this revision do not hold
+            // over the registration's ranges whole); MatLinesInTheSearch holds that the search gives one past the tilt.
+            Check(ReasonOf(p,rc::Refusal::mat_refused).empty(),(what+": the mat stage refuses nothing").c_str());
+            Check(p.mat->stage.ok && p.mat->stage.matrices.has_value() && p.mat->stage.findings.empty(),(what+": the stage gives its matrices and refuses nothing").c_str());
+            Check(codes_of(p.mat->stage.over_line)==code+"@0",(what+": the stage lists the tilt of camera A apart").c_str());
+            Check(!p.mat->over_line.empty() && codes_of({p.mat->over_line.front()})==code+"@0",(what+": the report lists it first").c_str());
+            Check(p.mat->range_looked,(what+": the path goes on to the range").c_str());
+            Check(ReasonOf(p,rc::Refusal::mat_refused)!=code,(what+": no refusal names the tilt").c_str());
+            CheckNear(p.mat->stage.camera[0].tilt_deg,line.first,1e-7,what+": the tilt is reported");
+            // The screen is told the same numbers and states whatever the policy.
+            const auto& shown=p.display.mat_lines;const auto& before=stopped.display.mat_lines;
+            Check(shown.tilt_state==before.tilt_state && shown.tilt_deg==before.tilt_deg && shown.tilt_uncertainty_deg==before.tilt_uncertainty_deg &&
+                shown.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg,(what+": the line is shown as under stop").c_str());
+        }
+    }
+    const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+    const auto inside=propose(base,rc::MatLinePolicy::offer);
+    Check(inside.candidate.has_value() && inside.refusals.empty() && inside.mat.has_value() && inside.mat->over_line.empty() && inside.mat->stage.over_line.empty(),
+        "mat lines: a calibration inside every line lists nothing");
+    {
+        const auto same=propose(base,rc::MatLinePolicy::stop);
+        Check(same.candidate.has_value() && inside.candidate.has_value() && same.candidate->text==inside.candidate->text && same.candidate->profile_bytes==inside.candidate->profile_bytes,
+            "mat lines: inside every line the candidate is the same bytes under stop and under offer");
+    }
+    // The bottom cut: 36 mm since the first calibration. Only `offer` goes past it; the candidate is the one of the same run inside the line.
+    {
+        auto cut=base;
+        cut.root_bottom_um=raster.region_um.bottom+36000;
+        refused_by(propose(cut,rc::MatLinePolicy::stop),"mat-bottom-cut-exceeded","mat lines: 36 mm cut, stop");
+        refused_by(propose(cut,rc::MatLinePolicy::offer_tilt),"mat-bottom-cut-exceeded","mat lines: 36 mm cut, offer_tilt");
+        const auto p=propose(cut,rc::MatLinePolicy::offer);
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->findings.empty(),"mat lines: 36 mm cut, offer: the candidate is made and nothing is refused");
+        if(p.mat){
+            Check(codes_of(p.mat->over_line)=="mat-bottom-cut-exceeded@-1","mat lines: 36 mm cut, offer: the report lists the bottom cut");
+            Check(p.mat->bottom_cut_looked && p.mat->profile_looked && p.mat->creation_looked && p.mat->right_edge_looked,"mat lines: 36 mm cut, offer: the steps after the bottom cut are looked at");
+            Check(p.mat->bottom_cut_mm>35.0 && p.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded && p.display.mat_lines.bottom_cut_mm==p.mat->bottom_cut_mm,
+                "mat lines: 36 mm cut, offer: the line is shown as exceeded, with its number");
+        }
+        Check(p.candidate.has_value() && inside.candidate.has_value() && p.candidate->text==inside.candidate->text,"mat lines: 36 mm cut, offer: the candidate is the one of the run inside the line");
+    }
+    // The right edge: measured, 3.2 mm off. Only `offer` keeps the candidate; an edge that could not be measured lists nothing (it never refused).
+    {
+        auto off=base;
+        for(auto& node:off.intersections[1])node.normalised.x+=0.0032;
+        refused_by(propose(off,rc::MatLinePolicy::stop),"mat-right-edge-exceeded","mat lines: right edge 3.2 mm, stop");
+        refused_by(propose(off,rc::MatLinePolicy::offer_tilt),"mat-right-edge-exceeded","mat lines: right edge 3.2 mm, offer_tilt");
+        const auto p=propose(off,rc::MatLinePolicy::offer);
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->findings.empty(),"mat lines: right edge 3.2 mm, offer: the candidate stays and nothing is refused");
+        if(p.mat){
+            Check(codes_of(p.mat->over_line)=="mat-right-edge-exceeded@-1" || codes_of(p.mat->over_line)=="mat-right-edge-exceeded@1","mat lines: right edge 3.2 mm, offer: the report lists the right edge");
+            Check(p.mat->right_edge.measured && !p.mat->right_edge.findings.empty(),"mat lines: right edge 3.2 mm, offer: measured, and its own findings stay");
+            CheckNear(p.mat->right_edge.value_mm,3.2,0.02,"mat lines: right edge 3.2 mm, offer: the value");
+            Check(p.display.mat_lines.right_edge_state==rc::MatLineShown::exceeded,"mat lines: right edge 3.2 mm, offer: the line is shown as exceeded");
+        }
+        Check(p.candidate.has_value() && inside.candidate.has_value() && p.candidate->text==inside.candidate->text,"mat lines: right edge 3.2 mm, offer: the candidate is the one of the run inside the line");
+        auto few=base;
+        few.intersections[1].clear();
+        const auto f=propose(few,rc::MatLinePolicy::offer);
+        Check(f.candidate.has_value() && f.refusals.empty() && f.mat.has_value() && f.mat->over_line.empty() && !f.mat->right_edge.measured && !f.mat->right_edge.findings.empty(),
+            "mat lines: a right edge that could not be measured is not listed as past its line");
+        // Both at once: each is listed, the bottom cut before the right edge.
+        auto both=off;
+        both.root_bottom_um=raster.region_um.bottom+36000;
+        const auto b=propose(both,rc::MatLinePolicy::offer);
+        Check(b.candidate.has_value() && b.mat.has_value() && b.mat->over_line.size()==2 && b.mat->over_line[0].refusal==mat::Refusal::bottom_cut_exceeded &&
+            b.mat->over_line[1].refusal==mat::Refusal::right_edge_exceeded,"mat lines: the bottom cut and the right edge together are both listed");
+    }
+}
+
+// The choice among the runs that ended on the bottom cut or on the right edge (ChooseAmongLineRuns), with runs that are told what to answer.
+void MatLineRunChoice(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the choice among the runs on a line",false,RigText(false),raster);
+    const auto real=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+    Check(real.candidate.has_value(),"mat line runs: the scene gives a candidate to copy");
+    if(!real.candidate)return;
+    const auto candidate=[&](bool held_back){rc::Proposal p=real;p.kept_despite_check=held_back;return p;};
+    const auto refused=[](rc::Refusal r){rc::Proposal p;p.refusals={r};return p;};
+    using Base=rc::AnewBase;
+    struct Answer {rc::LineRun run;rc::Proposal answer;};
+    struct Ran {std::optional<rc::Proposal> answer;std::vector<rc::LineRun> order;};
+    const auto same=[](const rc::LineRun& x,const rc::LineRun& y){return x.share==y.share && x.raster_anew==y.raster_anew && x.base==y.base;};
+    // `stop_at_call`: the call at which a stop is asked for (0: never). A run that is not listed gives no candidate.
+    const auto choose=[&](const std::vector<rc::LineRun>& ended,const std::vector<Answer>& answers,int stop_at_call=0){
+        Ran ran;
+        bool stop=false;
+        rc::LineRuns runs;
+        runs.run=[&](const rc::LineRun& run){
+            ran.order.push_back(run);
+            if(stop_at_call>0 && static_cast<int>(ran.order.size())>=stop_at_call){stop=true;return refused(rc::Refusal::stopped);}
+            for(const auto& answer:answers)if(same(answer.run,run))return answer.answer;
+            return refused(rc::Refusal::creation_check_failed);
+        };
+        runs.stop_asked=[&]{return stop;};
+        ran.answer=rc::ChooseAmongLineRuns(ended,runs);
+        return ran;
+    };
+    const rc::LineRun whole_anew{1.0,true,Base::cameras},whole_narrow{1.0,true,Base::right_in_sheet},whole_follow{1.0,false,Base::cameras};
+    const rc::LineRun half_anew{0.5,true,Base::cameras},half_follow{0.5,false,Base::cameras},most_follow{0.7,false,Base::cameras};
+    const auto order_is=[&](const Ran& ran,const std::vector<rc::LineRun>& expected){
+        if(ran.order.size()!=expected.size())return false;
+        for(std::size_t i=0;i<expected.size();++i)if(!same(ran.order[i],expected[i]))return false;
+        return true;
+    };
+    {   // Nothing ended on a line: nothing is run and there is no answer.
+        const auto r=choose({},{});
+        Check(!r.answer && r.order.empty(),"mat line runs: no run on a line, no answer");
+    }
+    {   // No run gives a candidate: every run is run once, and there is no answer.
+        const auto r=choose({half_anew,whole_follow,whole_anew},{});
+        Check(!r.answer && order_is(r,{whole_follow,whole_anew,half_anew}),"mat line runs: no candidate, every run once, the largest share first in the order given");
+    }
+    {   // The first checked candidate of the largest share answers; no later run is made.
+        const auto r=choose({whole_anew,whole_narrow,whole_follow,half_anew},{{whole_narrow,candidate(false)},{whole_follow,candidate(false)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && !r.answer->kept_despite_check && r.answer->alignment_range_share==1.0 && order_is(r,{whole_anew,whole_narrow}),
+            "mat line runs: the first checked candidate of the largest share answers at once");
+    }
+    {   // Within one share a checked candidate goes before a held-back one that came first.
+        const auto r=choose({whole_anew,whole_follow,half_anew},{{whole_anew,candidate(true)},{whole_follow,candidate(false)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && !r.answer->kept_despite_check && order_is(r,{whole_anew,whole_follow}),"mat line runs: a checked candidate of the same share goes before a held-back one");
+    }
+    {   // A held-back candidate of a larger share answers before a checked one of a smaller share, and the smaller share is not run.
+        const auto r=choose({half_anew,whole_anew,whole_follow},{{whole_anew,candidate(true)},{half_anew,candidate(false)}});
+        Check(r.answer && r.answer->candidate && r.answer->kept_despite_check && r.answer->alignment_range_share==1.0 && order_is(r,{whole_anew,whole_follow}),
+            "mat line runs: a held-back candidate of the larger share answers, and the smaller share is not run");
+    }
+    {   // The answer carries its share.
+        const auto r=choose({half_follow,most_follow},{{half_follow,candidate(false)}});
+        Check(r.answer && r.answer->candidate && r.answer->alignment_range_share==0.5 && order_is(r,{most_follow,half_follow}),"mat line runs: the answer of a share carries the share");
+    }
+    {   // A stop is the answer at once.
+        const auto r=choose({whole_anew,whole_follow},{{whole_follow,candidate(false)}},1);
+        Check(r.answer && !r.answer->candidate && r.answer->refusals==std::vector<rc::Refusal>{rc::Refusal::stopped} && r.order.size()==1,"mat line runs: a stop is the answer at once");
+    }
+}
+
+// The search of ProposeRecalibrationFromMat with the lines offered, on rendered pictures (the scene of MatWholePath with the first calibration's range ending
+// 36 mm below this one's: every run of the search ends on the bottom cut). Under `stop` and `offer_tilt` the calibration ends there; under `offer` the run is
+// made once more past the line, and the candidate says so.
+void MatLinesInTheSearch(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    const MatRig rig("mat: the lines in the search",false,RigText(false),raster,0.5);
+    const Case c{"mat-lines-shift-30",30,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    const std::int64_t root=raster.region_um.bottom+36000;
+    for(const auto lines:{rc::MatLinePolicy::stop,rc::MatLinePolicy::offer_tilt}){
+        auto in=MakeInputs(rig.active,&image_a,&image_b);
+        in.mat_line_policy=lines;
+        const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,root);
+        Check(!p.candidate && !p.refusals.empty() && p.refusals.front()==rc::Refusal::mat_refused && ReasonOf(p,rc::Refusal::mat_refused)=="mat-bottom-cut-exceeded" &&
+            p.range_anew_fallback.rfind("lines:",0)!=0,"mat lines search: without the lines offered the calibration ends on the bottom cut");
+    }
+    auto in=MakeInputs(rig.active,&image_a,&image_b);
+    in.mat_line_policy=rc::MatLinePolicy::offer;
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,root);
+    std::cerr<<"mat lines search: candidate="<<p.candidate.has_value()<<" ready="<<p.ready<<" fallback=["<<p.range_anew_fallback<<"] refusals";
+    for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+    std::cerr<<" detail: "<<p.detail<<'\n';
+    Check(p.candidate.has_value(),"mat lines search: with the lines offered a candidate is made");
+    Check(p.range_anew_fallback=="lines:mat-refused:mat-bottom-cut-exceeded","mat lines search: the candidate says that the search ended on the bottom cut");
+    Check(p.mat.has_value() && p.mat->over_line.size()==1 && p.mat->over_line.front().refusal==mat::Refusal::bottom_cut_exceeded && p.mat->bottom_cut_mm>35.0,
+        "mat lines search: the report lists the bottom cut and its number");
+    Check(p.alignment_range_share==1.0 && p.wide_performed && p.wide.determined,"mat lines search: the ranges whole, and R1's result is kept");
+    Check(p.verification.performed,"mat lines search: the candidate past the line was checked like any other");
+    Check(p.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded,"mat lines search: the line is shown as exceeded");
+    const auto say=[](const char* what,const rc::Proposal& q){
+        std::cerr<<what<<": candidate="<<q.candidate.has_value()<<" fallback=["<<q.range_anew_fallback<<"] refusals";
+        for(const auto r:q.refusals)std::cerr<<' '<<rc::RefusalCode(r)<<':'<<ReasonOf(q,r);
+        std::cerr<<" over "<<(q.mat?q.mat->over_line.size():0)<<" detail: "<<q.detail<<'\n';
+    };
+    // The right edge, 3.2 mm off the grid of the mat and the bottom inside its line: the search ends on the right edge, and with the lines offered
+    // the run is made once more past it.
+    {
+        auto off=readings;
+        for(auto& node:off[1].nodes)node.normalised.x+=0.0032;
+        const std::int64_t inside=raster.region_um.bottom;
+        auto held=MakeInputs(rig.active,&image_a,&image_b);
+        held.mat_line_policy=rc::MatLinePolicy::offer_tilt;
+        const auto stopped=rc::ProposeRecalibrationFromMat(held,off,mat_sha,inside);
+        say("mat lines search, right edge, offer_tilt",stopped);
+        Check(!stopped.candidate && !stopped.refusals.empty() && stopped.refusals.front()==rc::Refusal::mat_refused && ReasonOf(stopped,rc::Refusal::mat_refused)=="mat-right-edge-exceeded",
+            "mat lines search: without the lines offered the calibration ends on the right edge");
+        auto offered=MakeInputs(rig.active,&image_a,&image_b);
+        offered.mat_line_policy=rc::MatLinePolicy::offer;
+        const auto q=rc::ProposeRecalibrationFromMat(offered,off,mat_sha,inside);
+        say("mat lines search, right edge, offer",q);
+        Check(q.candidate.has_value(),"mat lines search: with the lines offered a candidate is made past the right edge");
+        Check(q.range_anew_fallback=="lines:mat-refused:mat-right-edge-exceeded","mat lines search: the candidate says that the search ended on the right edge");
+        Check(q.mat.has_value() && q.mat->over_line.size()==1 && q.mat->over_line.front().refusal==mat::Refusal::right_edge_exceeded && q.mat->right_edge.measured,
+            "mat lines search: the report lists the right edge");
+    }
+    // The tilt, camera A turned by 3.7 degrees: under stop the calibration ends on the tilt; with the lines offered the search itself goes past it
+    // (no second round is needed for the tilt), and the report lists the tilt.
+    {
+        const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+        const Mat tilted_a=Mul3(PanOfCamera(k,3.7),truth.a);
+        const auto tilted_image=RenderFrame(tilted_a,paper);
+        const auto tilted=ReadingsOfTruth(rig,{tilted_a,truth.b});
+        const std::int64_t inside=raster.region_um.bottom;
+        auto held=MakeInputs(rig.active,&tilted_image,&image_b);
+        const auto stopped=rc::ProposeRecalibrationFromMat(held,tilted,mat_sha,inside);
+        say("mat lines search, tilt, stop",stopped);
+        Check(!stopped.candidate && !stopped.refusals.empty() && stopped.refusals.front()==rc::Refusal::mat_refused && ReasonOf(stopped,rc::Refusal::mat_refused)=="mat-tilt-exceeded",
+            "mat lines search: under stop the calibration ends on the tilt");
+        auto offered=MakeInputs(rig.active,&tilted_image,&image_b);
+        offered.mat_line_policy=rc::MatLinePolicy::offer;
+        const auto q=rc::ProposeRecalibrationFromMat(offered,tilted,mat_sha,inside);
+        say("mat lines search, tilt, offer",q);
+        Check(ReasonOf(q,rc::Refusal::mat_refused)!="mat-tilt-exceeded" && ReasonOf(q,rc::Refusal::mat_refused)!="mat-tilt-boundary","mat lines search: with the lines offered no run ends on the tilt");
+        Check(q.mat.has_value() && !q.mat->over_line.empty() && q.mat->over_line.front().refusal==mat::Refusal::tilt_exceeded && q.mat->over_line.front().camera==0,
+            "mat lines search: the report lists the tilt of camera A first");
+        Check(q.candidate.has_value(),"mat lines search: a candidate is made past the tilt");
+        Check(q.range_anew_fallback.rfind("lines:",0)!=0,"mat lines search: the tilt needs no second round");
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -3444,6 +4262,14 @@ int main(int argc,char** argv){
         run("mat-readings",MatPaperShiftInThePath,"the paper's shift in the mat path");
         run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
+        run("mat-narrowed",MatNarrowedRange,"the path of the mat with the covers overlapping by little");
+        run("mat-narrowed",MatShareChoice,"the choice among the shares of the registration's ranges");
+        run("mat-last-stage",MatLastStageAnew,"the range decided anew as the last stage, after the follow run ended on the range");
+        run("mat-ranges",MatRangeChoice,"the choice among the ranges of one share, and what a range decided anew gives up");
+        run("mat-lines",MatLinesOffered,"the three lines of the mat path offered");
+        run("mat-lines",MatLineRunChoice,"the choice among the runs that ended on a line");
+        run("mat-lines",MatLinesInTheSearch,"the search of the mat path with the lines offered");
+        run("mat-numbering",MatNumberingByPaper,"the numbering of the mat that the paper's content agrees with");
         run("mat",MatPath,"the path of the mat");
         run("photo-correction",PhotoCorrectionCarried,"the photo-correction member carried to a new revision");
     }catch(const std::exception& e){

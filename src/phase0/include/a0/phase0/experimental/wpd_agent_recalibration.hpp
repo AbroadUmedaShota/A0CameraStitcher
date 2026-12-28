@@ -11,6 +11,7 @@
 // answers in the pipe's types and in the capture's. Every sentence comes from the calibration's own texts (recalibration_text.hpp): the
 // session makes none.
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/phase0/experimental/agent_rig_layout_parts.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace a0::phase0 {
@@ -47,9 +49,16 @@ struct WpdAgentRecalibrationSessionFacts {
     // The condition that the live session read at its last start: its SHA-256 (empty: no condition was read) and its revision (empty: none,
     // or a revision out of the pipe's range).
     std::string condition_sha256;
+    // The SHA-256 of the condition on disk when the live session read it but cannot draw it at the placement in force (layout_uncovered); empty
+    // otherwise. It is never set together with condition_sha256. The calibration then starts from the two photographs it takes, and the
+    // condition on disk is the revision it is made from.
+    std::string uncovered_condition_sha256;
     std::optional<std::uint32_t> sequence_in_force;
     // The position that the live view is drawn with was set by hand (placement.source is manual).
     bool position_set_by_hand{};
+    // The placement of the two bodies in force, when the stage 2 session says one. Only the rows of the way in read it (a warning before the
+    // shots when the bodies are turned one by an odd and one by an even count of quarter turns); nothing is refused by it.
+    std::optional<a0::m2::experimental::RigPlacement> placement;
 };
 
 // The kinds of the presses that are not the calibration's (the flow's RecalibrationOtherPress). The session maps each press to its kind in
@@ -73,9 +82,21 @@ struct WpdAgentRecalibrationPressEnd {
     bool resume_live{};
 };
 
-// Begins a calibration shot through the session's capture path (the same gate, holds, settings check and deadline as a pair capture).
-// Empty: begun. Otherwise the refusal, and nothing was begun.
-using WpdAgentRecalibrationBeginShot = std::function<std::optional<WpdAgentV3PressCode>(WpdAgentCapturePurpose)>;
+// What came of beginning a calibration shot. `refusal` empty: begun. Otherwise the refusal, and nothing was begun. `sentence`: what the
+// refusal row says when the code alone does not tell the reason (the PC has no room for a pair, #469); empty: the sentence of the code.
+// It is made from a code alone and read as a code alone, for a caller that has no sentence to give or to take.
+struct WpdAgentRecalibrationShotBegin {
+    std::optional<WpdAgentV3PressCode> refusal;
+    std::string sentence;
+
+    WpdAgentRecalibrationShotBegin(std::optional<WpdAgentV3PressCode> code = std::nullopt) : refusal(code) {}
+    WpdAgentRecalibrationShotBegin(WpdAgentV3PressCode code, std::string text = {}) : refusal(code), sentence(std::move(text)) {}
+    operator std::optional<WpdAgentV3PressCode>() const { return refusal; }
+};
+
+// Begins a calibration shot through the session's capture path (the same gate, holds, settings check, room on the disk and deadline as a pair
+// capture).
+using WpdAgentRecalibrationBeginShot = std::function<WpdAgentRecalibrationShotBegin(WpdAgentCapturePurpose)>;
 
 // Makes the composite of the drawing's pair after the decision: the same compose as a pair capture, on the two verified originals of the
 // shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the
@@ -93,6 +114,10 @@ struct WpdAgentRecalibrationAdvance {
     std::optional<WpdAgentV3Result> composed;
     WpdAgentCapturePurpose composed_purpose{WpdAgentCapturePurpose::calibration_decided};
     std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
+    // A revision of the condition was written in this tick, or may have been placed by a commit that stopped after its write began (#304).
+    // The session has the view of the placement read the condition again exactly then; a flow that ends without it (abandoned, refused, a
+    // pair that could not be composed) leaves the condition that was read as it is.
+    bool condition_written{};
 };
 
 struct WpdAgentRecalibrationBoundary {
@@ -102,9 +127,10 @@ struct WpdAgentRecalibrationBoundary {
     // refuse it before). A shot that the flow asks for is begun through `begin_shot` before the step is taken.
     std::function<WpdAgentRecalibrationPressEnd(const WpdAgentV3Request&, const WpdAgentRecalibrationSessionFacts&,
         const WpdAgentRecalibrationBeginShot& begin_shot)> press;
-    // The end of a calibration shot (the session's TakeCalibrationShot), with the rows that say why a failed shot failed (empty for a shot that
-    // did not fail). True: Live is started once.
-    std::function<bool(WpdAgentCalibrationShot, std::vector<WpdAgentV3Row> failure_rows, const WpdAgentRecalibrationSessionFacts&)> shot_ended;
+    // The end of a calibration shot (the session's TakeCalibrationShot), with the rows of that shot: the rows that say why a failed shot
+    // failed, and for any shot the warning of how it was taken (#426: with Live View stopped and closed first). Empty for a shot that has
+    // nothing to say. True: Live is started once.
+    std::function<bool(WpdAgentCalibrationShot, std::vector<WpdAgentV3Row> shot_rows, const WpdAgentRecalibrationSessionFacts&)> shot_ended;
     // True while the flow waits for the drawing or for its worker (the job, the commit, the composite): `advance` has something to look at.
     std::function<bool()> advancing;
     std::function<WpdAgentRecalibrationAdvance(const WpdAgentRecalibrationSessionFacts&)> advance;
@@ -123,6 +149,11 @@ struct WpdAgentRecalibrationBoundary {
     std::function<void()> stop;
     // Waits for the worker of the calibration to end (it reads saved files and writes through its sinks; it never uses a camera).
     std::function<void()> wait;
+    // The placement of the two cameras (#463): the reader and the writer of its record under the settings root that the calibration's product
+    // boundaries make at the start (no other root is made for it), and the maker of the condition of a placement that is not the condition's own
+    // (the calibration's library). The main gives them to the stage 2 session (InstallAgentRigLayout). Not part of supported(): an empty
+    // boundary, and the standard Agent's, has none of them.
+    AgentRigLayoutParts rig_layout;
 
     // An empty boundary has no operation and no press.
     [[nodiscard]] bool supported() const noexcept {

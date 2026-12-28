@@ -475,6 +475,70 @@ void Agreement() {
     Check(record.last && record.last->result.state == td::MatTiltState::beyond_range,
         "after the covered picture the last value is still the one before it");
 }
+// The record seen with the picture turned (#463 stage 2): 4 counts x 8 directions. No turn is the record itself (record, words and figure); a turn moves
+// where the lean points on the screen by TurnVector and makes the direction again, so that one quarter turn makes "up" "right". The measured tilt, the
+// state, the time, the stale mark and the counts stay.
+void TurnedRecords() {
+    using D = td::MatTiltDirection;
+    namespace m2e = a0::m2::experimental;
+    const std::vector<render::Point> leans{{0, -1.5}, {1.5, -1.5}, {1.5, 0}, {1.5, 1.5}, {0, 1.5}, {-1.5, 1.5}, {-1.5, 0}, {-1.5, -1.5}};
+    for (int k = 0; k < 4; ++k) {
+        const auto turns = m2e::QuarterTurns::Check(k);
+        for (int i = 0; i < 8; ++i) {
+            auto record = RecordOf(td::MatTiltResultOf(Measured(2.0, leans[static_cast<std::size_t>(i)])));
+            td::NoteMatTiltCapture(record);
+            const std::string what = " (k=" + std::to_string(k) + ", direction " + std::to_string(i) + ")";
+            Check(record.last && record.last->result.direction == static_cast<D>(i), "the lean of the test is its direction" + what);
+            const auto turned = td::TurnedMatTiltRecord(record, turns);
+            Check(turned.last.has_value(), "the turned record keeps its value" + what);
+            if (!turned.last || !record.last) continue;
+            const auto& before = record.last->result;
+            const auto& after = turned.last->result;
+            // What the measurement says stays as it was.
+            Check(SameBits(after.tilt_deg, before.tilt_deg) && after.state == before.state && turned.last->taken == record.last->taken &&
+                      turned.stale == record.stale && turned.captures_since == record.captures_since && turned.moves == record.moves,
+                "the tilt, the state, the time and the counts stay" + what);
+            // Where the lean points is TurnVector of it; the direction is made again from it, k quarter turns clockwise (2 k of the 8 words).
+            const auto want = m2e::TurnVector(before.lean_screen_deg, turns);
+            Check(SameBits(after.lean_screen_deg.x, want.x) && SameBits(after.lean_screen_deg.y, want.y), "the lean is turned by TurnVector" + what);
+            Check(after.direction == static_cast<D>((i + 2 * k) % 8), "the direction turns with the picture" + what);
+            // The words and the figure are those of a record measured with the turned lean.
+            auto direct = RecordOf(td::MatTiltResultOf(Measured(2.0, want)));
+            td::NoteMatTiltCapture(direct);
+            const auto t = td::MatTiltTextOf(turned, kNow), d = td::MatTiltTextOf(direct, kNow);
+            Check(t.first == d.first && t.second == d.second && t.warning == d.warning, "the words follow the turned lean" + what);
+            const auto ft = td::MatTiltFigureOf(turned), fd = td::MatTiltFigureOf(direct);
+            Check(SameBits(ft.unit.x, fd.unit.x) && SameBits(ft.unit.y, fd.unit.y) && ft.mark == fd.mark && ft.grey == fd.grey, "the figure follows the turned lean" + what);
+            if (k == 0) {
+                const auto r = td::MatTiltTextOf(record, kNow);
+                const auto fr = td::MatTiltFigureOf(record);
+                Check(SameBits(after.lean_screen_deg.x, before.lean_screen_deg.x) && SameBits(after.lean_screen_deg.y, before.lean_screen_deg.y) &&
+                          after.direction == before.direction && t.first == r.first && t.second == r.second && SameBits(ft.unit.x, fr.unit.x) &&
+                          SameBits(ft.unit.y, fr.unit.y),
+                    "no turn: the record, the words and the figure as they were" + what);
+            }
+        }
+    }
+    // One quarter turn makes "up" "right" (TurnVector of (0, -1) is (1, 0)).
+    {
+        const auto up = RecordOf(td::MatTiltResultOf(Measured(2.0, {0, -1.5})));
+        const auto turned = td::TurnedMatTiltRecord(up, m2e::QuarterTurns::Check(1));
+        Check(turned.last && turned.last->result.direction == D::right && std::string(td::MatTiltDirectionWord(*turned.last->result.direction)) == "右",
+            "one quarter turn: up becomes right");
+        Check(td::MatTiltTextOf(turned, kNow).first.find("右") != std::string::npos && td::MatTiltTextOf(up, kNow).first.find("上") != std::string::npos,
+            "the first line says the turned word");
+    }
+    // A parallel value names no direction, turned or not; a record with no value comes back as it is.
+    {
+        const auto parallel = RecordOf(td::MatTiltResultOf(Measured(0.25, {0.0, 0.25})));
+        const auto turned = td::TurnedMatTiltRecord(parallel, m2e::QuarterTurns::Check(3));
+        Check(turned.last && !turned.last->result.direction && turned.last->result.state == td::MatTiltState::parallel, "parallel stays without a direction");
+        td::MatTiltRecord none;
+        none.moves = 3;
+        const auto same = td::TurnedMatTiltRecord(none, m2e::QuarterTurns::Check(2));
+        Check(!same.last && same.moves == 3, "no value: the record as it is");
+    }
+}
 }   // namespace
 
 int main(int argc, char** argv) {
@@ -491,6 +555,7 @@ int main(int argc, char** argv) {
         AgeIsNeverATimeOfDay();
         CapturesSince();
         Entrance();
+        TurnedRecords();
     }
     std::cout << checks - failures << '/' << checks << " checks passed\n";
     return failures ? 1 : 0;

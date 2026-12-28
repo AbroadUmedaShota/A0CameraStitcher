@@ -54,14 +54,16 @@ static partial class WpdCameraAgentProtocolV3Tests
     {
         Check.Equal("DismissResult", WpdCameraAgentProtocolV3.PressNames.DismissResult);
 
-        // The press is outside the fixed table of eleven presses, comes last in the press type so that no number before it moves, and has
-        // no row among the codes of PressNotAllowed: the Agent never refuses it with that code.
+        // The press is outside the fixed table of eleven presses, comes after the presses before it so that no number before it moves (the
+        // presses of the placement of #463 come after it), and has no row among the codes of PressNotAllowed: the Agent never refuses it with
+        // that code.
         Check.Equal(11, WpdCameraAgentProtocolV3.PressNames.Required.Count);
         Check.Equal(17, WpdCameraAgentProtocolV3.PressNotAllowedCodes.Count);
         Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains("DismissResult"), "DismissResult is outside the fixed press table.");
         Check.False(WpdCameraAgentProtocolV3.PressCodes.ContainsKey("DismissResult"), "DismissResult has no codes of PressNotAllowed.");
         Check.Equal(WpdV3Press.AdjustResult + 1, WpdV3Press.DismissResult);
-        Check.Equal(WpdV3Press.DismissResult, Enum.GetValues<WpdV3Press>().Max());
+        Check.Equal(WpdV3Press.DismissResult + 1, WpdV3Press.SwapSides);
+        Check.Equal(WpdV3Press.TurnBoth, Enum.GetValues<WpdV3Press>().Max());
 
         // Hello does not name the part.
         Check.False(Read("hello.response.json").Contains("DismissResult", StringComparison.Ordinal), "hello does not name the put-away.");

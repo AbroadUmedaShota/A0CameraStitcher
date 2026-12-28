@@ -18,12 +18,16 @@
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/preview_merge_policy.hpp"
 #include "a0/phase0/experimental/preview_mount_settings.hpp"
+#include "live_turn_reference.hpp"
+#include "rig_turn_cases.hpp"
 #include "synthetic_live_view_maps.hpp"
 #include <Windows.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -219,19 +223,38 @@ std::string Policy(){
 constexpr const char* kRotated="{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
 int folder_serial=0;
 // The settings folder of a setup: the policy, the mount orientation when it is turned, and the first revision made by the tool.
-fs::path MakeSettings(const std::string& name,bool rotated,std::array<long long,4> region,std::uint32_t dpi){
+fs::path MakeSettings(const std::string& name,bool rotated,std::array<long long,4> region,std::uint32_t dpi,const fs::path& profile=profile_path){
     const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     WriteAll(root/"wpd-registration-policy.json",Policy());
     if(rotated)WriteAll(root/px::kMountOrientationSettingsName,kRotated);
     px::FixedConditionV3Request request;
-    request.settings_folder=root;request.kind=m2::FixedCompositeRevisionKind::created;request.profile=profile_path;
+    request.settings_folder=root;request.kind=m2::FixedCompositeRevisionKind::created;request.profile=profile;
     request.region_um=region;request.dpi=dpi;request.layer_two=m2::LayerTwoStrainDesignV3{64.0,0.5};
     const auto made=px::MakeFixedCompositeConditionV3File(request,kHash,kNow);
     Check(made.made,"the tool made the condition v3: "+made.message);
     return root;
 }
 px::FixedPreviewSource LoadSource(const fs::path& root){return px::LoadFixedPreviewSource(root/m2::kFixedCompositeConditionName,kHash);}
+// The rig profile of the scene of the quarter turn drawing: the fixture's two cameras with camera B moved 75 mm nearer to camera A (the offset of
+// its document-to-image matrix, 9400 -> 8800 px at 8 px per mm). In the fixture the cameras overlap by 39 mm only (x 561 to 600 mm), and the
+// creation check of condition v3 holds the seam, with half the blend width, inside B's cover over the whole pose range of the policy (5 mm,
+// 1.5 degrees, 2.5 degrees, 3 %, and the paper surface), which moves B's left edge by tens of millimetres at the top row of a raster that
+// starts at y = 100 mm. The seam of the wide raster is the middle of that overlap (x = 580.5 mm), which is inside that reach, so the tool
+// refused the condition. At 114 mm of overlap (x 486 to 600 mm) the seam is at x = 570 mm and the range holds. A real pair of portrait
+// bodies overlaps by more than the landscape pair of the fixture at the same spacing, and the stored cameras are the same for all twelve
+// placements here, so the nearer pair stands for them all. The returned folder is the one to remove; the profile is `folder / "calibrated-draft.json"`.
+fs::path MakeNearerProfileFolder(){
+    std::string text=ReadAll(profile_path);
+    const std::string from="9400.0",to="8800.0";
+    const auto at=text.find(from);
+    if(at==std::string::npos || text.find(from,at+1)!=std::string::npos)throw std::runtime_error("the fixture profile does not hold camera B's offset exactly once");
+    text.replace(at,from.size(),to);
+    const auto folder=TempParent()/("a0-live-composite-nearer-profile-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder);
+    WriteAll(folder/"calibrated-draft.json",text);
+    return folder;
+}
 // The condition v2 of the same rig, made by the development tool of v2 (it reads the merge policy and the mount orientation of the folder).
 fs::path MakeSettingsV2(const std::string& name,bool rotated){
     const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -559,11 +582,22 @@ void NotDrawn(const fs::path& normal_root,const fs::path& rotated_root){
     for(const auto skip:{m2::FixedCompositeSkip::condition_absent,m2::FixedCompositeSkip::condition_invalid,m2::FixedCompositeSkip::orientation_differs,
             m2::FixedCompositeSkip::size_differs,m2::FixedCompositeSkip::seam_outside_overlap,m2::FixedCompositeSkip::profile_absent,
             m2::FixedCompositeSkip::profile_differs,m2::FixedCompositeSkip::pose_outside_envelope}){
+        // The plan of a refusal that comes from the condition was made for a size (the frames have one); only a pair whose two sizes differ
+        // is planned for 0 x 0 (checked right below).
         px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;choice.plan.skip=skip;
+        choice.plan.view_width=pair.a.width;choice.plan.view_height=pair.a.height;
         const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
         const std::string label=std::string("refusal ")+std::string(m2::FixedCompositeSkipCode(skip));
         Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==skip,label);
         Check(WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(skip),label+": sentence");
+    }
+    // The size refusal of a pair whose two sizes differ (planned for 0 x 0) has its own draft sentence; the approved one is not used for it.
+    {
+        px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;choice.plan.skip=m2::FixedCompositeSkip::size_differs;
+        const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
+        CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs);
+        CHECK(frame.text==px::LiveCompositeSizesDifferDraftText() && !frame.text.empty());
+        CHECK(WidenUtf8Strict(frame.text)!=px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs));
     }
     // An unavailable choice that names no refusal is a failure to draw, not a crash.
     {
@@ -701,6 +735,554 @@ void IncludesOfTheHeader(const fs::path& root){
     }
     std::cout<<"include closure: "<<closure.size()<<" repository files, "<<dirty<<" with a word of the Agent's check, a #if or a window word\n";
 }
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// The source of a condition v3 calibrated with `placement`, in the record's one form for it (orientation alone for the placements that one
+// MountOrientation says with camera A at the left, the placement otherwise). The cameras of the profile are the loaded ones for every placement.
+px::FixedPreviewSource SourceAt(const px::FixedPreviewSource& loaded,const m2::RigPlacement& placement){
+    auto source=loaded;
+    if(!source.loaded_v3)return source;
+    auto& condition=source.loaded_v3->condition;
+    if(m2::IsMountOrientationPlacement(placement)){condition.orientation=*m2::UniformMountOrientation(placement);condition.placement.reset();}
+    else{condition.orientation=m2::MountOrientation::normal;condition.placement=placement;}
+    return source;
+}
+
+// The reduction by side: each frame turned by the count of its side, the stored size kept; #0 and #4 are the reduction of stage 1 byte for byte;
+// two stored sizes that differ give the size 0 x 0 and still the two frames.
+void QuarterTurnReduction(){
+    const auto a=TexturedFrame(1281,855,1),b=TexturedFrame(1281,855,2);
+    const auto small_a=px::ReduceLiveFrame(a),small_b=px::ReduceLiveFrame(b);
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto turns=m2::SideTurnsOf(kTwelvePlacements[i]);
+        const std::string label="QuarterTurnReduction #"+std::to_string(i);
+        const auto pair=px::ReduceLivePair(a,b,turns);
+        Check(pair.view_width==small_a.width && pair.view_height==small_a.height,label+": the stored size");
+        Check(SameImage(pair.a,m2::TurnImage(small_a,turns.left)) && SameImage(pair.b,m2::TurnImage(small_b,turns.right)),label+": each side by its count");
+        Check(pair.a.width==m2::TurnedSize(small_a.width,small_a.height,turns.left).width && pair.b.height==m2::TurnedSize(small_b.width,small_b.height,turns.right).height,
+            label+": the turned size");
+        const render::BgrImage untouched{3,2,std::vector<std::uint8_t>(18,7)};
+        render::BgrImage snap_a=untouched,snap_b=untouched;
+        const SteadyTime now=SteadyTime{}+std::chrono::hours(1);
+        Check(px::SnapshotReducedLivePair(a,b,now,now,now,turns,snap_a,snap_b) && SameImage(snap_a,pair.a) && SameImage(snap_b,pair.b),label+": the snapshot");
+        if(i==0 || i==4){
+            const auto orientation=i==0?m2::MountOrientation::normal:m2::MountOrientation::rotated_180;
+            const auto reference=live_turn_reference::OrientPair(small_a,small_b,orientation);
+            const auto by_mount=px::ReduceLivePair(a,b,orientation);
+            Check(SameImage(pair.a,reference.a) && SameImage(pair.b,reference.b) && SameImage(by_mount.a,reference.a) && SameImage(by_mount.b,reference.b),
+                label+": the reduction of stage 1");
+        }
+    }
+    const auto other=TexturedFrame(1280,848,2);
+    const auto turns8=m2::SideTurnsOf(kTwelvePlacements[8]);
+    const auto differing=px::ReduceLivePair(a,other,turns8);
+    const auto small_other=px::ReduceLiveFrame(other);
+    CHECK(small_other.width!=small_a.width && differing.view_width==0 && differing.view_height==0);
+    CHECK(SameImage(differing.a,m2::TurnImage(small_a,turns8.left)) && SameImage(differing.b,m2::TurnImage(small_other,turns8.right)));
+}
+
+// A sheet of nine round marks, painted into the stored live frame of each camera by its own projection and S: the brightness of a pixel is a
+// Gaussian of the distance, on the paper, of the pixel from the middle of the mark (the camera's local scale inverted at the middle), so a mark
+// is round on the paper and its middle is where the camera puts it. 640 x 424 is the live size that S acts on; the background is 100.
+constexpr std::array<double,3> kMarkX{550.0,580.0,610.0};
+constexpr std::array<double,3> kMarkY{108.0,120.0,132.0};
+constexpr double kMarkSigmaMm=1.6;
+px::LiveFramePixels MarkedFrame(const render::CameraProjection& camera,const m2::StillToLiveMapping& map,unsigned w,unsigned h){
+    std::vector<double> level(static_cast<std::size_t>(w)*h,100.0);
+    const auto stored=[&](double x,double y){
+        render::Point raw{};
+        if(!render::TryProjectDocument(camera,{x,y},raw))throw std::runtime_error("a mark is not projected");
+        return render::Point{raw.x*map.scale_x+map.offset_x,raw.y*map.scale_y+map.offset_y};
+    };
+    for(const double mx:kMarkX)for(const double my:kMarkY){
+        const auto c=stored(mx,my),px_=stored(mx+0.5,my),nx=stored(mx-0.5,my),py=stored(mx,my+0.5),ny=stored(mx,my-0.5);
+        // d stored / d paper (per mm), and its inverse.
+        const double j00=px_.x-nx.x,j01=py.x-ny.x,j10=px_.y-nx.y,j11=py.y-ny.y;
+        const double det=j00*j11-j01*j10;
+        if(!(std::abs(det)>0))throw std::runtime_error("a mark has no scale");
+        const double i00=j11/det,i01=-j01/det,i10=-j10/det,i11=j00/det;
+        const int reach=static_cast<int>(std::ceil(6.0*kMarkSigmaMm*std::max({std::abs(j00),std::abs(j01),std::abs(j10),std::abs(j11)})))+1;
+        for(int v=static_cast<int>(c.y)-reach;v<=static_cast<int>(c.y)+reach;++v)for(int u=static_cast<int>(c.x)-reach;u<=static_cast<int>(c.x)+reach;++u){
+            if(u<0 || v<0 || u>=static_cast<int>(w) || v>=static_cast<int>(h))continue;
+            const double du=u-c.x,dv=v-c.y;
+            const double ex=i00*du+i01*dv,ey=i10*du+i11*dv;
+            level[static_cast<std::size_t>(v)*w+u]+=150.0*std::exp(-(ex*ex+ey*ey)/(2*kMarkSigmaMm*kMarkSigmaMm));
+        }
+    }
+    px::LiveFramePixels frame{w,h,std::vector<std::uint8_t>(static_cast<std::size_t>(w)*h*4,0)};
+    for(std::size_t i=0;i<level.size();++i){
+        const auto value=static_cast<std::uint8_t>(std::clamp(std::lround(level[i]),0L,255L));
+        frame.bytes[i*4]=frame.bytes[i*4+1]=frame.bytes[i*4+2]=value;
+    }
+    return frame;
+}
+// The weighted middle of the brightness above the background in a window of the picture.
+std::optional<render::Point> MarkMiddle(const px::LiveFramePixels& picture,double x,double y,double reach){
+    double sum=0,sx=0,sy=0;
+    for(int v=static_cast<int>(std::floor(y-reach));v<=static_cast<int>(std::ceil(y+reach));++v)
+        for(int u=static_cast<int>(std::floor(x-reach));u<=static_cast<int>(std::ceil(x+reach));++u){
+            if(u<0 || v<0 || u>=static_cast<int>(picture.width) || v>=static_cast<int>(picture.height))return std::nullopt;
+            const double weight=std::max(0.0,static_cast<double>(picture.bytes[(static_cast<std::size_t>(v)*picture.width+u)*4])-105.0);
+            sum+=weight;sx+=weight*u;sy+=weight*v;
+        }
+    if(!(sum>0))return std::nullopt;
+    return render::Point{sx/sum,sy/sum};
+}
+
+// T-B5: for the twelve placements, the picture of C drawn from the frames as they are turned on the screen puts each of nine marks of the
+// paper where the JPEG's drawing has it (the point of the paper on the condition's raster, at the scale of C), within one pixel of C; the
+// click of a mark gives the camera of its side and the pixel of that camera's frame in the stored order. The frames of a placement with
+// camera B at the left are painted with S of camera B there (the slots of the picture). A count that the condition was not made with, and a
+// pair whose stored sizes differ, are not drawn and throw nothing.
+void QuarterTurnDrawing(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"QuarterTurnDrawing: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto& raster=loaded.loaded_v3->condition.raster;
+    const double sx=w/7360.0,pitch_live=(25.4/raster.dpi)/sx;
+    const double left_mm=raster.region_um.left/1000.0,top_mm=raster.region_um.top/1000.0;
+    const double reach=6.0/pitch_live;   // 6 mm of the paper, half the distance between two marks
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="QuarterTurnDrawing #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto& profile=source.loaded_v3->profile.parameters;
+        const auto in_slots=px::LiveViewMapsInSlots(placement,w,h,&maps);
+        const auto frame_left=MarkedFrame(profile.camera_a,in_slots.camera_a,w,h),frame_right=MarkedFrame(profile.camera_b,in_slots.camera_b,w,h);
+        const auto pair=px::ReduceLivePair(frame_left,frame_right,turns);
+        Check(pair.view_width==w && pair.view_height==h,label+": the stored size");
+        px::LiveCompositeChoice selection;
+        Check(selection.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement),label+": chosen");
+        Check(!selection.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement),label+": kept for the same size and counts");
+        if(!selection.choice || selection.choice->mode!=px::PreviewCMode::fixed_composite){
+            Check(false,label+": drawn with the condition");
+            if(selection.choice)std::cerr<<"  "<<selection.choice->plan.detail<<'\n';
+            continue;
+        }
+        const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+        Check(frame.outcome==px::LiveCompositeOutcome::drawn,label+": drawn");
+        if(frame.outcome!=px::LiveCompositeOutcome::drawn)continue;
+        const auto geometry=px::LiveCompositeGeometryOf(selection.choice->plan,placement);
+        Check(geometry.has_value(),label+": the geometry of the click");
+        if(turns!=m2::SideTurns{})Check(!px::LiveCompositeGeometryOf(selection.choice->plan,m2::RigPlacement{}),label+": a click with other counts is refused");
+        double worst=0;
+        int found=0;
+        for(const double mx:kMarkX)for(const double my:kMarkY){
+            const render::Point expected{(mx-left_mm)/pitch_live-0.5,(my-top_mm)/pitch_live-0.5};
+            const auto middle=MarkMiddle(frame.pixels,expected.x,expected.y,reach);
+            if(!middle)continue;
+            ++found;
+            worst=std::max(worst,std::hypot(middle->x-expected.x,middle->y-expected.y));
+            if(!geometry)continue;
+            // The click of the mark: the pixel of the frame of each camera that shows it, in the stored order (the frame is the JPEG here).
+            const auto cx=static_cast<std::uint32_t>(std::lround(expected.x)),cy=static_cast<std::uint32_t>(std::lround(expected.y));
+            const render::Point paper{left_mm+(cx+.5)*pitch_live,top_mm+(cy+.5)*pitch_live};
+            for(const auto side:{px::LiveCompositeSide::First,px::LiveCompositeSide::Second}){
+                const auto point=px::LiveCompositeToJpeg(*geometry,side,cx,cy,w,h);
+                if(point.kind!=px::LiveCompositePointKind::Shown)continue;
+                const bool first=side==px::LiveCompositeSide::First;
+                render::Point raw{};
+                if(!render::TryProjectDocument(first?profile.camera_a:profile.camera_b,paper,raw)){Check(false,label+": the mark is projected");continue;}
+                const auto& map=first?in_slots.camera_a:in_slots.camera_b;
+                const double u=raw.x*map.scale_x+map.offset_x,v=raw.y*map.scale_y+map.offset_y;
+                Check(std::abs(double(point.x)-u)<=1.0 && std::abs(double(point.y)-v)<=1.0,label+": the click is the stored pixel of the camera of its side");
+                Check(px::LiveCompositeAliasAt(*geometry,side)==m2::RigBodyAlias(first?placement.left.body:placement.right.body),label+": the alias of the side");
+            }
+        }
+        Check(found==9 && worst<=1.0,label+": the marks are where the JPEG has them (worst "+std::to_string(worst)+" px of C)");
+    }
+    // Counts that the condition was not made with: chosen again, not drawn, nothing thrown.
+    {
+        const auto source=SourceAt(loaded,kTwelvePlacements[8]);
+        const auto [a,b]=FramesOf(kScenes[1]);
+        const auto pair=px::ReduceLivePair(a,b,m2::SideTurnsOf(kTwelvePlacements[8]));
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[8]),pair.view_width,pair.view_height,&maps,&kTwelvePlacements[8]));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        CHECK(selection.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[9]),pair.view_width,pair.view_height,&maps,&kTwelvePlacements[9]));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable && selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+        const auto turned=px::ReduceLivePair(a,b,m2::SideTurnsOf(kTwelvePlacements[9]));
+        if(selection.choice){
+            const auto frame=px::DrawLiveComposite(*selection.choice,turned.a,turned.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::orientation_differs && frame.pixels.bytes.empty());
+        }
+        // Two stored sizes that differ: the size 0 x 0, a refusal of the size, and the frames are still there.
+        const auto differing=px::ReduceLivePair(TexturedFrame(640,424,1),TexturedFrame(640,427,2),m2::SideTurnsOf(kTwelvePlacements[8]));
+        CHECK(differing.view_width==0 && differing.view_height==0 && !differing.a.bgr.empty() && !differing.b.bgr.empty());
+        px::LiveCompositeChoice none;
+        CHECK(none.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[8]),differing.view_width,differing.view_height,&maps,&kTwelvePlacements[8]));
+        CHECK(none.choice && none.choice->mode==px::PreviewCMode::unavailable && none.choice->plan.skip==m2::FixedCompositeSkip::size_differs);
+        if(none.choice){
+            const auto frame=px::DrawLiveComposite(*none.choice,differing.a,differing.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs);
+        }
+    }
+}
+
+// #464 H-2: a caller that gives no placement gives the frames with camera A at the left (neither the camera agent nor the development window
+// is such a caller: both give the placement of their LiveCompositeArrangement, WindowArrangementDrawsLikeTheAgent below). For each of the twelve
+// placements, a condition that puts camera B at the left is refused by that caller (orientation_differs with the detail of the placement,
+// nothing planned, nothing drawn), whatever the counts; a condition with camera A at the left gives that caller the choice it had before (the
+// same as ChoosePreviewC), and the caller that gives the placement is never refused.
+void NoPlacementRefusesCameraBLeft(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"NoPlacementRefusesCameraBLeft: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto [a,b]=FramesOf(kScenes[1]);
+    // The twelve, and one whose bodies are turned one by an odd and one by an even count (the wide search calibrates it, so the choice for it is held the same way).
+    std::vector<m2::RigPlacement> placements(kTwelvePlacements.begin(),kTwelvePlacements.end());
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,0,rig_turn_cases_detail::B,1));
+    for(std::size_t i=0;i<placements.size();++i){
+        const auto& placement=placements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="NoPlacementRefusesCameraBLeft #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const bool b_left=placement.left.body==m2::RigBody::cam_b;
+        Check(px::LiveConditionPutsCameraBLeft(source)==b_left,label+": the side of camera B is read from the record");
+        const auto pair=px::ReduceLivePair(a,b,turns);
+        px::LiveCompositeChoice without_placement;
+        Check(without_placement.Refresh(source,turns,pair.view_width,pair.view_height),label+": chosen without a placement");
+        px::LiveCompositeChoice with_maps;
+        Check(with_maps.Refresh(source,turns,pair.view_width,pair.view_height,&maps),label+": chosen with S and without a placement");
+        if(!without_placement.choice || !with_maps.choice)continue;
+        if(b_left){
+            for(const auto* choice:{&*without_placement.choice,&*with_maps.choice}){
+                Check(px::IsLiveCompositePlacementRefusal(*choice) && choice->mode==px::PreviewCMode::unavailable,label+": refused");
+                Check(choice->plan.skip==m2::FixedCompositeSkip::orientation_differs && !choice->plan.mapped && !choice->plan.live,label+": nothing planned");
+                Check(choice->plan.turns==turns && choice->plan.view_width==pair.view_width,label+": the counts and the size of the refusal");
+                const auto frame=px::DrawLiveComposite(*choice,pair.a,pair.b);
+                Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.pixels.bytes.empty() &&
+                    frame.skip==m2::FixedCompositeSkip::orientation_differs,label+": nothing drawn, and the reason is said");
+            }
+            Check(px::IsLiveCompositePlacementRefusal(px::ChooseLiveComposite(source,turns,pair.view_width,pair.view_height)),label+": refused without S");
+            if(const auto mount=m2::UniformMountOrientation(placement))
+                Check(px::IsLiveCompositePlacementRefusal(px::ChooseLiveComposite(source,*mount,pair.view_width,pair.view_height)),label+": refused by the form of one orientation");
+        }else{
+            // Camera A at the left: what ChoosePreviewC gives, as before.
+            const auto before=px::ChoosePreviewC(source,turns,pair.view_width,pair.view_height);
+            Check(!px::IsLiveCompositePlacementRefusal(*without_placement.choice) && without_placement.choice->mode==before.mode &&
+                without_placement.choice->plan.skip==before.plan.skip,label+": the choice of before");
+            Check(!px::IsLiveCompositePlacementRefusal(*with_maps.choice),label+": not refused with S");
+        }
+        // The caller that gives the placement (the Agent) is never refused by it.
+        px::LiveCompositeChoice with_placement;
+        Check(with_placement.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement) && with_placement.choice &&
+            !px::IsLiveCompositePlacementRefusal(*with_placement.choice),label+": not refused with the placement");
+    }
+    // A record v3 (no placement) is never refused.
+    Check(!px::LiveConditionPutsCameraBLeft(loaded) && !px::LiveConditionPutsCameraBLeft(px::FixedPreviewSource{}),"a record without a placement is not camera B at the left");
+}
+
+// #464 H-2: the development window draws C as the camera agent's lane does. The lane is given the frames in the order of the placement of its
+// condition (the session's ReadFramesInSlots), turns them by the condition's counts and gives that placement to Refresh. The window's merge loop
+// holds the frames in registered order (CAM-A, CAM-B) and calls ReduceLivePairInSlots, SnapshotReducedLivePairInSlots and Refresh with its
+// arrangement. Since #464 M-12 that arrangement is, for a condition v3 that the Agent's reader drew, the lane's own (the condition's placement and
+// counts: WindowDrawingOf, wpd_window_rig_read.hpp, held against the Agent in agent_stage2_agreement_tests); the counts of one mount orientation
+// (SideTurnsOfMount) are the window's only without such a condition. Below, the arrangement is made with each mount orientation's counts, so that
+// both answers of the shared functions are held: for each of the twelve placements and each mount orientation:
+//  - the arrangement's placement is the condition's placement;
+//  - when the counts are the condition's (always the case for the window with a condition v3), the window's pair, choice and picture are the
+//    lane's, byte for byte, camera B at the left included, with the S of the test and with the build's S (the window gives none);
+//  - counts that are not the condition's are refused by the choice (orientation_differs), never with the refusal of the placement, and nothing
+//    is drawn: a caller that gives them draws no joined picture, which is why the window gives the condition's;
+//  - the pair of the estimate (the snapshot) is the pair that C is drawn from.
+// For today's placement (#0 normal, #4 rotated by 180 degrees) the window's new calls give the pixels of its calls before (ReduceLivePair and
+// the form of Refresh with one MountOrientation, no placement), byte for byte, and the same refusal for the other mount orientation.
+void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"WindowArrangementDrawsLikeTheAgent: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto same_pixels=[](const px::LiveFramePixels& a,const px::LiveFramePixels& b){return a.width==b.width && a.height==b.height && a.bytes==b.bytes;};
+    // Not a mount orientation: the window holds no arrangement without a condition v3 other than camera A at the left.
+    Check(px::LiveCompositeArrangementOf(px::FixedPreviewSource{},m2::SideTurnsOfMount(m2::MountOrientation::rotated_180)).placement==m2::RigPlacement{},
+        "an arrangement without a condition v3 has camera A at the left");
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="WindowArrangementDrawsLikeTheAgent #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto& profile=source.loaded_v3->profile.parameters;
+        // The frames as the cameras give them, painted with the S of the camera at each side; the window holds them in registered order.
+        const auto in_slots=px::LiveViewMapsInSlots(placement,w,h,&maps);
+        const auto frame_left=MarkedFrame(profile.camera_a,in_slots.camera_a,w,h),frame_right=MarkedFrame(profile.camera_b,in_slots.camera_b,w,h);
+        const bool b_left=placement.left.body==m2::RigBody::cam_b;
+        const auto& camera_a=b_left?frame_right:frame_left;
+        const auto& camera_b=b_left?frame_left:frame_right;
+        // The lane: the frames in slot order, the condition's counts, the condition's placement.
+        const auto lane=px::LiveCompositeArrangementOf(source,turns);
+        Check(lane.placement==placement && lane.turns==turns,label+": the lane's arrangement is the condition's placement and counts");
+        const auto lane_pair=px::ReduceLivePair(frame_left,frame_right,turns);
+        const auto lane_in_slots=px::ReduceLivePairInSlots(camera_a,camera_b,lane);
+        Check(SameImage(lane_in_slots.a,lane_pair.a) && SameImage(lane_in_slots.b,lane_pair.b) && lane_in_slots.view_width==lane_pair.view_width &&
+            lane_in_slots.view_height==lane_pair.view_height,label+": the frames in registered order are put in the slots of the placement");
+        for(const auto* given:{&maps,static_cast<const px::LiveViewMaps*>(nullptr)}){
+            const std::string with=label+(given?" (the S of the test)":" (the build's S)");
+            px::LiveCompositeChoice lane_choice;
+            CHECK(lane_choice.Refresh(source,turns,lane_pair.view_width,lane_pair.view_height,given,&lane.placement));
+            if(!lane_choice.choice){Check(false,with+": the lane chooses");continue;}
+            for(const auto mount:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+                const std::string case_label=with+" "+std::string(m2::MountOrientationName(mount));
+                const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
+                Check(window.placement==placement,case_label+": the window's placement is the condition's");
+                // The merge loop: the pair in the slots of the arrangement, the stored size of the reduced frames (what the camera agent gives; the
+                // turned frames have the other order at a quarter turn), the arrangement's placement.
+                const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
+                px::LiveCompositeChoice window_choice;
+                CHECK(window_choice.Refresh(source,window.turns,window_pair.view_width,window_pair.view_height,given,&window.placement));
+                if(!window_choice.choice){Check(false,case_label+": the window chooses");continue;}
+                Check(!px::IsLiveCompositePlacementRefusal(*window_choice.choice),case_label+": never the refusal of the placement");
+                // The snapshot of the estimate is the pair that C is drawn from; a pair that is not fresh is not taken.
+                render::BgrImage snap_left,snap_right;
+                const SteadyTime now=SteadyTime{}+std::chrono::hours(1);
+                Check(px::SnapshotReducedLivePairInSlots(camera_a,camera_b,now,now,now,window,snap_left,snap_right) &&
+                    SameImage(snap_left,window_pair.a) && SameImage(snap_right,window_pair.b),case_label+": the pair of the estimate");
+                Check(!px::SnapshotReducedLivePairInSlots(camera_a,camera_b,now-std::chrono::hours(1),now,now,window,snap_left,snap_right),
+                    case_label+": a pair that is not fresh is not taken");
+                if(window.turns==turns){
+                    Check(SameImage(window_pair.a,lane_pair.a) && SameImage(window_pair.b,lane_pair.b),case_label+": the lane's pair");
+                    Check(window_choice.choice->mode==lane_choice.choice->mode && window_choice.choice->plan.skip==lane_choice.choice->plan.skip,
+                        case_label+": the lane's choice");
+                    if(lane_choice.choice->mode!=px::PreviewCMode::fixed_composite){
+                        // With the S of the test the condition is drawn (QuarterTurnDrawing); the build's S may say otherwise for both.
+                        if(given)Check(false,case_label+": the lane draws");
+                        continue;
+                    }
+                    const auto lane_frame=px::DrawLiveComposite(*lane_choice.choice,lane_pair.a,lane_pair.b);
+                    const auto window_frame=px::DrawLiveComposite(*window_choice.choice,window_pair.a,window_pair.b);
+                    Check(lane_frame.outcome==px::LiveCompositeOutcome::drawn && window_frame.outcome==px::LiveCompositeOutcome::drawn &&
+                        same_pixels(window_frame.pixels,lane_frame.pixels) && window_frame.seam_column==lane_frame.seam_column,case_label+": the lane's picture, byte for byte");
+                }else{
+                    Check(window_choice.choice->mode==px::PreviewCMode::unavailable &&
+                        window_choice.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": counts that are not the condition's are refused by the choice");
+                    const auto window_frame=px::DrawLiveComposite(*window_choice.choice,window_pair.a,window_pair.b);
+                    Check(window_frame.outcome==px::LiveCompositeOutcome::unavailable && window_frame.pixels.bytes.empty() &&
+                        window_frame.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": nothing drawn, and the reason is said");
+                }
+            }
+        }
+        // Today's placement: the window's calls of before, byte for byte (no S given, as the window gives none).
+        if(i==0 || i==4){
+            for(const auto mount:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+                const std::string case_label=label+" "+std::string(m2::MountOrientationName(mount))+": the window's calls of before";
+                const auto before_pair=px::ReduceLivePair(camera_a,camera_b,mount);
+                px::LiveCompositeChoice before;
+                CHECK(before.Refresh(source,mount,before_pair.a.width,before_pair.a.height));
+                const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
+                const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
+                px::LiveCompositeChoice now_choice;
+                CHECK(now_choice.Refresh(source,window.turns,window_pair.view_width,window_pair.view_height,nullptr,&window.placement));
+                Check(SameImage(window_pair.a,before_pair.a) && SameImage(window_pair.b,before_pair.b),case_label+": the pair");
+                if(!before.choice || !now_choice.choice){Check(false,case_label+": chosen");continue;}
+                Check(now_choice.choice->mode==before.choice->mode && now_choice.choice->plan.skip==before.choice->plan.skip &&
+                    now_choice.choice->plan.view_width==before.choice->plan.view_width && now_choice.choice->plan.view_height==before.choice->plan.view_height &&
+                    now_choice.choice->plan.lens_aware==before.choice->plan.lens_aware && now_choice.choice->plan.seam_shift==before.choice->plan.seam_shift,
+                    case_label+": the choice");
+                const auto before_frame=px::DrawLiveComposite(*before.choice,before_pair.a,before_pair.b);
+                const auto now_frame=px::DrawLiveComposite(*now_choice.choice,window_pair.a,window_pair.b);
+                Check(now_frame.outcome==before_frame.outcome && now_frame.skip==before_frame.skip && same_pixels(now_frame.pixels,before_frame.pixels) &&
+                    now_frame.seam_column==before_frame.seam_column,case_label+": the picture");
+            }
+        }
+    }
+}
+
+// #464 L-7: the form of Refresh with one MountOrientation keeps the counts of its choice (SideTurnsOfMount of it), like the form with the
+// counts does. A call of the other form with the same counts keeps the choice, and with other counts chooses again. Before, the first form left
+// `turns` at its default, so the counts of a rotated choice were read as {0,0}: the form with the counts chose again for nothing, and a call
+// with {0,0} on the same size kept a rotated choice. Calls of one form only (today's callers) give the same results as before.
+void OrientationFormKeepsItsCounts(const fs::path& normal_root,const fs::path& rotated_root){
+    const auto [a,b]=FramesOf(kScenes[1]);
+    const auto pair=px::ReduceLivePair(a,b,m2::MountOrientation::normal);
+    const unsigned w=pair.view_width,h=pair.view_height;
+    const auto normal_counts=m2::SideTurnsOfMount(m2::MountOrientation::normal);
+    const auto rotated_counts=m2::SideTurnsOfMount(m2::MountOrientation::rotated_180);
+    CHECK(!(normal_counts==rotated_counts));
+    const auto rotated_source=LoadSource(rotated_root);
+    const auto normal_source=LoadSource(normal_root);
+    {
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // The counts of the choice in force: kept.
+        CHECK(!selection.Refresh(rotated_source,rotated_counts,w,h));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // Other counts on the same size: chosen again, and the counts are the new ones.
+        CHECK(selection.Refresh(rotated_source,normal_counts,w,h));
+        CHECK(selection.turns==normal_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable &&
+            selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+    }
+    {
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(normal_source,m2::MountOrientation::normal,w,h));
+        CHECK(selection.turns==normal_counts);
+        CHECK(!selection.Refresh(normal_source,normal_counts,w,h));
+        CHECK(selection.Refresh(normal_source,rotated_counts,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable &&
+            selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+    }
+    {
+        // The form with the counts first: the form with one orientation of the same size and counts keeps the choice and its counts.
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(rotated_source,rotated_counts,w,h));
+        CHECK(!selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // A new size through the form with one orientation chooses again and keeps the counts of that orientation.
+        CHECK(selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w/2,h/2));
+        CHECK(selection.turns==rotated_counts && selection.width==w/2 && selection.height==h/2);
+    }
+}
+
+// The development window with two stored sizes that differ (the two live frames of different sizes). Since 5a36de85 the merge loop gives the
+// stored size of the reduced pair (0 x 0 when the two differ), as the camera agent does, so C is refused for its size with the sentence of the
+// shared refusal, and nothing is drawn; the frames are still there for the estimate and the capture. Before, the plan was made for the size of
+// the left frame, the draw failed and the window said the failed-to-draw sentence (checked below for the placement of today, where the turned
+// size is the stored size). Held for the twelve placements, with the S of the test and with the build's S (the window gives none), and for the
+// arrangement of the condition, with camera B at the left included: the refusal is the one of the size, never the one of the placement.
+void WindowRefusesDifferingStoredSizes(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"WindowRefusesDifferingStoredSizes: the condition is read");return;}
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(640,424);
+    const auto camera_a=TexturedFrame(640,424,1),camera_b=TexturedFrame(640,427,2);
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const std::string label="WindowRefusesDifferingStoredSizes #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto arrangement=px::LiveCompositeArrangementOf(source,m2::SideTurnsOf(placement));
+        const auto reduced=px::ReduceLivePairInSlots(camera_a,camera_b,arrangement);
+        Check(reduced.view_width==0 && reduced.view_height==0 && !reduced.a.bgr.empty() && !reduced.b.bgr.empty(),label+": the size 0 x 0 and the frames are there");
+        for(const auto* given:{&maps,static_cast<const px::LiveViewMaps*>(nullptr)}){
+            const std::string with=label+(given?" (the S of the test)":" (the build's S)");
+            px::LiveCompositeChoice selection;
+            Check(selection.Refresh(source,arrangement.turns,reduced.view_width,reduced.view_height,given,&arrangement.placement),with+": chosen");
+            if(!selection.choice){Check(false,with+": a choice is held");continue;}
+            Check(selection.choice->mode==px::PreviewCMode::unavailable && selection.choice->plan.skip==m2::FixedCompositeSkip::size_differs &&
+                !px::IsLiveCompositePlacementRefusal(*selection.choice),with+": the refusal is the one of the size");
+            const auto frame=px::DrawLiveComposite(*selection.choice,reduced.a,reduced.b);
+            Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs &&
+                frame.pixels.bytes.empty() && WidenUtf8Strict(frame.text)==L"左右のカメラのライブビューの画像の大きさが違うため、Cを描きません" &&
+                frame.text==px::LiveCompositeSizesDifferDraftText() && WidenUtf8Strict(frame.text)!=px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs),
+                with+": nothing drawn and the sentence is the draft one for the frames, not the approved one for the condition");
+        }
+    }
+    // The window's call of before (the size of the left frame; today's placement, where it is the stored size): the plan was made, the draw failed.
+    {
+        const auto source=SourceAt(loaded,kTwelvePlacements[0]);
+        const auto arrangement=px::LiveCompositeArrangementOf(source,m2::SideTurnsOf(kTwelvePlacements[0]));
+        const auto reduced=px::ReduceLivePairInSlots(camera_a,camera_b,arrangement);
+        px::LiveCompositeChoice before;
+        CHECK(before.Refresh(source,arrangement.turns,reduced.a.width,reduced.a.height,&maps,&arrangement.placement));
+        CHECK(before.choice && before.choice->mode==px::PreviewCMode::fixed_composite);
+        if(before.choice){
+            const auto frame=px::DrawLiveComposite(*before.choice,reduced.a,reduced.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::failed && WidenUtf8Strict(frame.text)==kOldFailedText);
+        }
+    }
+}
+
+// #304 (V1, V2, V3): the pass that the development window's merge loop makes over a pair of live frames (TakeLivePairPass: the one function that
+// the window calls) and what it gives the pair capture with the picture: the size of the frames and the overlap.
+//  - Drawn with a condition (fixed): the stored size of the reduced frames, whatever the counts of the cameras (the camera agent's capture takes the
+//    size of the plan it froze, which is made for that size), and 30% of its width when no overlap is held or the one held does not fit; for the
+//    counts of today's placement (no turn or a half turn) the size of the frame at the left, as the window always gave. A held overlap that is at
+//    least the width of the frame at the left once it is turned (a quarter exchanges width and height) is not kept.
+//  - Drawn without one (uncalibrated): the size of the frame at the left once it is turned, and the held overlap is kept, whatever it is.
+//  - Two stored sizes that differ: C is refused for its size, and the capture is given the size of the frame at the left, a geometry that the
+//    capture's validation accepts (ScalePreviewReviewGeometry), so that nothing is stopped for it.
+// The geometry is judged by the validation that the capture runs it through (ScalePreviewReviewGeometry), not by a copy of its rule.
+bool CaptureAccepts(unsigned width,unsigned height,unsigned overlap){
+    try{
+        (void)m2::ScalePreviewReviewGeometry(m2::PreviewReviewGeometry{width,height,overlap,0,1,m2::MountOrientation::normal},
+            static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels));
+        return true;
+    }catch(const std::exception&){return false;}
+}
+void PairPassGivesThePairCaptureItsGeometry(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"PairPassGivesThePairCaptureItsGeometry: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto camera_a=TexturedFrame(w,h,1),camera_b=TexturedFrame(w,h,2),camera_b_taller=TexturedFrame(w,h+3,2);
+    const px::FixedPreviewSource none;   // no condition file: the uncalibrated C
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const std::string label="PairPassGivesThePairCaptureItsGeometry #"+std::to_string(i);
+        const auto turns=m2::SideTurnsOf(placement);
+        const bool left_quarter=turns.left.Count()%2==1;
+        // C drawn with the condition.
+        {
+            const auto source=SourceAt(loaded,placement);
+            const auto arrangement=px::LiveCompositeArrangementOf(source,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,source,arrangement,camera_a,camera_b,&maps);
+            Check(pass.chosen_now && pass.mode==px::PreviewCMode::fixed_composite,label+": chosen, drawn with the condition");
+            Check(pass.capture_width==w && pass.capture_height==h,label+": the capture is given the stored size");
+            Check(pass.reduced.view_width==w && pass.reduced.view_height==h,label+": the stored size of the pass");
+            Check(pass.reduced.a.width==(left_quarter?h:w) && pass.reduced.a.height==(left_quarter?w:h),label+": the frame at the left is turned by its count");
+            if(!left_quarter)Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height,label+": the size that the window always gave");
+            // The overlap: none held is 30% of the width; one that fits is kept; one that is at least the width of the frame at the left once
+            // turned is not (500 is below the stored width and not below the turned width of a quarter); one at least the stored width is not.
+            Check(pass.OverlapFor(0)==w*30/100 && pass.OverlapFor(100)==100,label+": no overlap held and one that fits");
+            Check(pass.OverlapFor(500)==(left_quarter?w*30/100:500u),label+": an overlap of 500 held");
+            Check(pass.OverlapFor(700)==w*30/100,label+": an overlap past the stored width held");
+            for(const unsigned held:{0u,100u,500u,700u})
+                Check(CaptureAccepts(pass.capture_width,pass.capture_height,pass.OverlapFor(held)),label+": the capture accepts the geometry (held "+std::to_string(held)+")");
+        }
+        // C drawn without a condition: the frames as they are turned, and a held overlap stays.
+        {
+            const auto arrangement=px::LiveCompositeArrangementOf(none,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,none,arrangement,camera_a,camera_b);
+            Check(pass.chosen_now && pass.mode==px::PreviewCMode::uncalibrated,label+": chosen, uncalibrated");
+            Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height,label+": uncalibrated: the size of the turned frame at the left");
+            Check(pass.capture_width==(left_quarter?h:w),label+": uncalibrated: the turned width");
+            Check(pass.OverlapFor(0)==pass.capture_width*30/100,label+": uncalibrated: none held is 30% of the turned width");
+            Check(pass.OverlapFor(500)==500 && pass.OverlapFor(700)==700,label+": uncalibrated: a held overlap stays");
+        }
+        // Two stored sizes that differ: C is refused for the size, and the capture is not stopped for it.
+        {
+            const auto source=SourceAt(loaded,placement);
+            const auto arrangement=px::LiveCompositeArrangementOf(source,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,source,arrangement,camera_a,camera_b_taller,&maps);
+            Check(pass.reduced.view_width==0 && pass.reduced.view_height==0,label+": the stored sizes differ");
+            Check(pass.mode==px::PreviewCMode::unavailable && selection.choice && selection.choice->plan.skip==m2::FixedCompositeSkip::size_differs,
+                label+": C is refused for its size");
+            Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height && pass.capture_width>0,
+                label+": the capture is given the size of the frame at the left");
+            Check(pass.OverlapFor(0)==pass.capture_width*30/100,label+": 30% of that width");
+            for(const unsigned held:{0u,100u,700u})
+                Check(CaptureAccepts(pass.capture_width,pass.capture_height,pass.OverlapFor(held)),label+": the capture goes through (held "+std::to_string(held)+")");
+        }
+    }
+}
+
+// #0 and #4 through the forms that take counts: the pixels of the code before the move (the reference of DrawnPictures), byte for byte.
+void QuarterTurnStageOnePictures(const std::vector<Setup>& setups){
+    for(const auto& c:setups){
+        if(!c.registered)continue;
+        const auto turns=m2::SideTurnsOfMount(c.orientation);
+        for(const auto& scene:kScenes){
+            const std::string label=std::string("QuarterTurnStageOnePictures ")+c.label+" "+scene.name;
+            const auto [a,b]=FramesOf(scene);
+            const unsigned reduced_width=scene.width>640?scene.width/2:scene.width,reduced_height=scene.width>640?scene.height/2:scene.height;
+            const auto given=synthetic_live_view_maps::SyntheticD810Maps(reduced_width,reduced_height);
+            const auto reference=ReferenceDraw(c.source,c.orientation,a,b,&given);
+            if(reference.choice.mode!=px::PreviewCMode::fixed_composite){Check(false,label+": the reference draws");continue;}
+            const auto pair=px::ReduceLivePair(a,b,turns);
+            Check(pair.view_width==reduced_width && pair.view_height==reduced_height && SameImage(pair.a,reference.small_a) && SameImage(pair.b,reference.small_b),
+                label+": the pair");
+            px::LiveCompositeChoice selection;
+            CHECK(selection.Refresh(c.source,turns,pair.view_width,pair.view_height,&given));
+            if(!selection.choice){Check(false,label+": chosen");continue;}
+            const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+            Check(frame.outcome==px::LiveCompositeOutcome::drawn && SameBytes(frame.pixels,reference.picture) && frame.seam_column==reference.seam_column,
+                label+": the pixels of the code before the move");
+        }
+    }
+}
 }
 
 int main(int argc,char* argv[]){
@@ -732,9 +1314,24 @@ int main(int argc,char* argv[]){
         step("drawn pictures");DrawnPictures(setups);
         step("baked plan");BakedPlan(normal_root);
         step("choice");ChoiceKeepsItsSize(normal_root);
+        step("the form with one orientation keeps the counts");OrientationFormKeepsItsCounts(normal_root,rotated_root);
         step("not drawn");NotDrawn(normal_root,rotated_root);
+        step("quarter turns");
+        QuarterTurnReduction();
+        QuarterTurnStageOnePictures(setups);
+        const auto nearer_profile_folder=MakeNearerProfileFolder();
+        const auto wide_root=MakeSettings("quarter-turns",false,{540000,100000,620000,140000},1016,nearer_profile_folder/"calibrated-draft.json");
+        QuarterTurnDrawing(LoadSource(wide_root));
+        step("no placement refuses camera B at the left");
+        NoPlacementRefusesCameraBLeft(LoadSource(wide_root));
+        step("the window draws as the camera agent");
+        WindowArrangementDrawsLikeTheAgent(LoadSource(wide_root));
+        step("the window refuses two stored sizes that differ");
+        WindowRefusesDifferingStoredSizes(LoadSource(wide_root));
+        step("the pair capture's size and overlap");
+        PairPassGivesThePairCaptureItsGeometry(LoadSource(wide_root));
         std::error_code ignored;
-        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root})fs::remove_all(folder,ignored);
+        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

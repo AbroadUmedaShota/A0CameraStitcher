@@ -117,4 +117,8 @@ struct OverlapSimilarityEstimate {
 // Throws std::invalid_argument for differing sizes, broken buffers, sizes
 // outside the render limits or a prior outside the frame.
 [[nodiscard]] OverlapSimilarityEstimate EstimateOverlapSimilarity(const render::BgrImage& a,const render::BgrImage& b,int prior_x,int prior_y);
+// Every attempt of EstimateOverlapSimilarity that gave an estimate (status estimated_not_judged): the prior's first, then those of the wide
+// starts in the order they were tried (wide_search set). Nothing is chosen among them: this is for a caller that has evidence of its own
+// to tell a right start from a wrong one (the grid of the mat in the recalibration). Throws as EstimateOverlapSimilarity does.
+[[nodiscard]] std::vector<OverlapSimilarityEstimate> EstimateOverlapSimilarityAttempts(const render::BgrImage& a,const render::BgrImage& b,int prior_x,int prior_y);
 }

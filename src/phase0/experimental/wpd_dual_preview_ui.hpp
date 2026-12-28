@@ -112,6 +112,52 @@ struct MergeView {
 // thread while no merge worker exists; the merge worker and the UI only read it.
 FixedPreviewSource fixed_source;
 bool FixedConditionPresent(){return fixed_source.Present();}
+// The placement of the two cameras (#463), read at every session start beside the condition and only read: the window writes no record of it and sends no
+// press of it. Written only by LoadFixedSource on the UI thread; Paint and the heading words only read it. Empty: the placement is today's (CAM-A left).
+std::optional<a0::phase0::experimental::WindowRigRead> window_rig;
+// The name of a camera in a heading: the alias and the side it is shown at (registered_index 0 is CAM-A, 1 is CAM-B).
+std::wstring CameraHeadingText(std::size_t registered_index){
+    return a0::phase0::experimental::WidenUtf8(a0::phase0::experimental::WindowCameraHeading(window_rig?window_rig->placement:a0::m2::experimental::RigPlacement{},registered_index));
+}
+// How C is drawn for the condition of the session (#464 M-12, wpd_window_rig_read.hpp): the placement and the counts the Agent takes for a
+// condition v3 that the reader drew, the counts of mount_orientation otherwise. Read on the UI thread while no merge worker exists (the merge
+// loop takes its own copy at its start), and in Paint and the capture's request, which only read what LoadFixedSource left.
+// Never throws (Paint calls it): a drawing that cannot be made is the mount orientation's with camera A at the left, as the window had it before.
+a0::phase0::experimental::WindowDrawing WindowDrawingNow(){
+    try{
+        return a0::phase0::experimental::WindowDrawingOf(fixed_source,window_rig,mount_orientation);
+    }catch(...){
+        a0::phase0::experimental::WindowDrawing drawing;
+        drawing.arrangement.turns=a0::m2::experimental::SideTurnsOfMount(mount_orientation);
+        drawing.mount=mount_orientation;
+        return drawing;
+    }
+}
+// The SHA-256 of the condition file that was read (the condition of the settings folder, not the one made in memory for a placement); empty without one.
+std::string ConditionFileSha256(){
+    if(window_rig && window_rig->condition.Read())return window_rig->condition.sha256;
+    return fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
+}
+// The one place the window calls the boundary reader of the placement. The window gives no reader of the record and no maker of a provisional
+// condition yet: the root of the settings folder that the record is read under is made by the Agent's calibration alone (the store's one maker,
+// whose callers are not increased here), so the placement read is the one that the condition itself says. The headings follow it. The merge loop
+// draws C as the Agent's lane does (#464 H-2, M-12): the frames in the order of the placement of the condition read for the session, turned by
+// that condition's counts (AgentCondition::turns), and that placement given to LiveCompositeChoice::Refresh (WindowDrawingOf,
+// wpd_window_rig_read.hpp); the estimate reads the same pair (SnapshotLivePair). A condition that puts CAM-B at the left is drawn with CAM-B's
+// frame at the left, and a camera turned by 90 or 270 degrees is drawn turned so. A mount orientation that says other counts does not stop
+// C: the condition is drawn and LoadFixedSource says so in one line. A line is logged here only when the placement is not the condition's own,
+// no composite can be made for it, or the record could not be read; today's placement logs nothing new.
+void ReadWindowPlacement(const std::filesystem::path& folder){
+    window_rig.reset();
+    window_rig=a0::phase0::experimental::ReadWindowRig(folder,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},{});
+    const auto& agent=window_rig->condition;
+    if(!window_rig->Provisional() && agent.rig.refusal.empty() && !agent.rig.RecordUnreadable())return;
+    std::ostringstream line;line.imbue(std::locale::classic());
+    line<<"C rig_layout code="<<a0::phase0::experimental::AgentConditionLogCode(agent.code)<<" provisional="<<(window_rig->Provisional()?1:0)
+        <<" record_state="<<static_cast<int>(agent.rig.record_state)<<" record_number="<<agent.rig.record_number;
+    if(!agent.rig.refusal.empty())line<<" refusal="<<agent.rig.refusal;
+    Log(line.str());
+}
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 // The recalibration button (#434, wpd_recalibration_ui.hpp, included below). Only --recalibration-ui-smoke replaces the settings folder
 // (a temporary one); every other run reads the folder beside the identity map.
@@ -156,8 +202,14 @@ void LoadFixedSource(){
         if(recalibration_settings_override)file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;
 #endif
         fixed_source=LoadFixedPreviewSource(file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+        // #463: the placement of the two cameras is read once here, with the same reader as the Agent. When it is not the condition's own, the live view
+        // is drawn with the condition made in memory for it (never written); a placement that no composite can be made for leaves the condition as read.
+        // The capture below still composes with the condition file, so what it saves is the file's.
+        ReadWindowPlacement(file.parent_path());
+        if(window_rig && window_rig->Provisional() && fixed_source.loaded_v3)fixed_source.loaded_v3=window_rig->condition.source.loaded_v3;
     }catch(const std::exception& error){
         fixed_source={};fixed_source.reason=a0::m2::experimental::FixedCompositeSkip::condition_invalid;fixed_source.detail=error.what();
+        window_rig.reset();
     }
     std::ostringstream line;line.imbue(std::locale::classic());
     line<<"C fixed_composite_condition="<<(fixed_source.loaded || fixed_source.loaded_v2 || fixed_source.loaded_v3?"present":fixed_source.reason==a0::m2::experimental::FixedCompositeSkip::condition_absent?"absent":"invalid");
@@ -174,6 +226,12 @@ void LoadFixedSource(){
             <<" orientation="<<a0::m2::experimental::MountOrientationName(c.orientation)<<" revision="<<c.revision.sequence<<" registration_live="<<(c.registration.live?1:0)<<" approval=unapproved";}
     else if(!fixed_source.loaded && fixed_source.reason!=a0::m2::experimental::FixedCompositeSkip::condition_absent)line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(fixed_source.reason);
     Log(line.str());
+    // #464 M-12: the mount orientation says counts other than the condition's. C is drawn with the condition's (the operator app's), and the
+    // one line says so; nothing is refused for it. With a mount orientation that agrees nothing more is logged.
+    try{
+        const auto drawing=WindowDrawingNow();
+        if(drawing.mount_differs)Log(a0::phase0::experimental::WindowMountDiffersLine(drawing,mount_orientation));
+    }catch(...){}
     ApplyCalibrationTexts(); // every session start reads the condition again; so does the caption
 }
 // The live registration of C (#417 LC, #437): a runtime for a condition v3, made at every preview session start (the condition is read
@@ -192,13 +250,21 @@ void PrepareLiveRuntime(){
     live_runtime.reset();
     struct LayoutRefresh {~LayoutRefresh(){RefreshHandLayout();}} layout_refresh; // the hand buttons come and go with the runtime
     if(!fixed_source.loaded_v3)return;
+    // #464 H-2, M-12: a condition that puts CAM-B at the left, or turns a camera by 90 or 270 degrees, is drawn by this window as by the Agent
+    // (the frames in the order of its placement, the estimate on the same pair), so its runtime is made like every other. The mount orientation,
+    // the counts and the placement given are the ones C is drawn with (WindowDrawingOf), as the Agent's session gives its own: with today's
+    // placement and a mount orientation that agrees they are the mount orientation, both its counts and camera A at the left, so the
+    // runtime's lines are the ones it always wrote.
     const auto& loaded=*fixed_source.loaded_v3;
     try{
+        const auto drawing=WindowDrawingNow();
         // The configuration is made by live_hand_lane.hpp (LiveRuntimeConfigFor), the one place that the operator app's camera agent makes it as well: a
         // condition that has a live estimate is never given an estimate that goes unchecked (a missing check throws there).
         LiveRuntimeSetup setup;
         setup.design=live_design_override;
-        setup.mount=mount_orientation;
+        setup.mount=drawing.mount;
+        setup.turns=drawing.arrangement.turns;
+        setup.rig_placement=drawing.arrangement.placement;
         setup.placement=live_placement_carry;
         setup.hand_check=CountedHandChecker(live_hand_check_override?live_hand_check_override:MakeWindowHandChecker(loaded));
         setup.mapping_check=live_mapping_check_override?live_mapping_check_override:MakeWindowMappingChecker(loaded);
@@ -265,7 +331,13 @@ void LogPreviewChoice(const FixedPreviewChoice& choice){
         // Where S of the live view came from (nominal or measured), never its values (live_view_frame_map.hpp).
         if(plan.lens_aware)line<<' '<<LiveViewMapLogFields(plan.view_maps);
     }
-    else if(choice.mode==PreviewCMode::unavailable)line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
+    else if(choice.mode==PreviewCMode::unavailable){
+        line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
+        // #464 H-2: the condition puts CAM-B at the left and the frames are given with CAM-A at the left. The merge loop gives the frames in
+        // the placement of the condition (WindowDrawingOf), so it is seen only for a placement that is not taken. Only this refusal
+        // adds the field.
+        if(IsLiveCompositePlacementRefusal(choice))line<<" detail=placement";
+    }
     Log(line.str());
 }
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
@@ -396,17 +468,18 @@ void PublishFixedC(const FixedPreviewChoice& choice,const a0::m2::render::BgrIma
 }
 // The frames that the worker of the live registration estimates from (#417 LC): the same reduced and oriented pair that C is drawn
 // from. LivePairReady is cheap (timestamps only); SnapshotLivePair copies and reduces. Neither holds a camera lock longer than a copy. When a pair is
-// fresh and how it is reduced is live_composite_frame.hpp (LiveEstimatePairReady, SnapshotReducedLivePair), which the operator app's camera agent calls too.
+// fresh and how it is reduced is live_composite_frame.hpp (LiveEstimatePairReady, SnapshotReducedLivePairInSlots), which the operator app's camera agent calls too.
+// The pair is in the order of the arrangement that the merge loop draws with (`small_left` the frame of the camera at the left, #464 H-2).
 bool LivePairReady(){
     std::array<Clock::time_point,2> time{};std::array<bool,2> present{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);time[i]=c.last;present[i]=!c.pixels.bytes.empty();}
     return !stopping && LiveEstimatePairReady(present[0],present[1],time[0],time[1],Clock::now());
 }
-bool SnapshotLivePair(a0::m2::render::BgrImage& small_a,a0::m2::render::BgrImage& small_b){
+bool SnapshotLivePair(const LiveCompositeArrangement& arrangement,a0::m2::render::BgrImage& small_left,a0::m2::render::BgrImage& small_right){
     Pixels a,b;Clock::time_point time_a{},time_b{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
         if(i==0){a=c.pixels;time_a=c.last;}else{b=c.pixels;time_b=c.last;}}
-    return SnapshotReducedLivePair(a,b,time_a,time_b,Clock::now(),mount_orientation,small_a,small_b);
+    return SnapshotReducedLivePairInSlots(a,b,time_a,time_b,Clock::now(),arrangement,small_left,small_right);
 }
 // The loop of C. With a live registration (condition v3) a second thread runs for as long as this loop does: the worker that
 // estimates, bakes camera B's table again and swaps the plan. This loop only reads the plan in force (a shared_ptr under a mutex), so
@@ -415,6 +488,11 @@ void MergeLoop(std::stop_token stop){
     std::uint64_t last_a{},last_b{},last_revision=~std::uint64_t{};
     LiveCompositeChoice selection;const auto& choice=selection.choice;
     const auto runtime=live_runtime;
+    // The order and the counts of the frames of C for this session (#464 H-2, M-12): the placement and the counts of the condition read for it,
+    // as the Agent takes them, or the counts of the window's mount orientation without a condition v3 (WindowDrawingOf, wpd_window_rig_read.hpp).
+    // fixed_source, window_rig and mount_orientation do not change while this loop runs. With CAM-A at the left and a mount orientation that
+    // agrees with the condition it is the order and the counts the loop always had.
+    const LiveCompositeArrangement arrangement=WindowDrawingNow().arrangement;
     std::jthread live_worker;
     if(runtime){
         try{
@@ -424,13 +502,13 @@ void MergeLoop(std::stop_token stop){
             // ranges) is live_registration_runtime.hpp (MakeRuntimeLiveEstimator), the one place that the operator app's camera agent connects it.
             const LiveEstimator estimator=live_estimator_override?live_estimator_override:
                 MakeRuntimeLiveEstimator(runtime,ConnectedLiveEstimatorEntrance(),LiveRegistrationRangesOfSource(fixed_source));
-            live_worker=std::jthread([runtime,estimator](std::stop_token live_stop){
+            live_worker=std::jthread([runtime,estimator,arrangement](std::stop_token live_stop){
                 // The worker's priority is the one place of every host (kLiveRegistrationWorkerPriority): as it was started, unless it says one step lower.
                 std::optional<ScopedThreadPriority> lowered;
                 if constexpr(kLiveRegistrationWorkerPriority==LiveWorkerPriority::below_normal)lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
                 LiveFrameSource frames;
                 frames.ready=[]{return LivePairReady();};
-                frames.snapshot=[](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(a,b);};
+                frames.snapshot=[arrangement](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(arrangement,a,b);};
                 runtime->Work(live_stop,[]{return stopping.load();},frames,estimator,std::chrono::milliseconds(50));
             });
         // No worker draws in this session: a position corrected from the photos that waits to be drawn is dropped now, and said (#437).
@@ -447,10 +525,16 @@ void MergeLoop(std::stop_token stop){
         if(PreviewPairFresh(Clock::now(),time_a,time_b) && !a.bytes.empty() && !b.bytes.empty() &&
             (sequence_a!=last_a || sequence_b!=last_b || revision!=last_revision)){
             try{
-                // Proposal, manual shifts and render all share the oriented frame.
-                auto reduced=ReduceLivePair(a,b,mount_orientation);auto& small_a=reduced.a;auto& small_b=reduced.b;
-                // #401: how C is drawn depends on the condition file and the frame size, not on the frame content.
-                if(selection.Refresh(fixed_source,mount_orientation,small_a.width,small_a.height)){
+                // Proposal, manual shifts and render all share the oriented frame. small_a is the frame of the camera at the left (CAM-A's for
+                // today's placement), small_b the one at the right (#464 H-2: the order of the arrangement, as the Agent's session gives its lane).
+                // The pair, the choice and the geometry of a capture are made by one function (live_composite_frame.hpp, TakeLivePairPass) that the
+                // tests hold to the Agent's. #401: how C is drawn depends on the condition file and the frame size, not on the frame content. The
+                // placement goes with the frames, as the Agent's lane gives it (#464 H-2). The size is the stored size of the reduced frames, which
+                // the plan is made for and the Agent's lane gives: a frame turned a quarter has its sides exchanged, so its own size is not that one
+                // (#464 M-12); the capture is given the same size when C is drawn with a condition (#304).
+                auto pass=TakeLivePairPass(selection,fixed_source,arrangement,a,b);
+                auto& reduced=pass.reduced;auto& small_a=reduced.a;auto& small_b=reduced.b;
+                if(pass.chosen_now){
                     LogPreviewChoice(*choice);
                     // #417: the plan chosen for this size is the fixed mapping; the worker bakes B's table from it.
                     if(runtime){if(choice->mode==PreviewCMode::fixed_composite && choice->plan.live)runtime->PublishBase(choice->plan);else runtime->ClearBase();}
@@ -460,8 +544,10 @@ void MergeLoop(std::stop_token stop){
                 const FixedPreviewChoice* shown=baked_choice?&*baked_choice:&*choice;
                 bool align=false;
                 {std::lock_guard lock(merged.mutex);
-                    merged.source_width=small_a.width;merged.source_height=small_a.height;
-                    if(!merged.overlap_pixels)merged.overlap_pixels=small_a.width*30/100;
+                    // The size and the overlap that a pair capture is validated with are the pass's (LivePairPass::OverlapFor says which overlap that
+                    // was held is not kept: the capture would be refused for it).
+                    merged.source_width=pass.capture_width;merged.source_height=pass.capture_height;
+                    merged.overlap_pixels=pass.OverlapFor(merged.overlap_pixels);
                     overlap=merged.overlap_pixels;
                     merged.decided=true;merged.mode=choice->mode;merged.fixed_plan=shown->plan;
                     // With a fixed condition no alignment request moves C (#401): nothing is estimated or applied.
@@ -1533,7 +1619,7 @@ bool DrawSettingsView(HDC dc,RECT client){
     };
     for(int block=0;block<layout.blocks;++block){
         const int x0=left+block*block_width;
-        cell(x0,head_y,L"項目",label_width);cell(x0+label_width,head_y,L"CAM-A（左）",column);cell(x0+label_width+column,head_y,L"CAM-B（右）",column);cell(x0+label_width+2*column,head_y,L"差",column);
+        cell(x0,head_y,L"項目",label_width);cell(x0+label_width,head_y,CameraHeadingText(0),column);cell(x0+label_width+column,head_y,CameraHeadingText(1),column);cell(x0+label_width+2*column,head_y,L"差",column);
     }
     for(std::size_t i=0;i<layout.shown;++i){
         const auto& row=settings_view->rows[i];
@@ -1672,7 +1758,7 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
         // other pane is drawn can never be newer than this time. The level text of this camera is renewed against it.
         const auto paint_time=level_paint_clock?level_paint_clock():Clock::now();
         const int pane=client.right/2,left=i*pane+12,top_shift=PreviewTopShift(client.right),top=174+top_shift;
-        std::wstring title=i==0?L"CAM-A（左）":L"CAM-B（右）";title+=L"   frames: "+std::to_wstring(c.frames);
+        std::wstring title=CameraHeadingText(static_cast<std::size_t>(i));title+=L"   frames: "+std::to_wstring(c.frames);
         if(c.failed)title+=L"   FAILED";else if(stopping)title+=L"   STOPPED / STOPPING";else if(c.frames)title+=L"   LIVE";else title+=L"   STARTING";
         TextOutW(dc,left,16,title.c_str(),static_cast<int>(title.size()));TextOutW(dc,left,82+top_shift,c.focus_status.c_str(),static_cast<int>(c.focus_status.size()));
         if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift,paint_time))drawn[4+i]=c.frames;
@@ -1711,7 +1797,7 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
     std::wstring title,status;
     bool live_rows=false; // #417: two more rows (the state of the registration, the direction of the cameras) for a condition v3
     if(merged.decided && merged.mode==PreviewCMode::fixed_composite){
-        title=FixedPreviewTitle(mount_orientation,merged.fixed_plan);
+        title=FixedPreviewTitle(WindowDrawingNow().mount,merged.fixed_plan);   // the orientation C is drawn with (#464 M-12)
         status=merged.position_refusal.empty()?FixedPreviewNote(merged.fixed_plan):merged.position_refusal;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
         // A calibration that was used although its seam could not be checked, or that was not recorded, says so for as long as it is in force
@@ -1831,8 +1917,10 @@ void RequestCapture(int index,std::wstring* hold_refusal=nullptr){
         // the saved pair needs no picture of C, and its own composite step reports the same reasons (#400).
         const bool no_picture_by_condition=merged.decided && merged.mode==PreviewCMode::unavailable;
         if((merged.pixels.bytes.empty() && !no_picture_by_condition) || merged.rendered_revision!=merged.revision || !PreviewPairFresh(Clock::now(),merged.source_a,merged.source_b))return;
-        pending_geometry={merged.source_width,merged.source_height,merged.overlap_pixels,merged.vertical_pixels,merged.revision,mount_orientation};
-        pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
+        // The orientation that C is drawn with (#464 M-12): the condition's for a condition v3, so that the capture's composite takes the pictures
+        // as the condition says (CheckRegisteredFrames) when the mount orientation says otherwise; the mount orientation without one.
+        pending_geometry={merged.source_width,merged.source_height,merged.overlap_pixels,merged.vertical_pixels,merged.revision,WindowDrawingNow().mount};
+        pending_condition_sha256=ConditionFileSha256();   // the capture composes with the condition file, whatever the live view is drawn with (#463)
         // The position that C is drawn with goes to the capture (#437): it is taken here, under the same lock that the picture's plan is read under, and
         // only when the screen is drawn with it. A screen that is not drawn with it yet starts nothing and says what to do. A condition that C cannot be
         // drawn with (no picture) has no position to give.
@@ -2010,6 +2098,8 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // the originals were saved does (the JPEG is removed, the originals stay), and no position is applied. A report that is there and cannot
         // be read back (or has no registration record) leaves a composite that was made and is not confirmed: it is kept and said so, its record
         // is not used, and no position is applied.
+        // The placement the report records (v14 only): the names of the cameras in the position's line follow it.
+        std::optional<a0::m2::experimental::CompositePlacement> saved_placement;
         if(result.review->fixed_composite_registration){
             if(pair_report_tamper_override)pair_report_tamper_override(result.review->report);
             std::error_code report_error;
@@ -2020,6 +2110,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
                 const auto saved=a0::m2::experimental::LoadSavedStillReview(result.review->report);
                 if(!saved.fixed_composite_registration)throw std::runtime_error("the saved report holds no registration record");
                 result.review->fixed_composite_registration=saved.fixed_composite_registration;
+                saved_placement=saved.placement;
             }catch(const std::exception& error){
                 result.report_unverified=true;result.review->fixed_composite_registration.reset();
                 Log("pair_review_report_unverified=1 files_retained=1 position_given_to_live=0 reason="+ErrorSummary(error));
@@ -2056,7 +2147,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // no camera identifier is in these lines.
         // The lines of the capture are written from the report as it is on disk (it was read back above): what the log says is what a later reader of
         // the report finds, and the position's line can be compared with the live log's as text.
-        if(result.review->fixed_composite_registration)for(const auto& line:DescribeRegistrationReview(*result.review).log)Log(line);
+        if(result.review->fixed_composite_registration)for(const auto& line:DescribeRegistrationReview(*result.review,saved_placement).log)Log(line);
         std::wcout<<L"saved_review="<<result.review->jpeg.wstring()<<std::endl;
     }catch(const std::exception& error){
         // The screen and the log get a summary with no path in it (a filesystem_error carries full paths); the evidence record keeps the text.

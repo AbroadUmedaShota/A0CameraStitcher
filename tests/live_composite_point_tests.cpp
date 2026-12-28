@@ -14,6 +14,8 @@
 // Camera free and window free; no file is read or written.
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/live_composite_point.hpp"
+#include "live_turn_reference.hpp"
+#include "rig_turn_cases.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -393,6 +395,86 @@ void OverlapSharedAndRefusedTests(){
         CHECK(gap_rows==nullptr);
     }
 }
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// The made-up picture above with each side's frame turned by the count of its side: the table value is the stored-order value of MakeGeometry
+// turned by TurnPoint over the stored size 640 x 400, so a frame of an odd count is 400 x 640. The stored-order value is the same for every
+// placement, so the pixel of the JPEG must be too.
+px::LiveCompositeGeometry MakeTurnedGeometry(const m2::RigPlacement& placement){
+    const auto turns=m2::SideTurnsOf(placement);
+    auto mapped=std::make_shared<m2::MappedFixedSeamInput>();
+    mapped->width=kOutW;mapped->height=kOutH;
+    mapped->camera_a=[k=turns.left](render::Point p,render::Point& out){
+        if(p.x>=200.0 || p.y>=95.0)return false;
+        out=m2::TurnPoint({p.x*3.0+0.5,p.y*4.0},kViewW,kViewH,k);return true;
+    };
+    mapped->camera_b=[k=turns.right](render::Point p,render::Point& out){
+        if(p.x<100.0 || p.y>=95.0)return false;
+        out=m2::TurnPoint({(p.x-100.0)*3.0,p.y*4.0},kViewW,kViewH,k);return true;
+    };
+    px::LiveCompositeGeometry geometry;
+    geometry.output_width=kOutW;geometry.output_height=kOutH;geometry.view_width=kViewW;geometry.view_height=kViewH;
+    geometry.seam_column=kSeam;geometry.tables=mapped;geometry.placement=placement;geometry.turns=turns;
+    return geometry;
+}
+
+// T-B3: for the twelve placements, a click of the picture names the camera of its side (the alias of the placement) and the pixel of that
+// camera's JPEG in the stored order: the pixel of the upright geometry, within one pixel of the JPEG; a rectangle of the JPEG around it comes
+// back to a rectangle of the picture that holds the click.
+void QuarterTurnClickTests(){
+    using Kind=px::LiveCompositePointKind;
+    using Side=px::LiveCompositeSide;
+    const auto upright=MakeGeometry(false);
+    const struct {std::uint32_t x,y;} pixels[]{{50,10},{180,60},{120,30},{250,80},{0,0},{290,90},{250,20},{20,20},{150,94},{299,97}};
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const std::string label="QuarterTurnClickTests #"+std::to_string(i);
+        const auto geometry=MakeTurnedGeometry(placement);
+        Check(px::LiveCompositeAliasAt(geometry,Side::First)==m2::RigBodyAlias(placement.left.body) &&
+            px::LiveCompositeAliasAt(geometry,Side::Second)==m2::RigBodyAlias(placement.right.body),label.c_str());
+        Check(px::LiveCompositeTurnsInEffect(geometry)==m2::SideTurnsOf(placement),label.c_str());
+        for(const Side side:{Side::First,Side::Second})for(const auto& pixel:pixels){
+            const auto want=px::LiveCompositeToJpeg(upright,side,pixel.x,pixel.y,kJpegW,kJpegH);
+            const auto got=px::LiveCompositeToJpeg(geometry,side,pixel.x,pixel.y,kJpegW,kJpegH);
+            const bool placed=want.kind==Kind::Shown || want.kind==Kind::Edge;
+            Check(got.kind==want.kind && (!placed || (got.column==want.column && std::abs(double(got.x)-double(want.x))<=1.0 &&
+                std::abs(double(got.y)-double(want.y))<=1.0 && got.x<kJpegW && got.y<kJpegH)),label.c_str());
+            if(want.kind!=Kind::Shown)continue;
+            const std::uint32_t half_w=20,half_h=10;
+            const std::uint32_t left=got.x>half_w?got.x-half_w:0,top=got.y>half_h?got.y-half_h:0;
+            const std::uint32_t width=std::min<std::uint32_t>(2*half_w+1,kJpegW-left),height=std::min<std::uint32_t>(2*half_h+1,kJpegH-top);
+            const auto rect=px::LiveCompositeRectOfJpegRect(geometry,side,left,top,width,height,kJpegW,kJpegH);
+            Check(rect.has_value() && rect->x<=pixel.x && pixel.x<rect->x+rect->width && rect->y<=pixel.y && pixel.y<rect->y+rect->height &&
+                rect->x+rect->width<=kOutW && rect->y+rect->height<=kOutH,label.c_str());
+        }
+        // A JPEG of another size is still told apart.
+        Check(px::LiveCompositeToJpeg(geometry,Side::First,50,10,kJpegH,kJpegW).kind==Kind::SizeDiffers,label.c_str());
+    }
+}
+
+// The placements #0 and #4 (both counts 0, both 2): the way back from a position of the oriented frame is the formula of stage 1, bit for bit,
+// for positions inside, between and outside the pixels of the frame; and a geometry written by hand with `turned` alone is two quarter turns
+// on each side.
+void StageOneJpegPixelTests(){
+    const auto geometry=MakeGeometry(false);
+    const double positions[][2]{{0,0},{0.4,0.6},{150.5,40},{639,399},{639.7,399.9},{-0.3,-2},{700,450},{320.25,200.75},{12.5,377.5},{1.5,2.5}};
+    for(const int count:{0,2})for(const auto& p:positions){
+        const render::Point position{p[0],p[1]};
+        const auto got=px::live_composite_point_detail::JpegPixelOf(geometry,m2::QuarterTurns::Check(count),position,2,kJpegW,kJpegH);
+        const auto want=live_turn_reference::JpegPixelOf(kViewW,kViewH,count==2,position,2,kJpegW,kJpegH);
+        CHECK(got.x==want.x && got.y==want.y);
+    }
+    const auto half=m2::QuarterTurns::Check(2);
+    CHECK(px::LiveCompositeTurnsInEffect(MakeGeometry(true))==(m2::SideTurns{half,half}));
+    CHECK(px::LiveCompositeTurnsInEffect(MakeGeometry(false))==m2::SideTurns{});
+    auto by_counts=MakeGeometry(false);by_counts.turns=m2::SideTurns{half,half};
+    const auto by_hand=MakeGeometry(true);
+    for(const auto side:{px::LiveCompositeSide::First,px::LiveCompositeSide::Second})
+        for(std::uint32_t x=0;x<kOutW;x+=13)for(std::uint32_t y=0;y<kOutH;y+=7){
+            const auto a=px::LiveCompositeToJpeg(by_hand,side,x,y,kJpegW,kJpegH),b=px::LiveCompositeToJpeg(by_counts,side,x,y,kJpegW,kJpegH);
+            CHECK(a.kind==b.kind && a.x==b.x && a.y==b.y && a.column==b.column);
+        }
+}
 }
 
 int main(){
@@ -405,6 +487,8 @@ int main(){
     OverlapRangeTests();
     OverlapMovesWithTheTablesTests();
     OverlapSharedAndRefusedTests();
+    QuarterTurnClickTests();
+    StageOneJpegPixelTests();
     std::cout<<"live composite point: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures==0?0:1;
 }

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-9102",
+  "success": true,
+  "resultCode": "RigLayout",
+  "payload": {
+    "rigLayoutSerial": 1,
+    "left": {
+      "camera": "CAM-A",
+      "quarterTurns": 0,
+      "heading": "左: CAM-A"
+    },
+    "right": {
+      "camera": "CAM-B",
+      "quarterTurns": 0,
+      "heading": "右: CAM-B"
+    },
+    "calibrated": true,
+    "line": "",
+    "recordNote": "前の並びの記録が読めなかったので、校正の時の並びで始めました",
+    "swapSides": {
+      "allowed": false,
+      "reason": "撮影・校正・カメラの設定の途中は、入れ替えと回転はできません"
+    },
+    "turn": {
+      "allowed": false,
+      "reason": "撮影・校正・カメラの設定の途中は、入れ替えと回転はできません"
+    }
+  }
+}

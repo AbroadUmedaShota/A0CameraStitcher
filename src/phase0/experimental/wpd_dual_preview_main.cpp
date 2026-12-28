@@ -65,6 +65,7 @@
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/m2/experimental/grid_sheet_tilt_display.hpp" // #440: the tilt against the mat in the lens-down level area
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp" // #463: the placement of the two cameras as the window reads it (read only, through the Agent's own reader)
 #include "a0/phase0/experimental/mat_tilt_board.hpp" // #440: the record and the order of work of that tilt, without a window (the camera agent uses it too)
 #include "a0/m2/optical_planner.hpp"
 #include "a0/phase0/experimental/fixed_composite_lens_text.hpp"

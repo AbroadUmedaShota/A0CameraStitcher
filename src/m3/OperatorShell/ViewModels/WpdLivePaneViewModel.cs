@@ -52,6 +52,13 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     private int _lastFrameNumber;
     private string _failureText = string.Empty;
 
+    // A capture that the Agent says is in progress (#426): the Agent's progress sentence, as it came, and the screen's word for the state of
+    // the capture, both as the stage gave them. Empty when no capture is in progress. The Live View may be kept open for the capture, so
+    // that the Agent still says the camera is live although it sends no picture until the capture has ended: a pane that has no recent
+    // picture of a live camera then says these in place of waiting for a picture. They change no state and drop no picture.
+    private string _captureProgressText = string.Empty;
+    private string _captureProgressBadge = string.Empty;
+
     // The AF area move (#351, #426): the Agent's entry for this camera, and the size of the JPEG on screen. Both are dropped together with
     // the picture. The sentences, the rectangles and whether a click may be sent are the Agent's, as they came; nothing here makes one.
     private WpdV3AfAreaCamera? _afArea;
@@ -60,6 +67,16 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     // the answer of afArea (hello order; 0 is the camera drawn at the left). Both are dropped with the picture. Nothing here judges the mark.
     private WpdV3AfAreaMarksCamera? _afMark;
     private int _afCameraIndex;
+
+    // The place of this camera in the layout the Agent answered (#463): the heading of its band and the side word of the screen reader's
+    // name of its AF frame. Both are the Agent's own words, kept as they came; empty without a layout (an Agent that has none).
+    private string _heading = string.Empty;
+    private string? _afSideWord;
+
+    // The clockwise angle this camera's own picture is drawn at (#463, stage 2): 90 degrees for each quarter turn of the Agent's layout,
+    // 0 without a layout or for an Agent that offers no turn. Only the drawing turns: the picture, its size and a click stay in the pixels
+    // of the JPEG as the camera sent it.
+    private double _pictureAngle;
     private int _pictureWidth;
     private int _pictureHeight;
 
@@ -105,7 +122,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     {
         WpdLivePaneState.Live => WpdLiveStageText.LiveBadge,
         WpdLivePaneState.Starting => WpdLiveStageText.StartingBadge,
-        WpdLivePaneState.Waiting => WpdLiveStageText.WaitingBadge,
+        WpdLivePaneState.Waiting => _captureProgressText.Length > 0 ? _captureProgressBadge : WpdLiveStageText.WaitingBadge,
         WpdLivePaneState.Stopping => WpdLiveStageText.StoppingBadge,
         WpdLivePaneState.Failed => WpdLiveStageText.FailedBadge,
         WpdLivePaneState.NoAgent => WpdLiveStageText.NoAgentBadge,
@@ -116,7 +133,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     public string PlaceholderText => _state switch
     {
         WpdLivePaneState.Starting => WpdLiveStageText.StartingPlaceholder,
-        WpdLivePaneState.Waiting => WpdLiveStageText.WaitingPlaceholder,
+        WpdLivePaneState.Waiting => _captureProgressText.Length > 0 ? _captureProgressText : WpdLiveStageText.WaitingPlaceholder,
         WpdLivePaneState.Stopping => WpdLiveStageText.StoppingPlaceholder,
         WpdLivePaneState.Failed => WpdLiveStageText.FailedPlaceholder,
         WpdLivePaneState.NoAgent => WpdLiveStageText.NoAgentPlaceholder,
@@ -179,7 +196,50 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     public string AfReportedStroke => WpdJoinedAfFrameLook.StrokeOf(AfReportedMark);
 
     /// <summary>The name of the reported frame for a screen reader, with the focus mark in words and the side of the camera. Empty when no frame is drawn.</summary>
-    public string AfReportedName => IsAfReportedVisible ? WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark) : string.Empty;
+    public string AfReportedName => IsAfReportedVisible
+        ? (_afSideWord is { } word ? WpdJoinedAfFrameLook.NameOf(word, AfReportedMark) : WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark))
+        : string.Empty;
+
+    /// <summary>
+    /// The heading of this camera's band, in the Agent's words (for example the side and the camera). Empty for an Agent that answers no
+    /// layout, and then the band is not shown.
+    /// </summary>
+    public string HeadingText => _heading;
+
+    /// <summary>True when the Agent answered a layout, so the heading band is shown and may be grabbed.</summary>
+    public bool IsHeadingVisible => _heading.Length > 0;
+
+    /// <summary>
+    /// The clockwise angle this camera's own picture is drawn at, in degrees (0, 90, 180 or 270): the picture, the grid over it and the
+    /// AF frames turn together. 0 draws the picture as it always was.
+    /// </summary>
+    public double PictureAngle => _pictureAngle;
+
+    /// <summary>
+    /// Takes this camera's place in the layout the Agent answered: the heading of its band, the side word of its AF frame's name and the
+    /// angle its picture is drawn at. Null, null and 0 for an Agent without a layout, which gives back the position rule, no band and the
+    /// picture as it was.
+    /// </summary>
+    internal void ApplyPlacement(string? heading, string? afSideWord, double pictureAngle = 0)
+    {
+        var text = heading ?? string.Empty;
+        if (text == _heading && afSideWord == _afSideWord && pictureAngle.Equals(_pictureAngle))
+        {
+            return;
+        }
+
+        var angleChanged = !pictureAngle.Equals(_pictureAngle);
+        _heading = text;
+        _afSideWord = afSideWord;
+        _pictureAngle = pictureAngle;
+        OnPropertyChanged(nameof(HeadingText));
+        OnPropertyChanged(nameof(IsHeadingVisible));
+        OnPropertyChanged(nameof(AfReportedName));
+        if (angleChanged)
+        {
+            OnPropertyChanged(nameof(PictureAngle));
+        }
+    }
 
     /// <summary>What the colour of the reported frame means, in words. Empty when no frame is drawn.</summary>
     public string AfReportedHelpText => IsAfReportedVisible ? WpdJoinedAfFrameLook.HelpOf(AfReportedMark) : string.Empty;
@@ -289,7 +349,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     public string AccessibleName => _state switch
     {
         WpdLivePaneState.Live => $"{Alias} ライブ表示中",
-        WpdLivePaneState.Waiting => $"{Alias} 映像を待っています",
+        WpdLivePaneState.Waiting => _captureProgressText.Length > 0 ? $"{Alias} {_captureProgressText}" : $"{Alias} 映像を待っています",
         WpdLivePaneState.Starting => $"{Alias} 準備中",
         WpdLivePaneState.Stopping => $"{Alias} 停止中",
         WpdLivePaneState.Failed => $"{Alias} 映像停止 失敗",
@@ -297,6 +357,38 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         WpdLivePaneState.Closed => $"{Alias} 表示停止 カメラが止まったかは確かめていません",
         _ => $"{Alias} 停止",
     };
+
+    /// <summary>
+    /// Takes what the Agent says of a capture in progress (#426): its progress sentence, as it came, and the screen's word for the state of
+    /// the capture. Both empty when no capture is in progress, and the pane is then what it was. While they are set, a camera that the
+    /// Agent says is live but that has no recent picture says the sentence in place of waiting for a picture. A camera with a recent
+    /// picture is Live as before, and the other states of a camera (starting, stopping, stopped, failed) are said as before. Nothing is
+    /// judged here: whether a capture is in progress and what it says are the Agent's.
+    /// </summary>
+    internal void ApplyCaptureProgress(string text, string badge)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(badge);
+        // The word is kept only with a sentence: without one no capture is in progress.
+        var word = text.Length == 0 ? string.Empty : badge;
+        if (text == _captureProgressText && word == _captureProgressBadge)
+        {
+            return;
+        }
+
+        _captureProgressText = text;
+        _captureProgressBadge = word;
+        // The state and the picture do not follow these: only the three texts of a pane that waits for a picture do.
+        OnPropertyChanged(nameof(BadgeText));
+        OnPropertyChanged(nameof(PlaceholderText));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
+
+    /// <summary>
+    /// True while the Agent says this camera is live and its newest frame is recent, as the last state that was taken said: a picture of
+    /// it is then shown as Live. False after a state that said otherwise, and for a pane that is closed or not confirmed.
+    /// </summary>
+    internal bool HasRecentFrame => _agentFresh;
 
     /// <summary>
     /// Takes the Agent's state of this camera. A picture is kept only while the Agent says live and its newest
@@ -358,6 +450,8 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         _agentState = null;
         _agentFresh = false;
         _failureText = string.Empty;
+        _captureProgressText = string.Empty;
+        _captureProgressBadge = string.Empty;
         DropImage();
         SetState(state);
     }

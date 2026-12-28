@@ -2,6 +2,7 @@
 #include "a0/m2/document_render.hpp"
 #include "a0/m2/experimental/content_registration.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
 #include "a0/m2/experimental/registration_pose.hpp"
 #include "a0/phase0/experimental/fixed_composite_registration_text.hpp"
@@ -35,7 +36,8 @@ namespace a0::phase0::experimental {
 //  - tilt direction: the way the lens faces over the drawing (a unit vector, x right and y down; 0 for no tilt);
 //  - the mounting: the stored frames are never turned, so a rig mounted turned by 180 degrees has the image upside down in its
 //    calibrated projection and OrientationOf reports a half turn for it. That half turn is the mounting and not a setting to
-//    correct, so it is removed once for A (design 11.24 item 2); B is shown against A, in which it cancels.
+//    correct, so it is removed once for A (design 11.24 item 2); B is shown against A, in which it cancels. A body turned by a
+//    quarter turn is the same: its count (the left side's) is removed from A's turn.
 // Not computed again for the oriented frame: nothing is flipped twice.
 namespace live_orientation_detail {
 inline double WrapDegrees(double degrees) {
@@ -47,19 +49,40 @@ inline double WrapDegrees(double degrees) {
 inline bool Finite(const a0::m2::render::Point& p) { return std::isfinite(p.x) && std::isfinite(p.y); }
 }
 
-// A at calibration, for a rig with the given mounting. nullopt where a value is not finite.
+// A at calibration, for the left camera turned by `turns` quarter turns (the picture is shown turned by them). nullopt where a value is
+// not finite. OrientationOf reports the direction of the stored image's x axis over the drawing; a body turned clockwise by one quarter
+// turn reports 90 degrees more for the same drawing, so the mounting is removed as the angle less 90 degrees per quarter turn:
+// TurnClockwiseDegrees with the inverse count (k=2 is `rotation - 180.0`, the expression of before, bit for bit). The tilt and the side
+// that the lens leans to are over the drawing and do not change with the count. For an odd count the stored x axis is the upright picture's
+// y axis, which a tilted lens stretches differently over the drawing, so the value can differ from the upright camera's by up to
+// asin(sin^2(tilt) / (1 + cos^2(tilt))) (0.0126 degrees at 1.2 degrees of tilt, 0.107 degrees at 3.5); with no tilt, or with the lean along an
+// image axis, and for every even count, it does not.
 [[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(
-    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::MountOrientation mount) {
+    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::QuarterTurns turns) {
     using namespace live_orientation_detail;
     if (!std::isfinite(a.rotation_clockwise_deg) || !std::isfinite(a.tilt_deg) || !Finite(a.lens_direction)) return std::nullopt;
-    const double turn = mount == a0::m2::experimental::MountOrientation::rotated_180 ? a.rotation_clockwise_deg - 180.0 : a.rotation_clockwise_deg;
+    const double turn = a0::m2::experimental::TurnClockwiseDegrees(a.rotation_clockwise_deg, turns.Inverse());
     return CameraOrientation{WrapDegrees(turn), a.lens_direction, a.tilt_deg};
+}
+// A at calibration, for a rig with the given mounting (both counts QuarterTurnsOf(mount)).
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(
+    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::MountOrientation mount) {
+    return CameraOrientationOfCalibratedA(a, a0::m2::experimental::QuarterTurnsOf(mount));
 }
 // A at calibration straight from the calibrated projection of the profile (before any estimate exists).
 [[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(const a0::m2::render::CameraProjection& camera_a,
+    a0::m2::experimental::QuarterTurns turns) {
+    try {
+        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a), turns);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(const a0::m2::render::CameraProjection& camera_a,
     a0::m2::experimental::MountOrientation mount) {
     try {
-        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a), mount);
+        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a),
+            a0::m2::experimental::QuarterTurnsOf(mount));
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -87,6 +110,21 @@ inline bool Finite(const a0::m2::render::Point& p) { return std::isfinite(p.x) &
     } catch (const std::exception&) {
         return std::nullopt;
     }
+}
+// The same for a rig whose two cameras are turned by `turns` quarter turns by side (left = camera A of the profile, right = camera B).
+// Each stored projection reports 90 degrees more per quarter turn of its own body, so B's turn less A's carries 90 degrees per quarter
+// turn of the difference (right less left); that difference is the placement and not a turn to correct, so it is removed as A's own count
+// is removed at calibration. The tilt and the side that the lens leans to are over the drawing and do not change. With the same count on
+// both sides (every rig of today, normal or turned by 180 degrees) nothing is removed and the value is the one above, bit for bit. For an odd
+// difference and a tilted lens the value can differ by the coupling that CameraOrientationOfCalibratedA describes.
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfBFromPose(const a0::m2::render::DocumentRenderParameters& profile,
+    const a0::m2::experimental::content_registration::PoseParameters& pose, const a0::m2::experimental::SideTurns& turns) {
+    auto value = CameraOrientationOfBFromPose(profile, pose);
+    if (!value || turns.left == turns.right) return value;
+    const auto difference = turns.right - turns.left;
+    value->rotation_clockwise_deg = live_orientation_detail::WrapDegrees(
+        a0::m2::experimental::TurnClockwiseDegrees(value->rotation_clockwise_deg, difference.Inverse()));
+    return value;
 }
 
 // B's direction against the accepted setup (p-hat less p_b, the values of OutputFrameDisplay), for a screen that wants the
@@ -226,6 +264,12 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     return "写真から直した位置をライブで描いています。描けてからもう一度押してください";
 }
 
+// The estimate just before a shot decided no position (#467): said after the shot, with the reason, in the state sentence of the live screens
+// and in the result row of the camera agent (one function for both). `reasons` are the codes the estimate was refused for.
+[[nodiscard]] inline std::string LiveEstimateNotDecidedBeforeCaptureText(const std::vector<std::string>& reasons) {
+    return "撮影の前の自動調整は、映像から位置を決められませんでした（理由: " + LiveEstimateReasonText(reasons) + "）";
+}
+
 // What the shot did (#437): the JPEG was made with the position the live view drew, or the cheap check refused that position and the JPEG
 // has the condition's own. Either way the live C keeps its position. The record's difference at the seam to the estimate on the originals is
 // always said (or that the estimate was not usable). A JPEG remade with a position corrected from the photos is said without what the live C
@@ -247,6 +291,7 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
         text = "撮影の JPEG は位置合わせの段 " + note.level + " で作りました。ライブの位置は変えていません";
     }
     if (!layer_two.empty()) text += "。" + layer_two;
+    if (note.estimate_not_decided) text += "。" + LiveEstimateNotDecidedBeforeCaptureText(note.estimate_not_decided_reasons);
     return text;
 }
 
@@ -480,11 +525,12 @@ struct LiveHandRetryContext {
     }
 }
 
-// The button of the automatic estimate while a capture holds the position.
+// The button of the automatic estimate while a capture holds the position, or while an estimate runs (#467: a press that finds an estimate
+// running says so and what to do; the shot is not stopped).
 [[nodiscard]] inline std::string LiveEstimateRefusedText(LiveAskResult result) {
     switch (result) {
     case LiveAskResult::accepted: return {};
-    case LiveAskResult::busy: return "自動合成中です…";
+    case LiveAskResult::busy: return "自動調整は実行中です。終わるまで待ってから撮影してください";
     case LiveAskResult::disabled: return "この固定の合成条件では、映像からの自動調整は無効です";
     case LiveAskResult::capturing: return "撮影中は［自動調整］を押せません。撮影が終わってから押してください";
     }

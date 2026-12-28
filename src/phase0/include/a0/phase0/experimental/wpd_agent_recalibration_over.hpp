@@ -39,7 +39,10 @@ namespace wpd_agent_recalibration_over_detail {
 // default would say "nothing is in the way" (recalibration_flow.hpp).
 [[nodiscard]] inline RecalibrationHostFacts FlowFactsOf(const WpdAgentRecalibrationSessionFacts& session, bool lifetime_permits) {
     const auto& stage3 = session.stage3;
-    const bool condition = !session.condition_sha256.empty();
+    // The condition that the flow names: the one that draws, or the one on disk that the placement in force cannot draw (the flow's checks that a
+    // pair of shots belongs to one condition then compare the revision on disk).
+    const std::string& flow_sha = session.condition_sha256.empty() ? session.uncovered_condition_sha256 : session.condition_sha256;
+    const bool condition = !flow_sha.empty();
     RecalibrationHostFacts facts{
         .capture_running = stage3.capture_running,
         .live_running = stage3.live_running,
@@ -50,7 +53,7 @@ namespace wpd_agent_recalibration_over_detail {
         .condition_available = condition,
         .lifetime_short = !lifetime_permits,
         .single_shot_offered = false,   // the operator app has no one-pair shot
-        .condition_sha256 = condition ? session.condition_sha256 : std::string{},
+        .condition_sha256 = condition ? flow_sha : std::string{},
         .registration_sha256 = stage3.registration_sha256,
     };
     // Eleven fields: a field added to the flow's facts stops the build here until it is filled above.
@@ -170,22 +173,24 @@ public:
         if (step.effects.request_capture) {
             const auto purpose = step.effects.capture_shot == RecalibrationShot::drawing ? WpdAgentCapturePurpose::calibration_drawing :
                 WpdAgentCapturePurpose::calibration_mat;
-            const auto refused = begin_shot ? begin_shot(purpose) : std::optional{WpdAgentV3PressCode::CompositeNotReady};
-            if (refused) {
+            const auto begun = begin_shot ? begin_shot(purpose) : WpdAgentRecalibrationShotBegin(WpdAgentV3PressCode::CompositeNotReady);
+            if (begun.refusal) {
                 // A refusal of the capture path is said with its own code; a code the press does not have is said as the composite not ready.
-                const auto code = IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *refused) ? *refused :
+                const auto code = IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *begun.refusal) ? *begun.refusal :
                     WpdAgentV3PressCode::CompositeNotReady;
-                return Refuse(detail::RefusalOfCaptureCode(code), shot, false, code);
+                // The sentence that the capture path gave (the PC has no room, #469) is shown as it is in place of the sentence of the code.
+                return Refuse(detail::RefusalOfCaptureCode(code), shot, false, code, begun.sentence);
             }
         }
         // The step taken clears the rows at the head of the desk's rows (the next press was taken).
         return {std::nullopt, desk_.Adopt(step, facts)};
     }
 
-    // The end of a calibration shot, with the rows that say why a failed shot failed (the desk puts them at the head of its rows).
-    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> failure_rows,
+    // The end of a calibration shot, with the rows that say why a failed shot failed and the warnings of how a shot was taken (the desk
+    // puts them at the head of its rows).
+    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> shot_rows,
         const WpdAgentRecalibrationSessionFacts& session) {
-        return desk_.ShotEnded(std::move(shot), Facts(session), std::move(failure_rows));
+        return desk_.ShotEnded(std::move(shot), Facts(session), std::move(shot_rows));
     }
 
     // The flow waits for the drawing or for its worker.
@@ -199,6 +204,7 @@ public:
         auto tick = desk_.Advance(Facts(session));
         WpdAgentRecalibrationAdvance advance;
         advance.resume_live = tick.resume_live;
+        advance.condition_written = tick.condition_written || tick.condition_may_be_written;
         if (tick.composed) {
             advance.composed = std::move(tick.composed->first);
             advance.composed_purpose = tick.composed->second;
@@ -253,8 +259,11 @@ private:
         facts.sessions_closed = session.stage3.sessions_closed;
         facts.sequence_in_force = session.sequence_in_force;
         facts.position_set_by_hand = session.position_set_by_hand;
-        if (facts.flow.condition_sha256 != condition_seen_) {
-            condition_seen_ = facts.flow.condition_sha256;
+        facts.placement = session.placement;
+        facts.placement_uncovered = !session.uncovered_condition_sha256.empty();
+        // The mark belongs to the condition that draws: a condition the placement cannot draw has none to read, so the key is the session's own.
+        if (session.condition_sha256 != condition_seen_) {
+            condition_seen_ = session.condition_sha256;
             desk_.RefreshMarkOfSession(condition_seen_);
         }
         return facts;
@@ -263,8 +272,8 @@ private:
     // A refused press: the desk's refusal row and the flow's word in its log, and the code (`code` when the capture path gave it, otherwise
     // the flow's refusal's).
     WpdAgentRecalibrationPressEnd Refuse(RecalibrationRefusal refusal, RecalibrationShot shot, bool resume_live,
-        std::optional<WpdAgentV3PressCode> code) {
-        desk_.Refused(refusal, shot);
+        std::optional<WpdAgentV3PressCode> code, std::string sentence = {}) {
+        desk_.Refused(refusal, shot, std::move(sentence));
         if (!code) code = wpd_agent_recalibration_pipe_detail::PressCodeOf(refusal);
         return {code.value_or(WpdAgentV3PressCode::SeenSerialChanged), resume_live};
     }
@@ -279,14 +288,18 @@ private:
 // The boundary over a desk with the boundaries given. The translation unit of the option gives the product's; a test gives its own. The
 // boundary keeps the desk alive (shared by its functions) until the last copy of it is gone.
 [[nodiscard]] inline WpdAgentRecalibrationBoundary MakeWpdAgentRecalibrationOver(WpdAgentRecalibrationBoundaries boundaries) {
+    // The placement of the two cameras (#463) is not the desk's: it is handed on to the boundary as it was made.
+    auto rig_layout = std::move(boundaries.rig_layout);
+    boundaries.rig_layout = {};
     const auto over = std::make_shared<WpdAgentRecalibrationOver>(std::move(boundaries));
     WpdAgentRecalibrationBoundary boundary;
+    boundary.rig_layout = std::move(rig_layout);
     boundary.state = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->State(session); };
     boundary.press = [over](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& session,
                          const WpdAgentRecalibrationBeginShot& begin_shot) { return over->Press(request, session, begin_shot); };
-    boundary.shot_ended = [over](WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> failure_rows,
+    boundary.shot_ended = [over](WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> shot_rows,
                               const WpdAgentRecalibrationSessionFacts& session) {
-        return over->ShotEnded(std::move(shot), std::move(failure_rows), session);
+        return over->ShotEnded(std::move(shot), std::move(shot_rows), session);
     };
     boundary.advancing = [over] { return over->Advancing(); };
     boundary.advance = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->Advance(session); };

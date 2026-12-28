@@ -89,13 +89,13 @@ struct SeamViewPanel {
 // The lines of the numbers panel of a registered review, one string per line; an empty string is an empty line. In order: the status
 // lines (the level, the position given, the pose and surface, the gate, the warnings and the assessment: the lines the capture's result
 // says), the amounts of a hand position the JPEG used, the report's warnings in full, then the brightness ratio and the colour ratio.
-// `estimate_button`: see ConfirmedPositionText. Empty for a report that is not v8 or v9.
-[[nodiscard]] inline SeamViewPanel MakeSeamViewPanel(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
+// `estimate_button`, `estimate_on_result`: see ConfirmedPositionText. Empty for a report that is not v8 or v9.
+[[nodiscard]] inline SeamViewPanel MakeSeamViewPanel(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button,bool estimate_on_result=true){
     SeamViewPanel panel;
     auto& lines=panel.lines;
     if(!saved.fixed_composite_registration)return panel;
     const auto& registration=*saved.fixed_composite_registration;
-    lines=RegistrationStatusLines(registration,estimate_button);
+    lines=RegistrationStatusLines(registration,estimate_button,estimate_on_result);
     if(auto hand=HandSumSentence(registration);!hand.empty())lines.push_back(std::move(hand));
     lines.emplace_back();
     a0::m2::experimental::StillReviewResult shown;shown.fixed_composite_registration=registration;
@@ -110,8 +110,8 @@ struct SeamViewPanel {
     return panel;
 }
 // Every line, warnings included: what a window that shows all of them (StillReview) uses.
-[[nodiscard]] inline std::vector<std::string> SeamViewPanelLines(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
-    return MakeSeamViewPanel(saved,estimate_button).lines;
+[[nodiscard]] inline std::vector<std::string> SeamViewPanelLines(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button,bool estimate_on_result=true){
+    return MakeSeamViewPanel(saved,estimate_button,estimate_on_result).lines;
 }
 
 struct SeamViewCrop {
@@ -144,12 +144,12 @@ struct SeamView {
     SeamViewNotices notices;
 };
 
-// The seam window of a saved review. `estimate_button` is the value the capture's result row was made with, so that the panel says what the
-// result says. A report whose seam is not one column (a linear feather) has no crops and no seam line: the view says so in
+// The seam window of a saved review. `estimate_button` and `estimate_on_result` are the values the capture's result row was made with, so that
+// the panel says what the result says. A report whose seam is not one column (a linear feather) has no crops and no seam line: the view says so in
 // `unavailable_reason`; the seam that changes from row to row is not handled here.
 // A usable view always says that the composite is unconfirmed: the first line of `summary` is the sentence of the live composite band and of the
 // capture result, whether or not the seam can be looked at.
-[[nodiscard]] inline SeamView MakeSeamView(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
+[[nodiscard]] inline SeamView MakeSeamView(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button,bool estimate_on_result=true){
     namespace ex=a0::m2::experimental;
     namespace text=seam_view_text;
     SeamView view;
@@ -165,7 +165,7 @@ struct SeamView {
     view.title=text::WindowTitle(HandPositionNotUsed(*saved.fixed_composite_registration));
     view.help={std::string(text::kHelpLine),std::string(text::kSecondHelpLine)};
     view.summary={capture_stage_text::AgentUnconfirmedRowText(),SeamViewSummaryLine(saved)};
-    auto panel=MakeSeamViewPanel(saved,estimate_button);
+    auto panel=MakeSeamViewPanel(saved,estimate_button,estimate_on_result);
     view.lines=std::move(panel.lines);view.warnings_first=panel.warnings_first;view.warnings_count=panel.warnings_count;
     const auto column=ex::SeamColumnAtRow(saved,saved.height/2);
     if(!column){view.unavailable_reason=std::string(text::kNoticeCropsUnavailable);return view;}

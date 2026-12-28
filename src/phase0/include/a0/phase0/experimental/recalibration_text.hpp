@@ -17,6 +17,7 @@
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
 #include "a0/m2/experimental/registration_gate.hpp"
 #include "a0/phase0/experimental/fixed_composite_registration_text.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -233,14 +234,33 @@ struct RecalibrationResultFacts {
     a0::m2::experimental::recalibration::Display display;
     RecalibrationGateFacts gate;
     bool creation_checked{};
+    // The share of the registration's ranges that the range and the creation check were made over, in whole percent (100: the ranges whole).
+    int alignment_range_percent{100};
     // The run took the path of the mat (a pair on the mat alone, and a pair with the drawing). The sentences of the range then do not name
     // one camera as the cause. `mat_grid_refused` says which camera's grid was not read (0 = left, 1 = right).
     bool mat_path{};
     std::array<bool,2> mat_grid_refused{};
+    // The notes after the word of each side (0 = left, 1 = right) in the sentences that name a side: the alias of the body on that side in
+    // brackets when it is not the body that is there in today's placement (rig_layout_text.hpp SideAliasNotes). Empty gives today's sentences,
+    // byte for byte. The job leaves them empty: its lines go through the pipe, which refuses a displayed text that names a camera alias. Only a
+    // screen that shows the lines itself fills them (RecalibrationDisplayLines with RigWordForm::with_alias_when_moved).
+    std::array<std::string,2> side_notes{};
+    // The start was made again from the pair with the drawing (MakeProvisionalConditionFromDrawing) and the left edge of the range was pulled in
+    // by this many millimetres so that the left camera sees it. Empty: the range keeps its left edge, and the result lines are today's.
+    std::optional<double> drawing_start_left_trim_mm;
 };
 
 // ---- The sentence for each finding ----
 struct RecalibrationSentence {std::string reason,remedy;};
+
+// A sentence of the placement (rig_layout_text.hpp, spelled there once) as the reason and the remedy of a finding: cut at its first "。", so that
+// the line of the finding (reason + "。" + remedy) is the sentence itself, byte for byte.
+[[nodiscard]] inline RecalibrationSentence RecalibrationSentenceOfLine(std::string_view line){
+    constexpr std::string_view stop="。";
+    const auto at=line.find(stop);
+    if(at==std::string_view::npos)return {std::string(line),{}};
+    return {std::string(line.substr(0,at)),std::string(line.substr(at+stop.size()))};
+}
 
 // What an estimator's reason code says, for the estimate of the pair, of the check on the new profile and of the sample alike (the reason
 // codes of content_registration.hpp). The "too few marks" ones are told by this table, and so are the doubtful ones (the placement may be
@@ -279,9 +299,13 @@ struct RecalibrationSentence {std::string reason,remedy;};
 }
 
 namespace recalibration_text_detail {
-inline std::string CameraWord(int camera){return camera==0?"左のカメラ":camera==1?"右のカメラ":"左右どちらかのカメラ";}
+// `camera` is the side (0 left, 1 right). `note` is put right after the word (for a placement that is not today's: the alias of the body on
+// that side in brackets, from rig_layout_text.hpp SideAliasNotes); empty gives today's word, byte for byte.
+inline std::string CameraWord(int camera,std::string_view note={}){return std::string(camera==0?"左のカメラ":camera==1?"右のカメラ":"左右どちらかのカメラ")+std::string(note);}
 // The cameras whose tilt is in the given state, as "左のカメラは 3.9°、右のカメラは 4.1°"; empty when the screen has no numbers for it.
-inline std::string TiltParts(const a0::m2::experimental::recalibration::Display& d,a0::m2::experimental::recalibration::MatLineShown wanted){
+// `notes` are the notes after the words of the two sides (see CameraWord); the default gives today's sentence.
+inline std::string TiltParts(const a0::m2::experimental::recalibration::Display& d,a0::m2::experimental::recalibration::MatLineShown wanted,
+    const std::array<std::string_view,2>& notes={}){
     using registration_text_detail::Q;
     using registration_text_detail::Unit;
     std::string text;
@@ -289,7 +313,7 @@ inline std::string TiltParts(const a0::m2::experimental::recalibration::Display&
     for(int c=0;c<2;++c){
         const auto i=static_cast<std::size_t>(c);
         if(d.mat_lines.tilt_state[i]!=wanted || !std::isfinite(d.mat_lines.tilt_deg[i]))continue;
-        text+=(text.empty()?"":"、")+CameraWord(c)+"は "+Q(d.mat_lines.tilt_deg[i],Unit::deg);
+        text+=(text.empty()?"":"、")+CameraWord(c,notes[i])+"は "+Q(d.mat_lines.tilt_deg[i],Unit::deg);
     }
     return text;
 }
@@ -317,7 +341,9 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
 }
 
 // The sentence of a refusal of the stage of the mat (the lower-level code that `mat-refused` carries as its reason). `display` carries the numbers.
-[[nodiscard]] inline RecalibrationSentence RecalibrationMatStageSentence(const std::string& r,const a0::m2::experimental::recalibration::Display* display=nullptr){
+// `notes` follow the words of the two sides in the sentences of the tilt (see recalibration_text_detail::CameraWord); the default gives today's.
+[[nodiscard]] inline RecalibrationSentence RecalibrationMatStageSentence(const std::string& r,const a0::m2::experimental::recalibration::Display* display=nullptr,
+    const std::array<std::string_view,2>& notes={}){
     namespace d=recalibration_text_detail;
     using registration_text_detail::Q;
     using registration_text_detail::Unit;
@@ -331,14 +357,14 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(r=="mat-shape-degenerate")return {"マットの方眼のマスの形が、つぶれて読めました",d::RestartFromMat()};
     if(r=="mat-frame-degenerate")return {"マットの方眼と図面の向きの対応を決められませんでした",d::RestartFromMat()};
     if(r=="mat-tilt-exceeded"){
-        const auto parts=numbers?d::TiltParts(*display,Shown::exceeded):std::string{};
+        const auto parts=numbers?d::TiltParts(*display,Shown::exceeded,notes):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、マットに対して止める線の "+line+" を超えています":
             "マットに対する傾きが、"+parts+" で、止める線の "+line+" を超えています",
             "カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-tilt-boundary"){
-        const auto parts=numbers?d::TiltParts(*display,Shown::boundary):std::string{};
+        const auto parts=numbers?d::TiltParts(*display,Shown::boundary,notes):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、"+line+" の境目で、内とは言えません":
             "マットに対する傾きが、"+parts+" で、"+line+" の境目で、内とは言えません",
@@ -348,7 +374,7 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         std::string number;
         if(numbers && display->mat_lines.bottom_cut_state!=Shown::not_looked && std::isfinite(display->mat_lines.bottom_cut_mm))
             number="（"+Q(display->mat_lines.bottom_cut_mm/10.0,Unit::cm)+"。止める線は "+Q(display->mat_lines.lines.bottom_cut_mm/10.0,Unit::cm)+"）";
-        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
+        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"2 台のカメラが図面の下の端まで写すように位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-right-edge-unmeasurable")return {"合成の範囲の右の端を、マットの方眼から測れませんでした",d::RestartFromMat()};
     if(r=="mat-right-edge-too-few-nodes")return {"合成の範囲の右の端を測るための、方眼の交点が足りませんでした",d::RestartFromMat()};
@@ -375,38 +401,119 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationMatRangeSentence(const RecalibrationFinding& finding){
     const auto& c=finding.code;
     const auto& r=finding.reason;
-    const std::string back="カメラの位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
+    // The sentences say what the two cameras see now and what to do about it. They do not say that a camera moved from where it was: a
+    // calibration is what a person runs after moving one (the owner, 2026-12-25).
+    const std::string back="2 台のカメラに写る範囲の重なりが広がるように、カメラの位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください";
     if(c=="band-uncovered"){
-        const std::string vertical="カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
-        if(r=="bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の下の端が、片方のカメラに写っていません",vertical};
-        if(r=="top")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上の端が、片方のカメラに写っていません",vertical};
-        if(r=="top-and-bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上と下の端が、片方のカメラに写っていません",vertical};
-        if(r=="all-rows")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲のどの行にも、片方のカメラが写っていません",back};
-        if(r=="no-common-column")return RecalibrationSentence{"カメラが回っていて、上から下まで両方のカメラに写る縦の帯が取れません","カメラの回りを元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+        const std::string vertical="2 台のカメラの上下の位置をそろえてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
+        if(r=="bottom")return RecalibrationSentence{"合成の範囲の下の端が、片方のカメラに写っていません",vertical};
+        if(r=="top")return RecalibrationSentence{"合成の範囲の上の端が、片方のカメラに写っていません",vertical};
+        if(r=="top-and-bottom")return RecalibrationSentence{"合成の範囲の上と下の端が、片方のカメラに写っていません",vertical};
+        if(r=="all-rows")return RecalibrationSentence{"合成の範囲のどの行にも、片方のカメラが写っていません",back};
+        if(r=="no-common-column")return RecalibrationSentence{"2 台のカメラの回りが違っていて、上から下まで両方のカメラに写る縦の帯が取れません","2 台のカメラの回りをそろえてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
         return RecalibrationSentence{"合成の範囲の一部が、片方のカメラに写っていません",back};
     }
-    if(c=="range-collapsed")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲の幅が無くなります",back+"。続く時は技術担当へ知らせてください"};
+    if(c=="range-collapsed")return RecalibrationSentence{"2 台のカメラに写る範囲が重なっておらず、合成の範囲の幅が取れません",back+"。続く時は技術担当へ知らせてください"};
     if(c=="creation-check-failed"){
         if(r=="left-edge-uncovered")return RecalibrationSentence{"左のカメラが、合成の範囲の左の端を写していません",back};
-        return RecalibrationSentence{"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+        return RecalibrationSentence{"2 台のカメラに写る範囲の重なりが足りず、継ぎ目を作れません",back};
     }
     return std::nullopt;
 }
 
 // The sentences that only the path of the mat gives: its own codes, and the findings of the grid and of the pair on the mat alone.
-// `camera` is the camera that a `mat-grid-not-measured` finding is about (0 left, 1 right, -1 not known).
+// `camera` is the camera that a `mat-grid-not-measured` finding is about (0 left, 1 right, -1 not known). `notes` follow the words of the two
+// sides (see recalibration_text_detail::CameraWord); the default gives today's sentences.
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationMatSentence(const RecalibrationFinding& finding,
-    const a0::m2::experimental::recalibration::Display* display,int camera){
+    const a0::m2::experimental::recalibration::Display* display,int camera,const std::array<std::string_view,2>& notes={}){
     namespace d=recalibration_text_detail;
     const auto& c=finding.code;
     if(c=="mat-grid-unavailable")return RecalibrationSentence{"この画面では、マットの方眼を読めません","前の校正のまま使えます。技術担当へ知らせてください"};
-    if(c=="mat-grid-not-measured")return RecalibrationSentence{d::CameraWord(camera)+"で撮ったマットの方眼を、読めませんでした（"+d::GridPartReason(finding.reason)+"）",d::GridNextStep()};
+    if(c=="mat-grid-not-measured"){
+        const std::string_view note=camera==0 || camera==1?notes[static_cast<std::size_t>(camera)]:std::string_view{};
+        return RecalibrationSentence{d::CameraWord(camera,note)+"で撮ったマットの方眼を、読めませんでした（"+d::GridPartReason(finding.reason)+"）",d::GridNextStep()};
+    }
     if(c=="mat-pair-decode-failed")return RecalibrationSentence{"マットだけで撮った写真を読めませんでした","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-hash-mismatch")return RecalibrationSentence{"マットだけで撮った写真が、撮影の記録と一致しません","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-size-mismatch")return RecalibrationSentence{"マットだけで撮った写真の大きさが、校正が想定する大きさと違います","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
-    if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display);
-    if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display);
+    // The two warnings of the grid's reading begin with "mat-" as the stage's codes do: they are answered before those (a candidate is offered with them).
+    if(c=="mat-grid-methods-differ")
+        return RecalibrationSentence{"マットの方眼の傾きを測る 3 通りの方法の差が、ふだんより大きめでした（約 "+finding.reason+"°）",
+            "見本を見て、使うかどうかを決めてください"};
+    if(c=="mat-grid-fit-loose")
+        return RecalibrationSentence{"マットの方眼の線の読み取りが、ふだんより粗めでした（線からの離れ 約 "+finding.reason+" 画素）",
+            "見本を見て、使うかどうかを決めてください。マットが浮いていたり波打っていたりしたら、平らに置き直して、マットだけの撮影（1/2）からやり直してください"};
+    if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
+    if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
+    if(c=="paper-shift-left-out"){
+        // The paper's shift was past its line or doubtful: it was left out, and the calibration is the one of the mat alone. `reason` is the mat stage's code.
+        const std::string next="見本の継ぎ目を見て、使うかどうかを決めてください。厚い原稿を置いた時や、2 回の撮影の間にカメラかマットが動いた時に起きます。確かめるには、カメラとマットに触らずに、図面を外して、マットだけの撮影（1/2）からやり直してください";
+        if(finding.reason=="mat-paper-shift-doubtful")
+            return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを確かに決められませんでした。この分は校正に入れていません",next};
+        return RecalibrationSentence{"図面を置いて撮った写真では、右のカメラの位置が、マットだけで撮った時と合いませんでした（ずれが大きめです）。この分は校正に入れていません",next};
+    }
+    if(c=="numbering-not-confirmed"){
+        const std::string next="見本の継ぎ目を見て、使うかどうかを決めてください。確かめるには、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください";
+        // Not a want of marks: the paper's shift confirms nothing and the check of the new profile did not come out verified.
+        if(finding.reason=="not-agreed")
+            return RecalibrationSentence{"図面の写真では、2 台の位置合わせが合っていることを確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分かそれ以上ずれているかもしれません",next};
+        return RecalibrationSentence{"図面の写真に目印が足りず、2 台の位置合わせを図面で確かめられませんでした。継ぎ目が、マットの方眼の 1 マス分かそれ以上ずれているかもしれません",next};
+    }
+    if(c=="numbering-moved")
+        // The numbering of the grid was moved by whole cells on the word of the paper's content. `reason` is the larger move, in cells.
+        return RecalibrationSentence{"図面を置いて撮った写真に合わせて、2 台の位置合わせを、マットの方眼のマス目の単位で動かしました（約 "+finding.reason+" マス分）",
+            "見本の継ぎ目を見て、使うかどうかを決めてください。合っていない時は、線や文字の多い図面を 2 台の重なりにかかるように置いて、マットだけの撮影（1/2）からやり直してください"};
+    if(c=="alignment-range-narrowed"){
+        // The covers of the two cameras overlap by little: the calibration is offered with the registration's ranges held to a share (the reason, in percent).
+        return RecalibrationSentence{"2 台のカメラの重なりが狭いので、撮るたびの自動の合わせ込みは、ずれが小さい時にだけ効きます（ふだんの幅の約 "+finding.reason+" %）",
+            "見本を見て、使うかどうかを決めてください。カメラの間隔を詰めて重なりを広げ、マットだけの撮影（1/2）からやり直すと、ふだんの幅に戻ります"};
+    }
+    // Past one of the three lines of the mat path and offered all the same (the job's kTiltOverLineCode, kBottomCutOverLineCode, kRightEdgeOverLineCode).
+    // The line is called a guide ("目安") here: nothing was stopped. The next step says what to look at on the sample, then what cures it.
+    if(c=="tilt-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        // "-stopped": no candidate was made (for the reason said before this one), so there is no sample to look at.
+        const bool boundary=finding.reason=="boundary" || finding.reason=="boundary-stopped";
+        const bool stopped=finding.reason=="exceeded-stopped" || finding.reason=="boundary-stopped";
+        const auto parts=display && display->has_mat?d::TiltParts(*display,boundary?Shown::boundary:Shown::exceeded,notes):std::string{};
+        const auto line=Q(d::TiltLine(display),Unit::deg);
+        const std::string what=parts.empty()?"カメラの傾きが、マットに対して、":"マットに対する傾きが、"+parts+" で、";
+        return RecalibrationSentence{boundary?what+"目安の "+line+" の境目です（測り方の幅を入れると、内とは言えません）":what+"目安の "+line+" を超えています",
+            stopped?"やり直す前に、カメラの向きも直してください"
+                :"見本の四隅と継ぎ目を見て、使うかどうかを決めてください。気になる時は、カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+    }
+    if(c=="bottom-cut-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        std::string what="合成の範囲の下の端が、最初の校正より上で終わります";
+        if(display && display->has_mat && display->mat_lines.bottom_cut_state!=Shown::not_looked && std::isfinite(display->mat_lines.bottom_cut_mm))
+            what="合成の範囲の下の端が、最初の校正より "+Q(display->mat_lines.bottom_cut_mm/10.0,Unit::cm)+" 上で終わります（目安は "+
+                Q(display->mat_lines.lines.bottom_cut_mm/10.0,Unit::cm)+" まで）";
+        return RecalibrationSentence{what,
+            "見本の下の端に図面が入っているかを見て、使うかどうかを決めてください。下まで入れたい時は、2 台のカメラが図面の下の端まで写すように位置と向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
+    }
+    if(c=="right-edge-over-line"){
+        using registration_text_detail::Q;
+        using registration_text_detail::Unit;
+        using Shown=a0::m2::experimental::recalibration::MatLineShown;
+        std::string number;
+        if(display && display->has_mat && display->mat_lines.right_edge_state!=Shown::not_looked && std::isfinite(display->mat_lines.right_edge_mm))
+            number="（"+Q(std::abs(display->mat_lines.right_edge_mm),Unit::mm)+"。目安は "+Q(display->mat_lines.lines.right_edge_mm,Unit::mm)+" まで）";
+        return RecalibrationSentence{"合成の範囲の右の端が、マットの方眼のマスと合いません"+number,
+            "見本の右の端を見て、使うかどうかを決めてください。気になる時は、マットを平らに置き直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。続く時は技術担当へ知らせてください"};
+    }
+    if(c=="right-edge-not-confirmed"){
+        // The right edge of the range could not be measured on the grid of the mat; the calibration is offered and says so (#468). `reason` is the mat stage's code.
+        const std::string decide="見本の右の端を見て、使うかどうかを決めてください";
+        if(finding.reason=="mat-right-edge-too-few-nodes")
+            return RecalibrationSentence{"合成の範囲の右の端は、マットの方眼がそこまで写っていなかったので、確かめていません",
+                decide+"。確かめるには、マットの方眼が右のカメラに写る範囲の右の端まで届くように置いて、マットだけの撮影（1/2）からやり直してください"};
+        return RecalibrationSentence{"合成の範囲の右の端を、マットの方眼から測れませんでした。この点は確かめていません",decide};
+    }
     return std::nullopt;
 }
 
@@ -418,7 +525,13 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     const RecalibrationResultFacts* facts=nullptr,int grid_camera=-1){
     const auto& c=finding.code;
     const auto& r=finding.reason;
-    if(const auto mat=RecalibrationMatSentence(finding,facts?&facts->display:nullptr,grid_camera))return *mat;
+    // A finding that says "checked and it looked wrong" on a candidate that is offered all the same (the job turned its class to unverified, #470):
+    // what the person does next is to decide on the sample, and what cures the finding comes after that.
+    const bool offered=finding.klass==FindingClass::unverified;
+    const auto next=[&](std::string remedy){return offered?"見本の継ぎ目を見て、使うかどうかを決めてください。気になる時は、"+remedy:remedy;};
+    const std::array<std::string_view,2> notes=facts?std::array<std::string_view,2>{facts->side_notes[0],facts->side_notes[1]}:
+        std::array<std::string_view,2>{};
+    if(const auto mat=RecalibrationMatSentence(finding,facts?&facts->display:nullptr,grid_camera,notes))return *mat;
     if(facts && (facts->mat_path || facts->display.has_mat))
         if(const auto range=RecalibrationMatRangeSentence(finding))return *range;
     // Lane-level codes (before or after the computation).
@@ -432,6 +545,10 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="profile-unreadable")return {"今の校正が指すファイルを読めません","技術担当の作業が要ります"};
     if(c=="out-of-memory")return {"メモリが足りませんでした","他のアプリを閉じてから、撮り直してください。前の校正のままです"};
     if(c=="job-failed")return {"校正の計算が途中で失敗しました","撮り直してください。続く時は技術担当へ知らせてください。前の校正のままです"};
+    // The placement of the two cameras (#463): the placement changed between the two pairs or is not one that the path of one pair serves, and
+    // the condition of the placement in force could not be made. The sentences are the placement's own.
+    if(c=="placement-changed")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementChangedDraft);
+    if(c=="placement-unusable")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementUnusableDraft);
     // The computation's refusals.
     // `no-overlap` is the wide search's alone: it did not find the overlap of the two photographs. The reason is the wide search's.
     if(c=="no-overlap"){
@@ -465,31 +582,49 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="raster-too-large")return {"合成の画像が大きすぎます","間隔を少し狭めてください"};
     if(c=="raster-outside-sheet")return {"合成の範囲が、校正が想定する用紙の外に出ます","間隔を少し狭めてください"};
     if(c=="profile-invalid")return {"新しい校正を組み立てられませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
-    if(c=="reestimate-displacement")return {"新しい校正で確かめたところ、継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    if(c=="reestimate-displacement"){
+        // Offered with the number (class unverified, the path of the mat; `reason` is the displacement in pixels): the person decides on the sample (#468).
+        if(finding.klass==FindingClass::unverified){
+            std::string measured;
+            char* end=nullptr;
+            const double px=r.empty()?std::numeric_limits<double>::quiet_NaN():std::strtod(r.c_str(),&end);
+            if(std::isfinite(px) && end && *end=='\0')
+                measured="約 "+(gate?recalibration_text_detail::SeamLength(px,*gate):registration_text_detail::Q(px,registration_text_detail::Unit::px))+" の";
+            return {"新しい校正を図面の写真で確かめたところ、継ぎ目に"+measured+"ずれが残っています",
+                "見本の継ぎ目を見て、使うかどうかを決めてください。撮影のたびに、写真から位置を合わせ直します"};
+        }
+        return {"新しい校正で確かめたところ、継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    }
     if(c=="reestimate-not-verified"){
         if(finding.klass==FindingClass::unverified)return {"新しい校正での確かめが、確かな値になりませんでした","紙を替えて撮り直すと確かめられます"};
         return {"新しい校正で確かめたところ、位置が範囲の外になりました","撮り直してください"};
     }
-    // The check on the new profile found a sign that the placement does not fit (not only too few marks): the calibration is not offered.
+    // The check on the new profile found the place of the right camera outside the range of the automatic alignment, on a candidate that the path of
+    // the mat kept: what was measured, not a check that could not be made.
+    if(c=="reestimate-out-of-range")
+        return {"新しい校正を図面の写真で確かめたところ、右のカメラの位置が、自動の合わせ込みの範囲の外に大きく外れていました",
+            next("カメラとマットに触らずに、図面を外して、マットだけの撮影（1/2）からやり直してください")};
+    // The check on the new profile found a sign that the placement does not fit (not only too few marks).
     if(c=="reestimate-doubtful"){
         const auto s=RecalibrationDoubtfulReasonSentence(r);
-        return {"新しい校正で確かめたところ、合っていない疑いが見つかりました（"+s.reason+"）",s.remedy};
+        return {"新しい校正で確かめたところ、合っていない疑いが見つかりました（"+s.reason+"）",next(s.remedy)};
     }
     if(c=="stopped")return {"中止しました","何も書いていません。前の校正のままです"};
     // The sample and its gate. The first group is "too little to measure": nothing was found wrong. The second is a sign that it does not fit.
-    // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. It is not offered.
-    if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました","技術担当へ知らせてください"};
+    // The setting that measures the seam is inconsistent: a fault of the check, not of the paper. With a candidate it is offered with a warning
+    // (FoundWrongPolicy::offer_with_warning; `next` then says to decide on the sample), and refused under FoundWrongPolicy::reject.
+    if(c=="gate-undetermined")return {"継ぎ目のずれを測る設定に食い違いがありました",next("技術担当へ知らせてください")};
     if(c=="gate-nothing-measured")return {"継ぎ目の上に測れる所が無く、継ぎ目のずれを確かめられませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-content-unmeasured")return {"継ぎ目の上の文字や線の多くを測れず、継ぎ目のずれを確かめきれませんでした","継ぎ目の線の上に文字や線が多い紙で撮り直すと確かめられます"};
     if(c=="gate-dx-unmeasured")return {"継ぎ目の左右のずれを測れる線（縦線）が無く、確かめきれませんでした","縦線や文字がある紙で撮り直すと確かめられます"};
     if(c=="gate-placement-unverified")return {"左右の写真の位置が合っているかを、模様では確かめきれませんでした","模様の多い紙で撮り直すと確かめられます"};
-    // The check did not work (the reason is the time budget's or the stage's): it is not offered. A time-out is cured by taking the pictures again
+    // The check did not work (the reason is the time budget's or the stage's): it is offered with a warning or refused, as the policy says. A time-out is cured by taking the pictures again
     // (the "撮り直す" button of the result screen); when it keeps happening, the cause is on the machine's side.
     if(c=="gate-not-run"){
-        if(r=="time-budget")return {"継ぎ目のずれの確かめが時間内に終わりませんでした","「撮り直す」を押して、もう一度撮ってください。続けて起きる時は技術担当へ知らせてください"};
-        return {"継ぎ目のずれの確かめの処理が止まりました","技術担当へ知らせてください"};
+        if(r=="time-budget")return {"継ぎ目のずれの確かめが時間内に終わりませんでした",next("「撮り直す」を押して、もう一度撮ってください。続けて起きる時は技術担当へ知らせてください")};
+        return {"継ぎ目のずれの確かめの処理が止まりました",next("技術担当へ知らせてください")};
     }
-    if(c=="gate-fail")return {"継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    if(c=="gate-fail")return {"継ぎ目のずれが基準を超えました",next("紙を替えて撮り直してください")};
     // The seam is over the line of the gate, and the estimates that decide where the cameras are held (both were verified). Nothing is claimed
     // about the line being met: the sentence gives the line and the largest value that was measured, and leaves the decision to the person.
     if(c==kGateLineNotMetCode){
@@ -506,18 +641,19 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
         return {"継ぎ目の上に、ずれが細かいずれの線"+recalibration_text_detail::LineInBrackets(gate)+"の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません"+measured,
             "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください"};
     }
-    // The same finding when the position's checks do not both hold: it is not offered.
-    if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした","撮り直してください"};
-    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）","撮り直してください"};
-    if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です","技術担当へ知らせてください"};
-    if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました","技術担当へ知らせてください"};
+    // The same finding when the position's checks do not both hold: offered with a warning or refused, as the policy says.
+    if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした",next("撮り直してください")};
+    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）",next("撮り直してください")};
+    if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です",next("技術担当へ知らせてください")};
+    if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました",next("技術担当へ知らせてください")};
     if(c=="sample-estimate-undetermined")return {"見本の合成で、位置の推定が確かになりませんでした","紙を替えて撮り直すと確かめられます"};
     if(c=="sample-estimate-doubtful"){
         const auto s=RecalibrationDoubtfulReasonSentence(r);
         // The gate may have passed: the line of the seam says "within the line" beside this sentence, so it says that this does not save it.
+        if(offered)return {"見本の合成で、位置の推定に食い違いの印が見つかりました（"+s.reason+"）。継ぎ目のずれが基準内でも、位置が合っていないかもしれません",next(s.remedy)};
         return {"見本の合成で、位置の推定に食い違いの印が見つかりました（"+s.reason+"）。継ぎ目のずれが基準内でも、この校正は使えません",s.remedy};
     }
-    if(c=="sample-estimate-out-of-envelope")return {"見本の合成で、位置が範囲の外になりました","撮り直してください"};
+    if(c=="sample-estimate-out-of-envelope")return {"見本の合成で、位置が範囲の外になりました",next("撮り直してください")};
     if(c=="sample-skipped")return {"見本を合成できませんでした（今の条件に合いません）","撮り直してください。続く時は技術担当へ知らせてください"};
     if(c=="sample-failed")return {"見本の合成に失敗しました（時間かメモリが足りなかった可能性があります）","撮り直してください"};
     return {"理由を特定できませんでした","撮り直してください"};
@@ -602,6 +738,15 @@ inline std::string RasterLine(const a0::m2::experimental::recalibration::Display
     if(!moved.empty())text+="（"+moved+"）";
     return text;
 }
+// What the range that follows the cameras lost to stay inside the sheet of the calibration (#468): said in mm, because that part is not in the composite.
+inline std::string SheetCutLine(const a0::m2::experimental::recalibration::Display& d){
+    if(!d.has_new)return {};
+    std::string parts;
+    if(Present(d.sheet_cut_right_mm))parts+="右の"+Approx(d.sheet_cut_right_mm,Unit::mm);
+    if(Present(d.sheet_cut_bottom_mm))parts+=std::string(parts.empty()?"":"、")+"下の"+Approx(d.sheet_cut_bottom_mm,Unit::mm);
+    if(parts.empty())return {};
+    return "合成の範囲は、校正が持っている用紙の端までにしました（カメラはその外も写していますが、"+parts+" は合成に入りません）";
+}
 inline std::string GateLine(const RecalibrationGateFacts& g){
     using S=a0::m2::experimental::registration_gate::GateState;
     if(!g.known)return "継ぎ目のずれ: 見本を合成できなかったため、確かめていません";
@@ -643,11 +788,19 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(d.has_overlap)add("重なりの幅: いちばん狭い行で"+Approx(d.narrowest_overlap_mm,Unit::mm));
     add(SeamLine(d));
     add(RasterLine(d));
+    add(SheetCutLine(d));
+    if(facts.drawing_start_left_trim_mm)
+        add(std::string(rig_layout_text::kDrawingStartLeftTrimHeadDraft)+Approx(*facts.drawing_start_left_trim_mm,Unit::mm)+
+            std::string(rig_layout_text::kDrawingStartLeftTrimTailDraft));
     if(d.has_edge_distance)
         add("継ぎ目から写真の端まで: A は幅の "+Q(d.edge_share_a*100.0,Unit::percent)+"、B は幅の "+Q(d.edge_share_b*100.0,Unit::percent)+
             "（端に近いほど、レンズの校正が確かでない所です）");
     add(GateLine(facts.gate));
-    if(facts.creation_checked)add("範囲の検査: 通りました（撮るたびの自動の合わせ込みが、今の範囲で効きます）");
+    if(facts.creation_checked){
+        if(facts.alignment_range_percent<100)
+            add("範囲の検査: 幅を狭めて通りました（撮るたびの自動の合わせ込みは、ふだんの幅の約 "+std::to_string(facts.alignment_range_percent)+" % の中で効きます）");
+        else add("範囲の検査: 通りました（撮るたびの自動の合わせ込みが、今の範囲で効きます）");
+    }
     return lines;
 }
 
@@ -714,6 +867,8 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(reason=="not-usable")return "この校正は使えない結果です。前の校正のままです";
     if(reason=="not-acknowledged")return "確かめられていない校正です。警告を見たうえで使うと決めた時だけ更新できます。前の校正のままです";
     if(reason=="readback-failed")return "書いた後の確認で、新しい校正が有効になっていませんでした。技術担当へ知らせてください";
+    // The placement of the two cameras is not the one that the candidate was made for (#463).
+    if(reason=="placement-changed")return std::string(rig_layout_text::kPlacementChangedDraft);
     return "書けませんでした。前の校正のまま使います。続く時は技術担当へ知らせてください";
 }
 
@@ -922,10 +1077,17 @@ struct RecalibrationRow {
 }
 [[nodiscard]] inline std::string RecalibrationEntryHandsOffText(){return "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。";}
 [[nodiscard]] inline std::string RecalibrationEntryLevelText(){return RecalibrationLevelStaleText()+"。";}
+// The row of the entrance when the placement in force has no condition that can draw it (draft wording, rig_layout_text.hpp).
+[[nodiscard]] inline std::string RecalibrationEntryUncoveredText(){return std::string(rig_layout_text::kEntryPlacementUncoveredDraft);}
 // The position that was set by hand is dropped when the calibration is used. Proposal.
 [[nodiscard]] inline std::string RecalibrationHandResetText(){return "手で直した位置は、この校正を使うと消え、校正の位置からになります。";}
 // The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.
 [[nodiscard]] inline std::string RecalibrationNoConditionWarningText(){return RecalibrationPressRefusalText("noCondition").value_or(std::string{})+"。";}
+// On the result of a calibration whose revision is the first one of the new record format (#464 H-4): the revision of this placement and
+// turns is written as v4 and no v4 is in the chain yet, and an older application cannot read a v4 revision. A warning row only: it asks for
+// nothing, stops nothing and adds no press; the choices of the result are as they are without it. The sentence is a draft
+// (rig_layout_text.hpp kFirstNewFormatRevisionDraft).
+[[nodiscard]] inline std::string RecalibrationFirstNewFormatRevisionWarningText(){return std::string(rig_layout_text::kFirstNewFormatRevisionDraft)+"。";}
 // The head rows of the stages of the two shots. Proposals.
 [[nodiscard]] inline std::string RecalibrationMatShotGuideText(){
     return "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。";
@@ -1067,6 +1229,7 @@ struct RecalibrationRow {
     add(K::text,RecalibrationUnusableNoteText());
     add(K::warning,RecalibrationUncheckedChoiceWarningText());
     add(K::warning,RecalibrationNoUndoText());
+    add(K::warning,RecalibrationFirstNewFormatRevisionWarningText());
     add(K::notice,RecalibrationAbortedText());
     add(K::notice,RecalibrationQuitText());
     add(K::warning,RecalibrationShotFailedText());

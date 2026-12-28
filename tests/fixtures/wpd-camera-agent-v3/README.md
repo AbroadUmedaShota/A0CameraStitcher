@@ -63,7 +63,7 @@
 - `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
 - `capture.rows` は、撮影の途中の進みの行、設定の警告の行、ライブの場所を言う行（`liveStarting`・`liveIdle`・`drawingSwap`。下の「ライブの場所を言う行」）。止めが読めない時の行は書かない（`state-holds-unreadable`）
 - `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）。フォーカスを組み込んだ Agent では、映像からの推定が頼まれている・走っている間も「前の操作が終わるまで待ってください」で断る（見本はどれも推定が頼まれていない形なので、この文を持つ見本は無い）
-- 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
+- 止めの文: `powerCycle` は、同じ台の `cardCheck` が並んでいない時は電源だけの版（`入れ直した`）で、カードの手順は出さない（#466。カードの写真は元の画像にならないため）。同じ台の `cardCheck` の記録がある時（`state-hold-same-camera`）と `registrationChanged` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。この Agent の撮影で結果を確かめた台の `powerCycle` も電源だけの版。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
 
 段 2 のセッションの文: ライブが止まっている時の `StopLive` は「ライブは止まっています」、`StepPosition` は「ライブが動いている時だけ、位置を動かせます」、合成の条件が読めない時の `StepPosition` は「固定の合成条件を読めていないので、位置を動かせません」（`state-capture-no-condition`）。
 
@@ -166,7 +166,7 @@
   - `refuse-*-calibrating` と `refuse-capture-running-recal-leave`（14 本）: 校正の間の別の押下の断り。`state` と突き合わせる表で、Agent の試験（T5）が持つ
   - state と突き合わせる `invalid-cal-*` 7 種（`capture-allowed-code`・`capture-allowed-in-guide`・`capturing-mat-wrong-purpose`・`choice-press-mismatch`・`failed-shot-choices`・`holds-listed-unreadable`・`purpose-none-while-running`）: 答えだけでは決まらない。Agent の試験（T4・T5）が持つ。なお `invalid-cal-result-choices` は答えの中で決まるので、写した（設計メモの 8 種の内に数えてあったのは誤り）
 - 後から写した物: `refuse-recal-open-busy`（校正がもう開いている時の `open`）は、desk の符号の表が文書と同じ `seenSerialChanged` になった後に `calibration-refuse-seen-serial-changed-open` にした（`requestId` と `pressId` は v4 のまま）
-- 写しで直した物: `calibration-state-idle-mat-failed` の失敗した撮影の行は、v4 の見本では `notice`、v3 の文書（`calibration.rows` の `warning` 行）と Agent の desk では `warning`。見本と共有の文の表（`RecalibrationFixedRows`）を `warning` にした。見本には、Agent が 1 行目の次に足す理由の行（`capture_stage_text.hpp` の `DescribeResult(NoPhotograph)` の文「撮影できませんでした。もう一度撮影してください」、同じく `warning`）も足した。マットの撮影でシャッターを送った後に原画像が確かめられなかった場面の文。文は新しく作っていない
+- 写しで直した物: `calibration-state-idle-mat-failed` の失敗した撮影の行は、v4 の見本では `notice`、v3 の文書（`calibration.rows` の `warning` 行）と Agent の desk では `warning`。見本と共有の文の表（`RecalibrationFixedRows`）を `warning` にした。見本には、Agent が 1 行目の次に足す理由の行（`capture_stage_text.hpp` の `DescribeResult(NoPhotograph)` の文、同じく `warning`）も足した。マットの撮影でシャッターを送った後に原画像が確かめられなかった場面の文。文は新しく作っていない。#466 で文が「撮影できませんでした。原因は分かっていません。次の順に確かめてから、校正の画面に戻って、もう一度撮影してください。①カメラの電源と USB ②［両方AF］でピントを合わせる」に変わった（校正の撮影の文は、［撮影］の代わりに「校正の画面に戻って、もう一度撮影してください」と言う。`AdaptRowsToCalibrationShotDraft`。2026-12-28 に所有者が承認した文）
 - 新しく足した物（v4 に無い）: 読みの頼みに欄を足した断り、`action` が無い・文字列でない押下、書式の違う `pressId`、同じ `pressId` の使い回し、組み込んでいない Agent の `UnknownPress`
 
 ## AF 枠の移動（任意。#351、#426）
@@ -443,3 +443,38 @@
 
 - 要求は `sends-ended.request.json` の 1 つだけ。値は作り物
 - 一度真になった答えは偽に戻らない
+
+## 2 台の並び（左右の入れ替え。任意。#463）
+
+読みの操作 `rigLayout` と、押下 `SwapSides`・`TurnCamera`・`TurnBoth` の見本。`rigLayout` の答えは、画面の左と右にどの本体（alias）があるか、それぞれの 90° の回数（`quarterTurns` 0〜3）、見出し（「左: 」「右: 」＋alias）、その並びで校正したか（`calibrated`）、校正していない時の帯の文（`line`）、前の並びの記録が読めなかった時の文（`recordNote`）、入れ替えと回転を今押せるか（`swapSides`・`turn`。`allowed` が偽の時だけ `reason` が空でない）。読みはカメラへ何も送らず、何も変えない。押下は、画面で見た答えの `rigLayoutSerial` を名指す。`TurnCamera` は `cameraAlias` と `direction`、`TurnBoth` は `direction` も名指す（`clockwise`・`counterclockwise`）。
+
+`index.json` の `cases` には入れず（数と固定の表は変えない）、一覧と表は別のファイル `rig-layout-index.json` に置く（`operations`・`presses`・`turnDirections`・`pressCodes`・`cases`）。名は `rig-layout`・`swap-sides`・`turn-camera`・`turn-both` で始める。事例の `kind` は `accept`（読み手が受ける）・`refuse`（断り）・`invalid`（答えの中で決まる決まりを 1 つ破った答え。読み手が違反にする。`why` に破った決まり）。`rigLayoutOffered` が偽の事例は、この部品を組み込んでいない Agent の答え。`turnOffered` は回転の押下を受ける Agent の答えか（回転は段 2 から受ける。古い Agent は回転を受けず、`UnknownPress` で断る）。C++ の codec の試験（`wpd_camera_agent_rig_layout_protocol_tests.cpp`）と C# の codec の試験（`WpdCameraAgentProtocolV3Tests.RigLayout.cs`）が、このファイルを同じように読み、`rig-layout-index.json` に無いファイルが同じ頭で置かれていないかも確かめる。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `rig-layout` | 1 | 受け入れ。B が左・A が右、どちらも 0 回、校正していない（`line` は承認済みの文 1）、回転は出さない（`turn` は null）。`rigLayoutSerial` 3 |
+| `rig-layout-calibrated` | 1 | 受け入れ。A が左・B が右で校正済み（`line` は空）。記録が読めなかった文あり、入れ替えと回転は今は押せない（理由は承認済みの文 4） |
+| `rig-layout-turned` | 1 | 受け入れ。B が左・A が右、どちらも 3 回。番号は上限の 2,147,483,647 |
+| `rig-layout-opposite` | 1 | 受け入れ。B が左で 1 回・A が右で 3 回（2 台が反対の向き）、校正していない（`line` は承認済みの文 1）。`rigLayoutSerial` 5 |
+| `rig-layout-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `rig-layout-extra-field` | 1 | 頼みに欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `rig-layout-invalid-*` | 11 | 同じ本体が両側にある・見出しが反対の側を言う・回数が 4・押せるのに理由がある・押せないのに理由が無い・hello に無い本体・帯の文が alias を書く・校正済みなのに帯の文がある・校正していないのに帯の文が無い・番号が 0・欄が欠ける |
+| `swap-sides-press` | 1 | 受け入れ。見た番号 3 |
+| `swap-sides-press-unsupported` | 1 | 組み込んでいない Agent の `UnknownPress` |
+| `swap-sides-refuse-capture-running`・`-seen-serial-changed`・`-settings-write-hold` | 3 | `PressNotAllowed`。符号は 3 つだけ（新しい符号は足さない。断りの文の表は 17 のまま） |
+| `swap-sides-refuse-unexpected-field-extra`・`-missing-serial` | 2 | 欄が余る・番号が無い時の `UnexpectedField` |
+| `swap-sides-refuse-invalid-field-type-serial`・`-serial-zero` | 2 | 番号が数でない・0 の時の `InvalidFieldType` |
+| `turn-camera-press`・`turn-both-press` | 2 | 受け入れ（回転を受ける Agent の答え。段 2 から） |
+| `turn-camera-press-unsupported`・`turn-both-press-unsupported` | 2 | 古い Agent（段 1 まで）の `UnknownPress`（画面は「未対応」として扱う） |
+| `turn-camera-refuse-unknown-direction`・`turn-both-refuse-unknown-direction` | 2 | 向きの名前が違う時の `UnknownDirection` |
+| `turn-camera-refuse-unknown-camera-alias` | 1 | hello に無い本体の `UnknownCameraAlias` |
+| `turn-both-refuse-unexpected-field-camera-alias`・`turn-camera-refuse-unexpected-field-missing-direction` | 2 | 両方を回す押下に本体を書いた・向きが無い時の `UnexpectedField` |
+| `turn-camera-refuse-capture-running` | 1 | `PressNotAllowed`（`captureRunning`） |
+| `turn-camera-refuse-seen-serial-changed`・`turn-both-refuse-settings-write-hold` | 2 | `PressNotAllowed`（`seenSerialChanged`・`settingsWriteHold`）。入れ替えと同じ 3 つの符号 |
+
+合わせて 38 事例（頼みと答えで 76 本）と `rig-layout-index.json`。
+
+- 値は全部作り物。本体は CAM-A・CAM-B だけ。押下の `pressId` は同じ 2 桁のくり返し
+- 文は承認済みの文（`rig_layout_text.hpp` の文 1・4・5）を字のとおりに写した。帯と理由の文は alias を書かない（表示の文の決まり）。見出しだけが alias を持つ
+- 押下の答えは押下の頼みの欄をくり返すだけで、新しい並びは `rigLayout` を読み直して知る
+- 実機で動かした答えは写していない

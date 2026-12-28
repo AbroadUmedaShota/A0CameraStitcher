@@ -30,6 +30,13 @@
 //    as without the refused presses; the close of a capture and the start that follows it are not refused.
 //    The wait is not "the cameras are open": while it holds, stage 1 has closed its session, and LiveSessionsClosed (what v3 reads as "closed") is
 //    true with no camera work under way, equal to the row of StartLive when nothing waits, and never true while a worker, starter or close is on.
+//  - the capture that borrows the open sessions (#426, ADR-0044), on a session of cameras that carry the hand-over word and run the
+//    product's hold step in their workers: the hold is answered only when every worker parked with Live View on, and then no frame is
+//    asked for; each parked session is lent once and given back; the end of the loan is the close of before, with one end for each
+//    worker and no frame in between; a worker is never ended while its session is lent; a worker that does not park within three
+//    seconds, or Live View found off at the frame boundary, takes the close of before in the same press; a hold can be withdrawn or
+//    aborted, and the next start is taken; Live that ends by itself during the hold is waited for and nothing is closed by the capture;
+//    and a session of cameras without the word never holds.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 //
 // The host (the fake world, the stand-in encoder, the settings folders, the exchanges) is tests/agent_stage2_harness.hpp, shared with the
@@ -38,6 +45,8 @@
 
 #include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
+#include "a0/phase0/experimental/wpd_product_live_loan.hpp"
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 
 namespace {
 // ---------------------------------------------------------------------------------------------------------------------
@@ -138,6 +147,75 @@ void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
     if (view->runtime) view->runtime->EndCapture();
 }
 
+// The condition is read and C is decided not to be drawn at the size of the frames (the two cameras' frames are of different sizes, so the plan is
+// refused): the pair can still be frozen, as in the development window. The view carries the condition and the size and overlap that the window's
+// own function (TakeLivePairPass) gives the same pair; it has no drawn plan, no grant and no runtime, so the capture begins nothing on the position
+// machine and ends nothing on it. When the frames are of one size again C is drawn and the freeze is the one of a drawn picture.
+void FreezesThePairWhenTheConditionDrawsNoPicture(const fs::path& folder) {
+    ClearLog();
+    constexpr UINT kOtherWidth = kFrameWidth / 2, kOtherHeight = kFrameHeight / 2;
+    {
+        std::lock_guard lock(world.mutex);
+        world.b = TexturedPixels(2);
+        world.b.width = kOtherWidth;
+        world.b.height = kOtherHeight;
+        world.b.bytes.resize(static_cast<std::size_t>(kOtherWidth) * kOtherHeight * 4);
+    }
+    Agent agent(Boundaries(folder));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return agent.session.CompositeUndrawableByCondition(); }, 20000));
+    CHECK(!CompositeFrame(agent).has_value());
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 20000));
+    // The geometry that the window's merge loop gives a pair capture of the same frames and condition.
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    CHECK(source.loaded_v3.has_value());
+    m2::MountOrientation mount = m2::MountOrientation::normal;
+    if (const auto read = LoadMountOrientationSettings(folder / kMountOrientationSettingsName)) mount = *read;
+    const auto drawing = WindowDrawingOf(source, ReadWindowRig(folder, kHash, {}), mount);
+    LiveFramePixels frame_a{kFrameWidth, kFrameHeight, {}}, frame_b{kOtherWidth, kOtherHeight, {}};
+    {
+        std::lock_guard lock(world.mutex);
+        frame_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+        frame_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+    }
+    LiveCompositeChoice selection;
+    const auto pass = TakeLivePairPass(selection, source, drawing.arrangement, frame_a, frame_b, nullptr);
+    CHECK(pass.mode == PreviewCMode::unavailable);
+    const auto serial = State(agent).placement.serial;
+    auto view = agent.session.FreezeStillView(serial);
+    CHECK(view.has_value());
+    if (view) {
+        CHECK(view->condition.Read() && view->present[0] && view->present[1] && view->ids[0] != view->ids[1]);
+        CHECK(!view->drawn && !view->grant && !view->runtime && view->unentered_presses == 0);
+        CHECK(view->no_picture.has_value());
+        if (view->no_picture) {
+            CHECK(view->no_picture->capture_width == pass.capture_width && view->no_picture->capture_height == pass.capture_height &&
+                view->no_picture->overlap == pass.OverlapFor(0));
+        }
+    }
+    // Nothing of the position machine was begun: the same freeze is given again, and the position is where it was.
+    const auto again = agent.session.FreezeStillView(serial);
+    CHECK(again.has_value() && again->no_picture.has_value() && !again->grant);
+    CHECK(State(agent).placement.serial == serial);
+    // The frames are of one size again: C is drawn, and the freeze is the one of a drawn picture (a grant, the drawn plan, the runtime).
+    {
+        std::lock_guard lock(world.mutex);
+        world.b = TexturedPixels(2);
+    }
+    std::optional<WpdAgentV2CompositeFramePayload> picture;
+    CHECK(PumpUntil(agent, [&] {
+        picture = CompositeFrame(agent);
+        return picture && !agent.session.CompositeUndrawableByCondition() && picture->placement_serial == State(agent).placement.serial;
+    }, 20000));
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 20000));
+    if (picture) {
+        auto drawn = agent.session.FreezeStillView(picture->placement_serial);
+        CHECK(drawn && drawn->grant && drawn->drawn && drawn->runtime && !drawn->no_picture);
+        if (drawn && drawn->runtime) drawn->runtime->EndCapture();
+    }
+    StopAndWait(agent);
+}
+
 void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
     for (const bool rotated : {false, true}) {
         for (const bool synthetic : {false, true}) {
@@ -172,6 +250,71 @@ void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
             Expect(LogHas("C agent_condition result=read condition_tag="), "the condition read line: " + label);
         }
     }
+}
+
+// The cameras named in the line of the live position, through the session (#463 L1): the session gives the runtime the placement of the
+// condition it read (LiveRuntimeSetup::rig_placement), and with today's placement, normal or turned by 180 degrees, the line names CAM-A as the
+// reference and CAM-B as the target, as it always has. (Camera B on the left needs a provisional condition, which this host does not make: the
+// line of that placement is fixed by the runtime's tests.)
+void PlacementLineNamesTheCameras(const fs::path& folder, const fs::path& rotated_folder) {
+    for (const bool rotated : {false, true}) {
+        ClearLog();
+        const std::string label = rotated ? "rotated" : "normal";
+        Agent agent(Boundaries(rotated ? rotated_folder : folder));
+        Expect(StartAndDraw(agent).has_value(), "picture: " + label);
+        const auto condition = agent.session.ConditionInForce();
+        Expect(condition && condition->Read() && m2::AliasAt(condition->rig.placement, m2::RigSide::left) == "CAM-A", "today's placement is read: " + label);
+        const std::string head = "C live_placement serial=";
+        Expect(PumpUntil(agent, [&] { return LogHas(head); }, 10000), "the line of the live position is written: " + label);
+        std::string line;
+        for (const auto& logged : LogCopy()) {
+            if (logged.find(head) != std::string::npos) {
+                line = logged;
+                break;
+            }
+        }
+        Expect(line.find(" drawn=1 reference_camera=CAM-A target_camera=CAM-B ") != std::string::npos, "CAM-A is the reference: " + line);
+        Expect(line.find(" drawn=1 " + LivePlacementCameraFields() + " ") != std::string::npos, "the names of before: " + label);
+        StopAndWait(agent);
+    }
+}
+
+// The words of the level and of the hand step on a placement that no condition covers (#463 L2): no composite is drawn, and the words still
+// say the sides of the placement in force and not the registered place (1 台目 / 2 台目). With camera B on the left, CAM-A is the right one and
+// the picture that a step moves is the right side's. The condition's own placement again says the words of the condition.
+void PositionWordsOfAnUncoveredPlacement(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto today = agent.session.RigView();
+    CHECK(today.calibrated && !today.uncovered);
+    auto state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
+    // This host makes no provisional condition: camera B on the left is a placement that no condition covers.
+    (void)agent.session.ChangeRigLayout(m2::SwapSides(today.placement));
+    const auto uncovered = agent.session.ConditionInForce();
+    CHECK(uncovered && uncovered->code == AgentConditionCode::layout_uncovered && agent.session.RigView().uncovered);
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].alias == "CAM-A" && state.level[0].position == "右側のカメラ" &&
+        state.level[1].alias == "CAM-B" && state.level[1].position == "左側のカメラ");
+    CHECK(state.step_cameras.size() == 1 && state.step_cameras[0].alias == "CAM-B" && state.step_cameras[0].text == "右側の映像");
+    for (const auto& entry : state.level) CHECK(entry.position.find("台目") == std::string::npos && entry.position.find("CAM-") == std::string::npos);
+    // The cameras run on: nothing of the change was sent to them.
+    CHECK(state.cameras.size() == 2 && state.cameras[0].state != WpdAgentCameraState::Failed && state.cameras[1].state != WpdAgentCameraState::Failed);
+    // Back to the condition's own placement: the words of the condition.
+    (void)agent.session.ChangeRigLayout(today.placement);
+    const auto back = agent.session.ConditionInForce();
+    CHECK(back && back->Read());
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
+    StopAndWait(agent);
+    // After Live stops, a placement changed again says its sides without a session (the order of the placement now, as before #463 L2).
+    (void)agent.session.ChangeRigLayout(m2::SwapSides(today.placement));
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "右側のカメラ" && state.level[1].position == "左側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
 }
 
 void PlacementGoesOn(const fs::path& folder) {
@@ -279,6 +422,17 @@ void ConditionRefused() {
         const auto text = AgentConditionText(entry.code);
         Expect(entry.code == AgentConditionCode::read ? text.empty() : IsWpdAgentV2NonEmptyText(text), "allowed sentence: " + std::string(entry.log_code));
     }
+}
+
+// A condition v3 decides the mount (#463): the mount file of the settings folder is read only when there is no condition, so a mount file that
+// cannot be read does not stop a condition that can be read, and the condition's own count is what is drawn.
+void ConditionDoesNotNeedTheMountFile() {
+    const auto root = MakeSettings("mount-file-with-condition", false, kRegion);
+    WriteAll(root / kMountOrientationSettingsName, "{\"schema\":1}");
+    const auto read = ReadAgentCondition(root, kHash);
+    CHECK(read.code == AgentConditionCode::read && read.Read() && read.mount == m2::MountOrientation::normal);
+    CHECK(read.rig.placement == m2::RigPlacement{} && !read.rig.provisional && read.rig.drawing_sha256 == read.sha256);
+    RemoveAll(root);
 }
 
 // The log line form: no SHA-256 in full, the tag of eight digits.
@@ -1335,7 +1489,8 @@ void EstimatePressedAgainWhileItRuns(const fs::path& live_folder) {
     CHECK(PumpUntil(agent, [&] { return RowText(State(agent), "placementNote") == "自動合成中です…"; }, 5000));
     CHECK(agent.session.AskEstimate(2));
     CHECK(LogHas("C ui_live_estimate_requested=1 result=busy quality_accepted=0"));
-    CHECK(HandNotice(State(agent)) == "<none>");
+    // #467: a press made while the estimate runs is told (it was swallowed before), with the sentence of the busy answer.
+    CHECK(HandNotice(State(agent)) == LiveEstimateRefusedText(LiveAskResult::busy));
     script->held = false;
     CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
     CHECK(StaysAt(agent, *script, 2));
@@ -1413,6 +1568,8 @@ void EstimateDuringAPairCapture(const fs::path& live_folder) {
     CHECK(still && still->grant && still->grant->serial == 2 && still->grant->source == LivePlacementSource::auto_start &&
         SameMappingBits(still->grant->mapping, ScriptedMapping(base, 1)));
     CHECK(LogHas(" serial=2 source=auto-start dropped_pending=0 dropped_estimate=1 quality_accepted=0"));
+    // #467: the diagnostic lines of the press and of the estimate that the shot dropped (words only).
+    CHECK(LogHas("live_estimate_press result=accepted") && LogHas("live_estimate_dropped reason=capture"));
     script->held = false;
     CHECK(PumpUntil(agent, [&] { return LogHas("C live_registration job=full reason=button accept=discarded-stale"); }, 10000));
     auto view = agent.session.PlacementView();
@@ -1580,7 +1737,8 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     const auto serial = runtime->Status().placement.serial;
     CHECK(serial >= 1);
     auto press = AgentHandEstimatePress(lane, serial, serial, drawn);
-    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::busy && lane.notice.empty());
+    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::busy &&
+        lane.notice == LiveEstimateRefusedText(LiveAskResult::busy));
     CHECK(!AgentHandEstimatePress(lane, serial + 1, serial, drawn) && lane.notice == LiveHandSeenSerialStaleText() &&
         logged("C ui_live_estimate_requested=1 refused=seen-serial-ahead seen_serial=" + std::to_string(serial + 1) + " "));
     lane.NoteNonHandPlacementChange(serial);
@@ -1799,6 +1957,31 @@ void PositionWordsFromTheProfile(const fs::path& folder) {
     CHECK(!top_bottom.has_value());
     CHECK(WpdAgentV2PositionWord("CAM-A", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Camera) == "1 台目のカメラ");
     CHECK(WpdAgentV2PositionWord("CAM-B", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Video) == "2 台目の映像");
+    // #304 LOW: AgentCondition::profile_without_sides (layout_uncovered under a profile with no sides) is set only for a condition whose profile was
+    // read, and a condition is read only with a profile that puts the cameras side by side: the binding refuses every other order
+    // (BindParsed in fixed_composite_condition_v3.cpp), as the tool's writer does. So today the flag is never true and the words for the
+    // placement of such a rig (ConditionOrder in the stage 2 session) cannot be reached. This check holds that fact: it fails when a profile
+    // with the cameras one above the other is accepted, and the words and the flag must then be written and tested for it.
+    {
+        std::string vertical_profile = ReadAll(profile_path);
+        const std::string left_right = "CAM-A-left-CAM-B-right";
+        const auto at = vertical_profile.find(left_right);
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos && read.source.loaded_v3) {
+            vertical_profile.replace(at, left_right.size(), "CAM-A-top-CAM-B-bottom");
+            auto vertical = read.source.loaded_v3->condition;
+            vertical.source.profile_file_sha256 = kHash(std::vector<unsigned char>(vertical_profile.begin(), vertical_profile.end()));
+            vertical.source.profile_fingerprint_sha256 = a0::m2::RigProfileV2::Parse(vertical_profile).FingerprintSha256();
+            bool refused = false;
+            try {
+                (void)a0::m2::experimental::BindFixedCompositeProfileV3(vertical, vertical_profile, kHash);
+            } catch (const std::exception&) {
+                refused = true;
+            }
+            CHECK(refused);
+            CHECK(!read.profile_without_sides && read.camera_order.has_value());
+        }
+    }
     // A condition that is not read has no order.
     const auto empty = NewFolder("no-order");
     CHECK(!ReadAgentCondition(empty, kHash).camera_order.has_value());
@@ -2203,6 +2386,8 @@ void Sources(const fs::path& root) {
     CHECK(Count(session_source, "setup.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1 &&
         Count(session_source, "setup.mapping_check=MakeLiveMappingChecker(loaded,cover_gate_);") == 1 &&
         Count(session_source, "setup.estimate_connected=EstimateConnected();") == 1);
+    // The names of the cameras in the line of the live position come from the placement of the condition read (#463 L1), set once and nowhere else.
+    CHECK(Count(session_source, "setup.rig_placement=condition_->rig.placement;") == 1 && Count(session_source, "rig_placement=") == 1);
     // The composite lane connects the estimate the way every host does (live_registration_runtime.hpp, live_composite_frame.hpp), and only with an
     // entrance; the session gives it the entrance only in a session that can ask for one.
     const auto composite_source = Source(root, lanes[1]);
@@ -2244,8 +2429,9 @@ void Sources(const fs::path& root) {
         const auto begins = session_source.find("AgentHandSessionBegins(");
         CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < copy_after && copy_after < begins && begins != std::string::npos);
     }
-    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once.
-    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 1);
+    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once. The one other
+    // caller is the change of the placement (#463), which begins the lanes again as a start does.
+    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 2);
     {
         const auto call = session_source.find("BeginLanesOrThrow();");
         const auto opened = session_source.rfind("try{", call);
@@ -2317,6 +2503,405 @@ void Sources(const fs::path& root) {
 }
 
 
+// ---------------------------------------------------------------------------------------------------------------------
+// #426 (ADR-0044): the hold and the loan of the open sessions, on the real stage 2 session. The cameras of these scenes carry the
+// hand-over word as the focus cameras of the product do, and their workers run the same hold step (ProductLiveLoanHold) at each
+// frame boundary. What a worker reads as the Live View state there is the scene's.
+// ---------------------------------------------------------------------------------------------------------------------
+struct LoanWorld {
+    // What a worker reads as the Live View state at its frame boundary, and how often the workers read it.
+    std::atomic<unsigned long> live_status{1};
+    std::atomic<int> status_reads{0};
+    // The frames published, the workers that went on with a frame after a hold, the workers that ended, and the ends that found the
+    // worker's session lent (never one: a worker waits for the return).
+    std::atomic<int> frames{0}, released{0}, ended{0}, ended_while_lent{0};
+    void Reset() {
+        live_status = 1;
+        status_reads = 0;
+        frames = 0;
+        released = 0;
+        ended = 0;
+        ended_while_lent = 0;
+    }
+};
+LoanWorld loan_world;
+
+struct LoanCamera : FakeCamera {
+    using FakeCamera::FakeCamera;
+    ProductLiveLoan& Loan() { return loan_; }
+    ProductLiveLoanBefore LoanBefore() const { return loan_before_.load(); }
+    void Run() {
+        opened = true;
+        start_attempted = true;
+        while (!stopping) {
+            // CAM-B can be kept from its frame boundary (world.hold_b), as a worker that is inside a long call.
+            if (alias == "CAM-B" && world.hold_b && frames > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            // The frame boundary.
+            const auto end = ProductLiveLoanHold(loan_, loan_before_, [this] { return stopping.load(); }, [] {
+                ++loan_world.status_reads;
+                return loan_world.live_status.load();
+            });
+            if (end == ProductLiveLoanHoldEnd::Released) ++loan_world.released;
+            if (end == ProductLiveLoanHoldEnd::Retired) break;
+            {
+                std::lock_guard lock(mutex);
+                std::lock_guard world_lock(world.mutex);
+                const auto now = Clock::now();
+                if (!frames) first = now;
+                last = now;
+                ++frames;
+                pixels = alias == "CAM-A" ? world.a : world.b;
+                level = alias == "CAM-A" ? world.level_a : world.level_b;
+                if (level) level_history.Add(now, *level);
+                else level_history.Clear();
+                jpeg = DecodedJpeg{{0xff, 0xd8, static_cast<unsigned char>(alias == "CAM-A" ? 0xA1 : 0xB2), static_cast<unsigned char>(frames & 0xFF),
+                                       0xff, 0xd9},
+                    frames, kFrameWidth, kFrameHeight};
+            }
+            ++loan_world.frames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        // The worker's own end (its one stop and one close).
+        if (!loan_.RetireUnlessLent()) ++loan_world.ended_while_lent;
+        stopped = true;
+        closed = true;
+        done = true;
+        ++loan_world.ended;
+    }
+
+private:
+    ProductLiveLoan loan_;
+    std::atomic<ProductLiveLoanBefore> loan_before_{ProductLiveLoanBefore::Unread};
+};
+
+using LoanSession = WpdCameraAgentV2Session<LoanCamera, FakeBackend>;
+static_assert(LoanSession::kStillLoan, "a session of cameras that carry the hand-over word can hold them");
+static_assert(!Session::kStillLoan, "a session of cameras without the hand-over word cannot");
+
+struct LoanAgent {
+    LoanSession session;
+    WpdCameraAgentV2Dispatcher<LoanSession> dispatcher;
+    explicit LoanAgent(WpdAgentStage2Boundaries boundaries)
+        : session(std::move(boundaries)), dispatcher(session, 4242, [] { return true; }, [](std::string_view line) { Log(std::string(line)); }) {}
+    ~LoanAgent() { (void)dispatcher.Shutdown(); }
+};
+
+// The result code of a StartLive or StopLive press on the lending session, through its dispatcher (as Press of the harness).
+std::string LoanPress(LoanAgent& agent, WpdAgentV2Press press) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::Press;
+    request.press = press;
+    request.press_id = NextPressId();
+    request.direction = WpdAgentV2Direction::Left;
+    request.size = WpdAgentV2StepSize::Coarse;
+    request.seen_serial = 0;
+    WpdAgentV2PressPayload sent;
+    sent.press = press;
+    sent.press_id = request.press_id;
+    sent.camera_alias = request.camera_alias;
+    sent.direction = request.direction;
+    sent.size = request.size;
+    sent.seen_serial = request.seen_serial;
+    const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    answers_seen.push_back(raw);
+    auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForPress(request.request_id, sent));
+    if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
+    Expect(parse.ok, "a press answer of the lending session is read by the client's reader");
+    return parse.response.result_code;
+}
+template <class Predicate>
+bool LoanPumpUntil(LoanAgent& agent, Predicate&& predicate, int timeout_ms = 60000) {
+    const auto limit = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (Clock::now() < limit) {
+        agent.dispatcher.Tick();
+        if (predicate()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+// Starts Live on the lending cameras and waits until the pair is drawn (a pair capture could freeze its view).
+bool StartLoanLive(LoanAgent& agent) {
+    Expect(LoanPress(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted on the lending cameras");
+    const bool drawn = LoanPumpUntil(agent, [&] {
+        (void)agent.session.CompositeFrame();
+        return agent.session.CanFreezeStillView();
+    });
+    Expect(drawn, "the pair is drawn on the lending cameras");
+    return drawn;
+}
+LoanSession::StillHoldProgress WaitForHold(LoanAgent& agent, int timeout_ms = 30000) {
+    auto hold = LoanSession::StillHoldProgress::waiting;
+    (void)LoanPumpUntil(agent, [&] {
+        hold = agent.session.PollStillHold();
+        return hold != LoanSession::StillHoldProgress::waiting;
+    }, timeout_ms);
+    return hold;
+}
+LoanSession::StillCloseProgress WaitForStillClose(LoanAgent& agent, int timeout_ms = 30000) {
+    auto close = LoanSession::StillCloseProgress::waiting;
+    (void)LoanPumpUntil(agent, [&] {
+        close = agent.session.PollStillClose();
+        return close != LoanSession::StillCloseProgress::waiting;
+    }, timeout_ms);
+    return close;
+}
+// Live is stopped and closed and nothing of the session before is left to wait for: a StartLive would be taken.
+bool WaitUntilLiveCanStart(LoanAgent& agent) {
+    return LoanPumpUntil(agent, [&] { return agent.session.LiveSessionsClosed() && !agent.session.LiveStartWaitsForSessionEnd(); }, 30000);
+}
+// The sessions a scene borrowed. They go back at the latest when the scene is left: a worker never ends while its session is lent,
+// so a scene that failed half way would otherwise never end. Declared after the agent, so that it goes first.
+struct TakenLoans {
+    struct One {
+        ProductLiveLoan* word{};
+        ProductLiveLoan::Token token{};
+    };
+    std::array<One, 2> taken;
+    ~TakenLoans() { (void)ReturnAll(); }
+    bool Take(LoanAgent& agent) {
+        return agent.session.TakeStillLoan([&](std::size_t index, LoanCamera& camera, ProductLiveLoan::Token token) {
+            if (index >= taken.size() || taken[index].word) return false;
+            taken[index] = One{&camera.Loan(), token};
+            return true;
+        });
+    }
+    bool BothLent() const {
+        return taken[0].word && taken[1].word && taken[0].word != taken[1].word && taken[0].word->IsLentTo(taken[0].token) &&
+            taken[1].word->IsLentTo(taken[1].token);
+    }
+    // True when two sessions were lent and both went back with their tokens.
+    bool ReturnAll() {
+        int returned = 0;
+        for (auto& one : taken) {
+            if (one.word && one.word->Return(one.token)) ++returned;
+            one = One{};
+        }
+        return returned == 2;
+    }
+};
+
+// The hold is answered, the sessions are lent and given back, and the loan ends by the close of before.
+void StillHoldLendsAndCloses(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    // Nothing is held yet: nothing to wait for, to lend or to end.
+    CHECK(!agent.session.StillHoldActive() && agent.session.PollStillHold() == Hold::closed_path);
+    CHECK(!loans.Take(agent));
+    CHECK(!agent.session.EndStillLoan());
+    CHECK(agent.session.BeginStillHold());
+    CHECK(agent.session.StillHoldActive());
+    CHECK(!agent.session.BeginStillHold());    // a hold does not stack
+    CHECK(!agent.session.BeginStillClose());   // and the close of before does not begin under it
+    CHECK(WaitForHold(agent) == Hold::held);
+    CHECK(agent.session.PollStillHold() == Hold::held && agent.session.StillHoldActive());
+    // Each worker read the Live View state once, at its frame boundary, and parked: the lanes are ended, the sessions stay open and no
+    // frame is asked for.
+    CHECK(loan_world.status_reads == 2);
+    CHECK(!agent.session.LanesRunning() && !agent.session.LiveSessionsClosed());
+    const int frames = loan_world.frames;
+    (void)LoanPumpUntil(agent, [] { return false; }, 200);
+    CHECK(loan_world.frames == frames);
+    // The loan: each parked session is lent once.
+    CHECK(loans.Take(agent));
+    CHECK(loans.BothLent());
+    TakenLoans second;
+    CHECK(!second.Take(agent));
+    CHECK(loans.BothLent());   // the refused second take changed nothing
+    // The camera transaction is over: the borrower gives the sessions back, then the host ends the loan by the close of before.
+    CHECK(loans.ReturnAll());
+    CHECK(agent.session.EndStillLoan());
+    CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // Each worker ended once, by its own end, with no frame after the hold; and Live can be started again.
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0 && loan_world.frames == frames);
+    CHECK(WaitUntilLiveCanStart(agent));
+    CHECK(!LogHas("C agent_still_hold"));
+}
+
+// The close begins while the sessions are still lent: the stop reaches the workers, and none of them ends before its session is back.
+void StillLoanIsNotEndedUnderItsBorrower(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    CHECK(agent.session.BeginStillHold());
+    CHECK(WaitForHold(agent) == Hold::held);
+    CHECK(loans.Take(agent) && loans.BothLent());
+    CHECK(agent.session.EndStillLoan());
+    for (int poll = 0; poll < 15; ++poll) {
+        agent.dispatcher.Tick();
+        CHECK(agent.session.PollStillClose() == Close::waiting);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(loan_world.ended == 0 && loans.BothLent());
+    CHECK(loans.ReturnAll());
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A worker that does not come to its frame boundary within three seconds: the hold is given up, the workers get their sessions back
+// and the close of before begins in the same press. The limit is for the workers only.
+void StillHoldGivesUpOnAWorker(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    world.hold_b = true;
+    (void)LoanPumpUntil(agent, [] { return false; }, 200);   // CAM-B has seen the switch: it no longer comes to a frame boundary
+    const auto begun = Clock::now();
+    CHECK(agent.session.BeginStillHold());
+    const auto hold = WaitForHold(agent, 15000);
+    const auto waited = Clock::now() - begun;
+    world.hold_b = false;
+    CHECK(hold == Hold::closed_path);
+    CHECK(waited >= std::chrono::seconds{3} && waited < std::chrono::seconds{10});
+    CHECK(LogHas("C agent_still_hold result=closed_path part=workers"));
+    CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(!loans.Take(agent));   // nothing is lent on this way
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // Only the worker that came to its frame boundary read the state (it was given its session back, and the stop of the close ended
+    // it as it ends any worker).
+    CHECK(loan_world.status_reads == 1);
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// Live View found off at the frame boundary: the workers stay parked, nothing is lent and the close of before begins in the same press.
+void StillHoldFindsLiveViewOff(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    loan_world.live_status = 0;
+    const auto begun = Clock::now();
+    CHECK(agent.session.BeginStillHold());
+    CHECK(WaitForHold(agent) == Hold::closed_path);
+    CHECK(Clock::now() - begun < std::chrono::seconds{3});   // decided when both had parked, not by the limit
+    CHECK(LogHas("C agent_still_hold result=closed_path part=live_off") && !LogHas("part=workers"));
+    CHECK(!agent.session.StillHoldActive() && !loans.Take(agent));
+    const int frames = loan_world.frames;
+    CHECK(loan_world.status_reads == 2 && loan_world.released == 0);
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // No worker was let go for a frame between its hold and its end.
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0 && loan_world.frames == frames);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A hold that is withdrawn ends by the close of before; a hold that is aborted ends by the stop of Live with no close of a still
+// under way; and a capture that ends with its hold still open ends it by the stop. After each of them the next start is taken.
+void StillHoldIsWithdrawnOrAborted(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    {
+        LoanAgent agent(Boundaries(folder));
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(agent.session.EndStillLoan());   // withdrawn at once, whether or not a worker has answered
+        CHECK(!agent.session.StillHoldActive());
+        CHECK(WaitForStillClose(agent) == Close::closed);
+        agent.session.EndStillClose();
+        CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+        CHECK(WaitUntilLiveCanStart(agent));
+    }
+    loan_world.Reset();
+    {
+        LoanAgent agent(Boundaries(folder));
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(WaitForHold(agent) == Hold::held);
+        agent.session.AbortStillLoan();
+        CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+        CHECK(agent.session.PollStillClose() == Close::failed);   // no close of a still was begun
+        CHECK(WaitUntilLiveCanStart(agent));
+        CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+        agent.session.AbortStillLoan();   // nothing is open: nothing happens
+        CHECK(agent.session.LiveSessionsClosed());
+        // The next session holds again, and a capture that ends with the hold still open ends it.
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(WaitForHold(agent) == Hold::held);
+        agent.session.EndStillClose();
+        CHECK(!agent.session.StillHoldActive());
+        CHECK(WaitUntilLiveCanStart(agent));
+        CHECK(loan_world.ended == 4 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+    }
+}
+
+// Live is stopped from outside while the hold waits: the capture closes nothing, and the end of Live by itself is what is waited for.
+void LiveEndsByItselfDuringTheHold(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    using LiveEnd = LoanSession::LiveEndProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    if (!StartLoanLive(agent)) return;
+    CHECK(agent.session.BeginStillHold());
+    CHECK(LoanPress(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(agent.session.PollStillHold() == Hold::live_ending);
+    CHECK(!agent.session.StillHoldActive() && agent.session.StillLiveEnding());
+    CHECK(agent.session.PollStillHold() == Hold::live_ending);
+    CHECK(LogHas("C agent_still_hold result=live_ending"));
+    CHECK(agent.session.PollStillClose() == Close::failed);   // the capture has no close of its own
+    auto end = LiveEnd::waiting;
+    CHECK(LoanPumpUntil(agent, [&] {
+        end = agent.session.PollLiveEnd();
+        return end != LiveEnd::waiting;
+    }, 30000));
+    CHECK(end == LiveEnd::closed);
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+    agent.session.EndStillClose();
+    CHECK(!agent.session.StillLiveEnding());
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A session whose cameras carry no hand-over word never holds: every function of the hold says "not possible" and touches nothing,
+// and the close of before works as it did.
+void NoHoldWithoutTheHandOverWord(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    CHECK(!agent.session.BeginStillHold() && !agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(agent.session.PollStillHold() == Session::StillHoldProgress::closed_path);
+    CHECK(!agent.session.TakeStillLoan([](std::size_t, FakeCamera&, std::uint64_t) { return true; }));
+    CHECK(!agent.session.EndStillLoan());
+    agent.session.AbortStillLoan();
+    CHECK(agent.session.PollLiveEnd() == Session::LiveEndProgress::closed);
+    CHECK(agent.session.CanFreezeStillViewOneCamera());   // Live still runs
+    CHECK(agent.session.BeginStillClose());
+    auto closed = Session::StillCloseProgress::waiting;
+    CHECK(PumpUntil(agent, [&] {
+        closed = agent.session.PollStillClose();
+        return closed != Session::StillCloseProgress::waiting;
+    }, 30000));
+    CHECK(closed == Session::StillCloseProgress::closed);
+    agent.session.EndStillClose();
+}
+
 // The map of this executable (the lanes, the dispatcher and the session as the Agent holds them, linked with the Agent's libraries): no entrance
 // of an estimate is linked.
 void MapOfThisExecutable(const char* argv0) {
@@ -2359,14 +2944,22 @@ int main(int argc, char* argv[]) {
         LanesStopWhenTheStartEnds(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
+        step("the line of the live position names the cameras");
+        PlacementLineNamesTheCameras(normal, rotated);
+        step("position words of an uncovered placement");
+        PositionWordsOfAnUncoveredPlacement(normal);
         step("freezes the drawn pair before still");
         FreezesTheDrawnPairBeforeStill(normal);
+        step("freezes the pair when the condition draws no picture");
+        FreezesThePairWhenTheConditionDrawsNoPicture(normal);
         step("log lines");
         LogLines();
         step("placement goes on");
         PlacementGoesOn(normal);
         step("condition refused");
         ConditionRefused();
+        step("condition does not need the mount file");
+        ConditionDoesNotNeedTheMountFile();
         step("control ledger");
         ControlLedger(normal);
         step("hand steps");
@@ -2446,6 +3039,21 @@ int main(int argc, char* argv[]) {
         RealEncoder(normal);
         step("presses send nothing to a body");
         PressesSendNothingToABody(normal);
+        // The capture that borrows the open sessions (#426).
+        step("a hold lends the open sessions and closes them");
+        StillHoldLendsAndCloses(normal);
+        step("a lent session is not ended under its borrower");
+        StillLoanIsNotEndedUnderItsBorrower(normal);
+        step("a hold gives up on a worker that does not park");
+        StillHoldGivesUpOnAWorker(normal);
+        step("a hold finds Live View off");
+        StillHoldFindsLiveViewOff(normal);
+        step("a hold is withdrawn or aborted");
+        StillHoldIsWithdrawnOrAborted(normal);
+        step("Live ends by itself during a hold");
+        LiveEndsByItselfDuringTheHold(normal);
+        step("no hold without the hand-over word");
+        NoHoldWithoutTheHandOverWord(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);

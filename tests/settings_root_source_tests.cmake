@@ -319,7 +319,8 @@ set(decided_dual_statements
     "inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
     "std::optional<a0::m2::experimental::ConfirmedPosition>confirmed=index==2?pending_confirmed:std::nullopt@SC@"
     "calibration_record->geometry=pending_geometry@SC@calibration_record->position=confirmed@SC@"
-    "pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{}@SC@"
+    "pending_condition_sha256=ConditionFileSha256()@SC@"
+    "returnfixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{}@SC@"
     "calibration_record->condition_sha256=pending_condition_sha256@SC@")
 # The line that names the revision a decided pair was made with: how the window decides which revision it expected and when the line is made (the
 # window's block, and the same statements in the copy of tests/agent_stage4_recalibration_tests.cpp, each exactly once), and how the window hands
@@ -359,14 +360,15 @@ set(decided_mark_shared_statements
 # without a condition v3. WindowSession of tests/agent_recalibration_mark_tests.cpp writes those functions out again in the window's names, so the
 # statements are the same text, each exactly once in the window and once in that file: the no-condition branch of the session start, the read
 # once per revision, and the pair capture's answer. The dual window calls them (and nothing else gives a pair capture its mark): its session
-# start reads the mark where the condition is read, and its pair capture takes the mark that its session holds; each stands once.
+# start reads the mark where the condition is read, and its pair capture takes the mark that its session holds; each stands once. Between the
+# line of the condition and that read, the session start only logs the one line of a mount orientation that differs (#464 M-12).
 set(pair_mark_shared_statements
     "if(!fixed_source.loaded_v3){r.mark_sha.clear()@SC@r.mark_state=RecalibrationMarkState::not_calibrated@SC@return@SC@}"
     "constauto&sha=fixed_source.loaded_v3->file_sha256@SC@if(sha==r.mark_sha)return@SC@r.mark_sha=sha@SC@r.mark_state=RecalibrationReadMarkNow()@SC@"
     "if(!fixed_source.loaded_v3)returnstd::nullopt@SC@returnRecalibrationComposeMarkOf(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256?recal_ui.mark_state:a0::phase0::experimental::RecalibrationMarkState::unknown)@SC@")
 set(pair_mark_dual_statements
     "#ifdefined(A0_ENABLE_WPD_RECALIBRATION)RecalibrationRefreshUncheckedMark()@SC@note=RecalibrationTitleNote()@SC@#endif"
-    "Log(line.str())@SC@ApplyCalibrationTexts()@SC@}"
+    "Log(line.str())@SC@try{constautodrawing=WindowDrawingNow()@SC@if(drawing.mount_differs)Log(a0::phase0::experimental::WindowMountDiffersLine(drawing,mount_orientation))@SC@}catch(...){}ApplyCalibrationTexts()@SC@}"
     "if(!cleanup_only){LoadFixedSource()@SC@PrepareLiveRuntime()@SC@}"
     "if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@")
 

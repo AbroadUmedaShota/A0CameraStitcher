@@ -915,7 +915,7 @@ void WindowWords(const std::filesystem::path& root) {
     for (const char* call : {"RecalibrationMatSecondGuideTitle()", "RecalibrationMatSecondGuideLines()", "RecalibrationGuideTitle()", "RecalibrationSingleShotGuideLine()",
              "RecalibrationMatFirstGuideLine()", "RecalibrationCapturingTitle()", "RecalibrationCapturingText()", "RecalibrationComputingTitle()",
              "RecalibrationComputingLiveStoppedText()", "RecalibrationStageNowText(", "RecalibrationTotalTimeText(", "RecalibrationAbortLineText(",
-             "RecalibrationUnusableNoteText()", "RecalibrationNoUndoText()", "RecalibrationNotStartedText()", "RecalibrationCaptureRunningStatus()",
+             "RecalibrationUnusableNoteText()", "RecalibrationNoUndoText()", "RecalibrationDisplayLines(", "RecalibrationCaptureRunningStatus()",
              "RecalibrationComputingStatus()", "RecalibrationInsideSettingsText()", "RecalibrationMatSavedStatus()", "RecalibrationResultReadyStatus()",
              "RecalibrationGuideOpenedStatus()", "RecalibrationNoConditionNote()", "RecalibrationLiveNotRunningNote()", "RecalibrationOtherCaptureNote()",
              "RecalibrationCapturePreparingStatus()", "RecalibrationLeftText(", "RecalibrationWriteFailedText()", "RecalibrationLiveResumedText()",

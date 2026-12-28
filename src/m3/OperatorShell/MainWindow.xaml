@@ -71,6 +71,7 @@
             </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
+            <converters:TurnedGridDivisionsConverter x:Key="TurnedGridDivisionsConverter" />
 
             <!-- マス目（#459）: ライブの映像の上に重ねる格子の共通の作り。使う側が DataContext に LiveGridViewModel を渡す。
                  太さは画面の上の画素数（映像を Viewbox で拡大・縮小しても、指定どおりの太さで見える）。クリックは取らない。 -->
@@ -1439,10 +1440,89 @@
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="176" />
                                                     </Grid.ColumnDefinitions>
-                                                    <ListBox Grid.ColumnSpan="2" Margin="0,0,0,8" HorizontalAlignment="Left"
-                                                             Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
-                                                             DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
-                                                             AutomationProperties.Name="表示の切り替え" />
+                                                    <!-- 並び・向き（#463）: カメラ用プログラムが左右の並びを答えた時だけ出す。左右の入れ替えと映像の回転のボタンは、ふだんは出さず、この［並び・向き］の下の吹き出しにまとめる。
+                                                         吹き出しを開く・閉じるのは表示だけで、カメラ用プログラムには何も送らない。中のボタンは、今までと同じ押下を1回ずつ送る。押しても吹き出しは閉じない（続けて回せる）。外を押すと閉じる。
+                                                         押せるかどうかと押せない理由はカメラ用プログラムの答えで、理由は吹き出しの中の文と、ボタンのツールチップ・読み上げに出す。 -->
+                                                    <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,0,0,8">
+                                                        <ListBox Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
+                                                                 DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
+                                                                 AutomationProperties.Name="表示の切り替え" />
+                                                        <!-- 並びの印: カメラ用プログラムの答えが「校正した並びではない」と言う間だけ、［並び・向き］の角に小さい点を出す（点があるか無いかで分かる形。色だけには頼らない）。
+                                                             答えが無い時・校正した並びの時は出ない。点の意味の文は新しく作らず、カメラ用プログラムの並びの文をボタンのヘルプテキストにそのまま出す。表示だけで、何も送らない。 -->
+                                                        <Grid Margin="8,0,0,0"
+                                                              Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <ToggleButton x:Name="WpdCaptureStage_RigLayoutPanelToggle" Style="{StaticResource LiveGridToggleStyle}"
+                                                                          Content="並び・向き" IsChecked="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}"
+                                                                          ToolTip="左右の入れ替えと、映像の回転を開く"
+                                                                          AutomationProperties.AutomationId="WpdRigLayoutPanelToggle"
+                                                                          AutomationProperties.HelpText="{Binding RigLayoutMarkHelpText}"
+                                                                          Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Ellipse x:Name="WpdCaptureStage_RigLayoutNotCalibratedMark" Width="8" Height="8"
+                                                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" IsHitTestVisible="False"
+                                                                     Fill="{StaticResource CautionBrush}" Stroke="{StaticResource CautionBorderBrush}" StrokeThickness="1"
+                                                                     Visibility="{Binding IsRigLayoutNotCalibrated, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        </Grid>
+                                                        <Popup x:Name="WpdCaptureStage_RigLayoutPopup" PlacementTarget="{Binding ElementName=WpdCaptureStage_RigLayoutPanelToggle}"
+                                                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                                               IsOpen="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}">
+                                                            <Border MinWidth="280" MaxWidth="360" Padding="12" Margin="0,0,8,8"
+                                                                    Background="{StaticResource BarBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
+                                                                    BorderThickness="1" Effect="{StaticResource DropdownShadow}">
+                                                                <StackPanel>
+                                                                    <!-- 左右の入れ替え: 押すと入れ替えを1回送る（各カメラの見出しの帯を、もう一方の帯へドラッグして放すのと同じ）。 -->
+                                                                    <Button x:Name="WpdCaptureStage_SwapSides" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                            Content="左右を入れ替える" Command="{Binding SwapSidesCommand}" AutomationProperties.AutomationId="WpdSwapSides"
+                                                                            ToolTip="{Binding SwapSidesReason}" ToolTipService.ShowOnDisabled="True"
+                                                                            AutomationProperties.HelpText="{Binding SwapSidesReason}"
+                                                                            Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                    <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="{Binding SwapSidesReason}" Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding IsSwapSidesReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                    <!-- 2 台まとめて回す: カメラ用プログラムが回転を答えた時だけ出す。押すと 2 台の回転を 1 回で送る（カメラごとの回転を 2 台分押すのと同じ向き）。 -->
+                                                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Button x:Name="WpdCaptureStage_TurnBothClockwise" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                Content="2 台とも右に 90° 回す" Command="{Binding TurnBothClockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothClockwise"
+                                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}" />
+                                                                        <Button x:Name="WpdCaptureStage_TurnBothCounterclockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                Content="2 台とも左に 90° 回す" Command="{Binding TurnBothCounterclockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothCounterclockwise"
+                                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}" />
+                                                                    </StackPanel>
+                                                                    <!-- カメラごとの回転: 見出しの文はカメラ用プログラムの答えの文をそのまま出す。並びは左のカメラが先。押すとそのカメラの回転を1回送る（右は clockwise、左は counterclockwise）。
+                                                                         読み上げの名前はボタンの文のまま、どのカメラのボタンかは見出しで結ぶ。 -->
+                                                                    <ItemsControl ItemsSource="{Binding Panes}"
+                                                                                  Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <StackPanel Margin="0,8,0,0">
+                                                                                    <TextBlock x:Name="WpdRigLayoutPanelCameraHeading" Text="{Binding HeadingText}" FontWeight="Bold" />
+                                                                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                                                                        <Button Content="右に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnClockwise"
+                                                                                                Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                                Command="{Binding DataContext.TurnCameraClockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                                AutomationProperties.LabeledBy="{Binding ElementName=WpdRigLayoutPanelCameraHeading}"
+                                                                                                ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                                AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                                        <Button Margin="8,0,0,0" Content="左に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnCounterclockwise"
+                                                                                                Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                                Command="{Binding DataContext.TurnCameraCounterclockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                                AutomationProperties.LabeledBy="{Binding ElementName=WpdRigLayoutPanelCameraHeading}"
+                                                                                                ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                                AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                                    </StackPanel>
+                                                                                </StackPanel>
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding TurnCameraReason}" Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding IsTurnCameraReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </Popup>
+                                                    </StackPanel>
                                                     <!-- マス目（#459）: 映像の上に格子を出して、図面がまっすぐ置けているかを見る。表示だけで、撮影・出力・判定には使わない。
                                                          ［マス目］は出す・消す（G キー・メニュー「表示」の「マス目」と同じ 1 つのスイッチ）、［設定］は小さい吹き出しを開く。 -->
                                                     <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right"
@@ -1573,13 +1653,25 @@
                                                     <!-- 撮影の間は、つないだ映像が無い。その場所に、カメラ用プログラムの進みの行（撮影の欄にある行と同じ文）を出す。
                                                          撮影が無く映像も無い時は、ライブを始めている間・止まっている間の行を出す（秒を含む文は読み上げ直さない: AnnounceKey）。
                                                          Viewbox の中には入れない（拡大されず、映像のセルの大きさも変えない）。文が無い時は何も出ない。 -->
-                                                    <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Grid.Row="1" Text="{Binding LivePlaceholderText}"
-                                                               TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
-                                                               IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
-                                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
-                                                               controls:LiveRegion.AnnounceKey="{Binding LivePlaceholderAnnounceKey}"
-                                                               Visibility="{Binding HasLivePlaceholder,Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                    <!-- 映像の場所の文は縦に並べる: 上は今までの行（撮影の進み・ライブの待ちの行）、その下に、つないだ映像が出ていない間だけ、カメラ用プログラムの並びの文を
+                                                         そのまま出す（映像の下の 1 行と同じ文。映像が出ている時は足さない）。文が 2 文で長くなっても折り返し、幅の上限を超えない。 -->
+                                                    <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                        <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Text="{Binding LivePlaceholderText}"
+                                                                   TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"
+                                                                   IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                   controls:LiveRegion.AnnounceKey="{Binding LivePlaceholderAnnounceKey}"
+                                                                   Visibility="{Binding HasLivePlaceholder,Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                        <TextBlock x:Name="WpdCaptureStage_JoinedPlacementLine" Margin="0,8,0,0" Text="{Binding JoinedPlacementLineText}"
+                                                                   TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="560"
+                                                                   IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   AutomationProperties.AutomationId="WpdJoinedPlacementLine"
+                                                                   AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                   controls:LiveRegion.AnnounceKey="{Binding JoinedPlacementLineText}"
+                                                                   Visibility="{Binding IsJoinedPlacementLineVisible, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                    </StackPanel>
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
                                                                   Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <ItemsControl.ItemsPanel>
@@ -1590,6 +1682,17 @@
                                                                 <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
                                                                         AutomationProperties.Name="{Binding AccessibleName}">
                                                                     <DockPanel>
+                                                                        <!-- 見出しの帯（#463）: 左右の並びの答えがある時だけ出す。この帯をつかんで、もう一方のカメラの帯の上で放すと入れ替えを1回送る。
+                                                                             映像は押しても AF の枠を動かさない（AF は映像のクリックだけ）。文はカメラ用プログラムの答えの文をそのまま出す。 -->
+                                                                        <Border DockPanel.Dock="Top" Margin="0,0,0,4" Padding="4,2" Background="Transparent"
+                                                                                BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Cursor="SizeAll"
+                                                                                AutomationProperties.AutomationId="WpdPaneBand" AutomationProperties.Name="{Binding HeadingText}"
+                                                                                Visibility="{Binding IsHeadingVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                                MouseLeftButtonDown="OnWpdPaneBandMouseLeftButtonDown" MouseLeftButtonUp="OnWpdPaneBandMouseLeftButtonUp"
+                                                                                LostMouseCapture="OnWpdPaneBandLostMouseCapture">
+                                                                            <TextBlock x:Name="WpdPaneHeadingText" Text="{Binding HeadingText}" FontWeight="Bold" />
+                                                                        </Border>
+                                                                        <!-- 映像の回転（#463）のボタンは、上の列の［並び・向き］の吹き出しにある。ここ（見出しの帯の下）には置かない。 -->
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
                                                                         <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。
@@ -1612,34 +1715,78 @@
                                                                         <Grid>
                                                                             <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                                        TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                            <Image Source="{Binding Image}" Stretch="Uniform"
-                                                                                  controls:WpdPictureMagnifier.IsEnabled="True"
-                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                            <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
-                                                                                 （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
-                                                                            <Grid IsHitTestVisible="False"
-                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                                <controls:GridLinesOverlay IsHitTestVisible="False"
-                                                                                                           Style="{StaticResource LiveGridOverlayStyle}"
-                                                                                                           DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                                           FitsPicture="True"
-                                                                                                           PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
-                                                                                                           AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                            <!-- 映像の回転（#463）: AF枠なしの映像とそのマス目を1つの格子に入れ、格子ごと PictureAngle だけ回す（0° は今のまま）。
+                                                                                 マス目は回した格子の中で映像と同じ長方形に引かれる。 -->
+                                                                            <Grid>
+                                                                                <Grid.LayoutTransform>
+                                                                                    <RotateTransform Angle="{Binding PictureAngle}" />
+                                                                                </Grid.LayoutTransform>
+                                                                                <Image Source="{Binding Image}" Stretch="Uniform"
+                                                                                      controls:WpdPictureMagnifier.IsEnabled="True"
+                                                                                      Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
+                                                                                     （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
+                                                                                <Grid IsHitTestVisible="False"
+                                                                                      Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                                    <controls:GridLinesOverlay IsHitTestVisible="False"
+                                                                                                               Style="{StaticResource LiveGridOverlayStyle}"
+                                                                                                               DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                               FitsPicture="True"
+                                                                                                               PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）">
+                                                                                        <!-- 回した映像（90°・270°）では格子ごと回るので、縦と横の分割数を入れ替え、画面の上の縦線・横線の本数を設定のとおりにする。 -->
+                                                                                        <controls:GridLinesOverlay.Columns>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="columns">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Columns>
+                                                                                        <controls:GridLinesOverlay.Rows>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="rows">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Rows>
+                                                                                    </controls:GridLinesOverlay>
+                                                                                </Grid>
                                                                             </Grid>
                                                                             <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
-                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
+                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。
+                                                                                 映像の回転（#463）: 格子ごと PictureAngle だけ回す（0° は今のまま）。映像・マス目・AF枠は格子と一緒に回り、クリックの位置は格子の中の座標
+                                                                                 （カメラが送ったJPEGの画素）のまま届く。 -->
                                                                             <Viewbox Stretch="Uniform"
                                                                                     Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                                 <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
                                                                                       AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
                                                                                       controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
+                                                                                    <Grid.LayoutTransform>
+                                                                                        <RotateTransform Angle="{Binding PictureAngle}" />
+                                                                                    </Grid.LayoutTransform>
                                                                                     <Image Source="{Binding Image}" Stretch="Fill" />
                                                                                     <!-- マス目（#459）: 映像のすぐ後、AF枠の前。格子の中の座標が映像の画素。設定はつないだ映像と同じ 1 つ。 -->
                                                                                     <controls:GridLinesOverlay IsHitTestVisible="False"
                                                                                                                Style="{StaticResource LiveGridOverlayStyle}"
                                                                                                                DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）">
+                                                                                        <!-- 回した映像（90°・270°）では格子ごと回るので、縦と横の分割数を入れ替える（上の AF 枠なしの映像のマス目と同じ）。 -->
+                                                                                        <controls:GridLinesOverlay.Columns>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="columns">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Columns>
+                                                                                        <controls:GridLinesOverlay.Rows>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="rows">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Rows>
+                                                                                    </controls:GridLinesOverlay>
                                                                                     <Canvas IsHitTestVisible="False">
                                                                                         <Rectangle Stroke="{Binding AfReportedStroke}" StrokeThickness="2" IsHitTestVisible="False"
                                                                                                   AutomationProperties.Name="{Binding AfReportedName}" AutomationProperties.HelpText="{Binding AfReportedHelpText}"
@@ -1705,8 +1852,19 @@
                                                         </StackPanel>
                                                     </ScrollViewer>
                                                     <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                                                        <!-- 帯の行（［自動調整］の進み具合と結果など）: 窓が低い時は下から先に切れるので、切れてほしくない帯の行を上に置き、並びの文はその下に置く。 -->
                                                         <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                       ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                        <!-- 並びの文（#463）: 映像がどう並んでいるか（line）と、記録についての文（recordNote）。カメラ用プログラムの文をそのまま出し、無い時は出ない。 -->
+                                                        <TextBlock Margin="0,8,0,0" Text="{Binding RigLayoutLine}" TextWrapping="Wrap" AutomationProperties.AutomationId="WpdRigLayoutLine"
+                                                                   Visibility="{Binding IsRigLayoutLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <TextBlock Margin="0,4,0,0" Text="{Binding RigLayoutRecordNote}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.AutomationId="WpdRigLayoutRecordNote"
+                                                                   Visibility="{Binding IsRigLayoutRecordNoteVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <!-- 入れ替え・回転が通らなかった理由（別の知らせが出ている間）: 知らせは消さず、カメラ用プログラムの理由をそのままここに出す。無い時は出ない。 -->
+                                                        <TextBlock Margin="0,4,0,0" Text="{Binding PlacementAsideReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.AutomationId="WpdPlacementAsideReason"
+                                                                   Visibility="{Binding IsPlacementAsideReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     </StackPanel>
                                                     <!-- ライブの映像の拡大の吹き出し: 映像にマウスを乗せると、カーソルの近くにその部分を映像の画素の4倍で出す（表示だけ）。
                                                          中身は WpdPictureMagnifier が決める。クリックは取らず、枠と描画だけの要素なので読み上げの木にも出ない。最後の子なので他の欄の上に重なる。 -->
@@ -2570,6 +2728,12 @@
                                                     <TextBlock x:Name="WpdCaptureStage_AutoAdjustReason" Margin="0,4,0,0" Text="{Binding AutoAdjustReason}"
                                                                TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
                                                                Visibility="{Binding HasAutoAdjustReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- 位置合わせの押下（自動調整・矢印・回転・自動の位置に戻す）をカメラ用プログラムが断った時の文: 押した場所のすぐ下に、断りの文をそのまま出す。
+                                                         次の押下で消える。同じ文を下の知らせ（WpdCaptureStage_Notice）には並べない。読み上げは下の知らせと同じく、文が出た時に読む。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_PositionPressNotice" Margin="0,4,0,0" Text="{Binding PositionPressNotice}"
+                                                               TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                               Visibility="{Binding HasPositionPressNotice, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     <!-- 動かす映像と刻みの選び: 項目の文はカメラ用プログラムの文。見出しは付けず、ツールチップと読み上げの名前で言う。 -->
                                                     <Grid x:Name="WpdCaptureStage_PositionChoices" Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>
@@ -2623,7 +2787,7 @@
                                                                     Content="←" Command="{Binding StepCommand}" CommandParameter="Left"
                                                                     ToolTip="左へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左へ" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <!-- 1台だけ AF: 真ん中のマスに左・両方・右の3つ。左右は1回押すとそのカメラだけに AF の押しを1回送る。左は状態の1台目、右は2台目。文と押せる・押せないはカメラ用プログラムの答え。
+                                                            <!-- 1台だけ AF: 真ん中のマスに左・両方・右の3つ。左右は1回押すとそのカメラだけに AF の押しを1回送る。左右は並びの答え（左右の入れ替え）の左右のカメラ。並びの答えが無いカメラ用プログラムでは状態の1台目が左、2台目が右。文と押せる・押せないはカメラ用プログラムの答え。
                                                                  両方AF は Ctrl+F と同じ命令（FocusAtFramesCommand）で、Ctrl+F と同じ事を1回する。2台とも行がある時だけ出す。 -->
                                                             <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
                                                                 <Button x:Name="WpdCaptureStage_AfLeft" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"

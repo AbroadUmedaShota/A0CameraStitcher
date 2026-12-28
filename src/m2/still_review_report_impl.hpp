@@ -396,7 +396,7 @@ SavedFixedCompositeLens ReadFixedCompositeLens(const ReviewValue& value){
     }
     const auto& raster=ReviewAt(value,"raster");ReviewFields(raster,{"regionUm","dpi","widthPixels","heightPixels"});
     const auto& region=ReviewAt(raster,"regionUm");ReviewFields(region,{"left","top","right","bottom"});
-    const auto um=[&](const char* field){return static_cast<std::int64_t>(ReviewSigned(ReviewAt(region,field),0,static_cast<int>(kLensRegionUmMaximum)));};
+    const auto um=[&](const char* field){return static_cast<std::int64_t>(ReviewSigned(ReviewAt(region,field),-static_cast<int>(kLensRegionUmMaximum),static_cast<int>(kLensRegionUmMaximum)));};
     const auto left=um("left"),top=um("top"),right=um("right"),bottom=um("bottom");
     f.raster=render::OutputRaster{render::DocumentRegionUm{left,top,right,bottom},static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"dpi"),65535)),
         static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"widthPixels"),render::kMaximumImageDimension)),static_cast<std::uint32_t>(ReviewUnsigned(ReviewAt(raster,"heightPixels"),render::kMaximumImageDimension))};
@@ -518,13 +518,18 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
     // v12 (#456) is v11 with one more warning code (inside warnings and assessment); the members at this level are v8's.
     // v13 (#456) is v12 with three record-only numbers (inside fixedCompositeRegistration); the members at this level are v8's.
     const bool registered=schema=="a0.uncalibrated-still-review.v8" || schema=="a0.uncalibrated-still-review.v9" || schema=="a0.uncalibrated-still-review.v10" ||
-        schema=="a0.uncalibrated-still-review.v11" || schema=="a0.uncalibrated-still-review.v12" || schema=="a0.uncalibrated-still-review.v13";
+        schema=="a0.uncalibrated-still-review.v11" || schema=="a0.uncalibrated-still-review.v12" || schema=="a0.uncalibrated-still-review.v13" ||
+        schema=="a0.uncalibrated-still-review.v14";
+    // v14 (#463) is v13 with the placement of the two cameras in the place of "mountOrientation": rigLayout, provisionalCondition,
+    // parentConditionSha256 and rigLayoutRecordUnreadable (rig_placement.hpp, NeedsPlacementInReport). The inputs stay in alias order.
+    const bool with_layout=schema=="a0.uncalibrated-still-review.v14";
     const auto basis=automatic?ReviewString(ReviewAt(root,"geometryBasis")):std::string();
     const bool corrected=basis=="auto-still-similarity" || basis=="auto-still-rotation";
     if(automatic && !corrected && basis!="auto-still-translation" && basis!="live-preview")ReviewReject();
     // Optional in v1..v5: mountOrientation (absent is normal) and blend
     // (#368, absent is the linear feather).
-    if(registered)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","output","geometryBasis","fixedCompositeRegistration","blend","warnings","assessment"},{"mountOrientation"});
+    if(with_layout)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","rigLayout","provisionalCondition","parentConditionSha256","rigLayoutRecordUnreadable","sourceDimensions","output","geometryBasis","fixedCompositeRegistration","blend","warnings","assessment"});
+    else if(registered)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","output","geometryBasis","fixedCompositeRegistration","blend","warnings","assessment"},{"mountOrientation"});
     else if(lens)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","output","geometryBasis","fixedCompositeLens","blend"},{"mountOrientation"});
     else if(fixed)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","translation","output","geometryBasis","adjustment","crop","fixedComposite","blend"},{"mountOrientation"});
     else if(automatic && corrected)ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","translation","output","geometryBasis","adjustment","crop","automaticAlignment"},{"mountOrientation","blend"});
@@ -546,7 +551,27 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
     }
     const auto& geometry=ReviewAt(root,"previewGeometry");ReviewFields(geometry,{"width","height","overlap","vertical","revision"});
     record.geometry={static_cast<unsigned>(ReviewUnsigned(ReviewAt(geometry,"width"),640)),static_cast<unsigned>(ReviewUnsigned(ReviewAt(geometry,"height"),640)),static_cast<unsigned>(ReviewUnsigned(ReviewAt(geometry,"overlap"),640)),ReviewSigned(ReviewAt(geometry,"vertical"),-639,639),ReviewUnsigned(ReviewAt(geometry,"revision"),std::numeric_limits<std::uint64_t>::max())};
-    if(root.object.contains("mountOrientation")){
+    if(with_layout){
+        CompositePlacement composite;
+        try{composite.placement=RigPlacementOfJson(ReviewAt(root,"rigLayout"));}
+        catch(const std::invalid_argument&){ReviewReject();}
+        // The inputs are CAM-A and CAM-B in this order; the layout must name the same two bodies, each once.
+        if(!IsAliasPermutation(composite.placement,"CAM-A","CAM-B") || !IsSupportedPlacement(composite.placement))ReviewReject();
+        const auto& provisional=ReviewAt(root,"provisionalCondition");
+        const auto& parent=ReviewAt(root,"parentConditionSha256");
+        const auto& unreadable=ReviewAt(root,"rigLayoutRecordUnreadable");
+        if(provisional.kind!=ReviewJson::JsonKind::boolean || unreadable.kind!=ReviewJson::JsonKind::boolean)ReviewReject();
+        composite.provisional=provisional.boolean;composite.layout_record_unreadable=unreadable.boolean;
+        // The parent is named exactly when the condition is provisional.
+        if(parent.kind==ReviewJson::JsonKind::null_value){if(composite.provisional)ReviewReject();}
+        else{if(!composite.provisional)ReviewReject();composite.parent_condition_sha256=ReviewHash(parent);}
+        // One state, one report hash: v14 only when the layout needs saying.
+        if(!NeedsPlacementInReport(composite))ReviewReject();
+        // The older member says the turns only when one MountOrientation can (normal otherwise); the counts that turn anything come from
+        // the layout (ReviewTurnsOfBody).
+        record.geometry.orientation=UniformMountOrientation(composite.placement).value_or(MountOrientation::normal);
+        record.placement=composite;
+    }else if(root.object.contains("mountOrientation")){
         // One state, one report hash: an explicit "normal" is not canonical.
         if(ParseMountOrientation(ReviewString(ReviewAt(root,"mountOrientation")))!=MountOrientation::rotated_180)ReviewReject();
         record.geometry.orientation=MountOrientation::rotated_180;
@@ -703,6 +728,7 @@ std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& re
     ComApartment apartment;auto factory=CreateFactory();std::array<render::BgrImage,2> images;
     for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true,ReviewSha256);
         if(ToLowerHex(image.sha256)!=(i==0?record.camera_a_sha256:record.camera_b_sha256) || image.compressed.size()!=(i==0?record.camera_a_bytes:record.camera_b_bytes) || image.image.width!=record.source_width || image.image.height!=record.source_height)ReviewReject();
-        images[i]=std::move(image.image);OrientRenderInput(images[i],record.geometry.orientation);
+        // Each original is turned by its own body's count (the report's layout when it has one, otherwise its orientation for both).
+        images[i]=std::move(image.image);OrientRenderInput(images[i],ReviewTurnsOfBody(record.geometry,record.placement,RigBodyAtRegisteredIndex(static_cast<std::size_t>(i))));
     }return images;
 }

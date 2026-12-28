@@ -309,6 +309,23 @@ public partial class MainWindow : Window
             // 起動時クエリのキャンセルは無視する（issue #142 症状3）。それ以外の失敗は
             // OperatorShellViewModel.InitializeAsync 側で fail-closed に捕捉済み。
         }
+        catch (Exception exception)
+        {
+            // #465: async void の中で想定外の例外が出ると、窓を出したままにせず、何も言わずにアプリごと落ちていた。
+            // 取れる例外はここで受けて、窓は出したまま 1 回だけ知らせる。続けられない例外と、短い間に続けて出る例外は
+            // 受けず、これまでどおり落とす。この例外には、カメラ用のプログラムの起動の失敗として出す口が無いので
+            // （WpdCaptureStageViewModel の中の持ち場）、アプリ全体の知らせと同じ文を使う。
+            if (!App.TryReportUnexpected(exception, "main-window-loaded"))
+            {
+                throw;
+            }
+
+            // 起動の後で始める見張りは、起動が途中で終わっても止めたままにしない（見張りは見るだけで、何も送らない）。
+            if (!_lifetime.IsCancellationRequested)
+            {
+                _dualBindingHostLifetimeMonitor?.Start();
+            }
+        }
     }
 
     private void OnOpenHistoricalReview(object sender, RoutedEventArgs eventArgs)
@@ -471,33 +488,93 @@ public partial class MainWindow : Window
                 });
         }
 
-        var outcome = await HardwareDualWindowCloseSequence.RunAsync(new HardwareDualWindowCloseSteps(
-            StopHostLifetimeMonitor: () =>
+        try
+        {
+            var outcome = await HardwareDualWindowCloseSequence.RunAsync(new HardwareDualWindowCloseSteps(
+                StopHostLifetimeMonitor: () =>
+                {
+                    monitorWasRunning = _dualBindingHostLifetimeMonitor?.IsEnabled == true;
+                    _dualBindingHostLifetimeMonitor?.Stop();
+                },
+                DisableWindow: () => IsEnabled = false,
+                CancelWindowLifetime: () => _lifetime.Cancel(),
+                Agent: agentSteps));
+            if (!outcome.Completed)
             {
-                monitorWasRunning = _dualBindingHostLifetimeMonitor?.IsEnabled == true;
-                _dualBindingHostLifetimeMonitor?.Stop();
-            },
-            DisableWindow: () => IsEnabled = false,
-            CancelWindowLifetime: () => _lifetime.Cancel(),
-            Agent: agentSteps));
-        if (!outcome.Completed)
+                return;
+            }
+
+            if (!await ShutdownWpdLiveStageAsync())
+            {
+                return;
+            }
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
         {
+            // #465: 想定外の例外がカメラ用プログラムの停止の確認より前に出た。窓を無効にしたまま「閉じている途中」で止まると、
+            // 押せない窓が残り、もう一度閉じる事もできない。停止は確認できていないので、閉じる流れは進めず、窓を使える状態に戻して
+            // 知らせる（確認できない時の今までの扱いと同じ。もう一度閉じる操作は新しい試みになる）。
+            _shutdownStarted = false;
+            IsEnabled = true;
+            if (monitorWasRunning)
+            {
+                _dualBindingHostLifetimeMonitor?.Start();
+            }
+
+            if (!App.TryReportUnexpected(exception, "main-window-closing"))
+            {
+                throw;
+            }
+
             return;
         }
 
-        if (!await ShutdownWpdLiveStageAsync())
+        // カメラ用プログラムの停止は確認できた。ここから先は片付けだけなので、1 つが失敗しても残りを続けて、閉じる流れを終わらせる。
+        await FinishCloseStepAsync(async () =>
         {
-            return;
-        }
-
-        if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
-        if (_statusServer is not null) await _statusServer.DisposeAsync();
-        _viewModel.WpdCaptureStage?.Close();
-        _liveViewFramePump.Dispose();
-        _lifetime.Dispose();
-        _sessionLease?.Dispose();
+            if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
+        });
+        await FinishCloseStepAsync(async () =>
+        {
+            if (_statusServer is not null) await _statusServer.DisposeAsync();
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _viewModel.WpdCaptureStage?.Close();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _liveViewFramePump.Dispose();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _lifetime.Dispose();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _sessionLease?.Dispose();
+            return Task.CompletedTask;
+        });
         _shutdownComplete = true;
         Close();
+    }
+
+    // One clean-up step after the Agent is confirmed stopped. A failure is written to the diagnostic record and does not stop the steps
+    // after it: the window must end up closed, not disabled halfway (#465). The order of the steps is the caller's and is not changed.
+    private static async Task FinishCloseStepAsync(Func<Task> step)
+    {
+        try
+        {
+            await step().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
+        {
+            System.Diagnostics.Trace.TraceError(
+                $"close-step-failed kind={UnhandledExceptionPolicy.KindName(exception)}");
+        }
     }
 
     // The WPD route's Agent is asked to stop and waited for before the window closes. An Agent that is not confirmed
@@ -542,6 +619,63 @@ public partial class MainWindow : Window
         return false;
     }
 
+    // ---- the swap of the two cameras by dragging a heading band onto the other (#463) ----
+    // The window only forwards one drag: the band of a camera is grabbed, and it is let go over the band of the other camera. The capture stage
+    // decides whether the swap may be sent, and the Agent decides the rest. A drag that ends anywhere else, or whose capture is lost, sends
+    // nothing; the click that activates the window is eaten over a band (OnWindowMessage), so it never starts a drag; and a drag never sends an
+    // AF press, because the bands are not the pictures.
+    private const string WpdPaneBandId = "WpdPaneBand";
+    private readonly WpdBandDrag _bandDrag = new();
+
+    private void OnWpdPaneBandMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+            sender is not FrameworkElement { DataContext: WpdLivePaneViewModel pane } band)
+        {
+            return;
+        }
+
+        _bandDrag.Begin(pane.Alias);
+        band.CaptureMouse();
+        eventArgs.Handled = true;
+    }
+
+    private void OnWpdPaneBandMouseLeftButtonUp(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (!_bandDrag.IsActive || sender is not FrameworkElement band)
+        {
+            return;
+        }
+
+        // The band under the pointer is found by a hit test: the grabbed band holds the mouse, so the event names the grabbed band itself.
+        var drop = _bandDrag.End(BandAliasUnderPointer());
+        band.ReleaseMouseCapture();
+        eventArgs.Handled = true;
+        if (drop is not null && _viewModel.WpdCaptureStage is { } stage)
+        {
+            stage.DropBand(drop);
+        }
+    }
+
+    private void OnWpdPaneBandLostMouseCapture(object sender, MouseEventArgs eventArgs) => _bandDrag.Cancel();
+
+    private string? BandAliasUnderPointer()
+    {
+        var current = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is FrameworkElement { DataContext: WpdLivePaneViewModel pane } element &&
+                AutomationProperties.GetAutomationId(element) == WpdPaneBandId)
+            {
+                return pane.Alias;
+            }
+
+            current = current is Visual ? VisualTreeHelper.GetParent(current) : (current as FrameworkContentElement)?.Parent;
+        }
+
+        return null;
+    }
+
     // ---- the AF area move on the per-camera pictures (#351, #426) and on the joined picture (#442) ----
     // The window only forwards a person's left click on the picture of one camera or on the joined picture, with the position in the pixels of that picture's JPEG.
     // What the Agent allows, the pixel and the press are decided by the capture stage; nothing is computed here.
@@ -556,6 +690,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        // The position is in the grid's own coordinates, which are the pixels of the JPEG as the camera sent it. A picture drawn turned
+        // (#463) is turned by the grid's layout transform, which GetPosition takes back, so the click reaches the same pixel either way.
         var position = eventArgs.GetPosition(picture);
         eventArgs.Handled = true;
         stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));
@@ -625,7 +761,7 @@ public partial class MainWindow : Window
         while (current is not null)
         {
             if (current is FrameworkElement element &&
-                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture")
+                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture" or WpdPaneBandId)
             {
                 return true;
             }
@@ -648,7 +784,8 @@ public partial class MainWindow : Window
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false,
             Background = (Brush)FindResource("CardBrush"),
-            Foreground = Foreground,
+            // The main window sets no Foreground, so its own value is the system's black, which cannot be read on the card colour.
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
             FontFamily = FontFamily,
             Resources = Resources,
         };
@@ -659,7 +796,12 @@ public partial class MainWindow : Window
         buttons.Children.Add(accept);
         buttons.Children.Add(cancel);
         var content = new StackPanel { Margin = new Thickness(16) };
-        content.Children.Add(new TextBlock { Text = confirm.Text, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock
+        {
+            Text = confirm.Text,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
+        });
         content.Children.Add(buttons);
         dialog.Content = content;
         return dialog.ShowDialog() == true;
@@ -701,13 +843,37 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
+    // #465: the tick comes every half second. An exception that came out of it each time would reach the application's catch-all
+    // twice a second, which would then give up (it ends the application when exceptions keep coming). The monitor only looks and
+    // sends nothing, so the first failure is told once, the later ones go to the diagnostic record only, and the ticks go on.
+    private bool _monitorTickFailureReported;
+
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)
     {
-        _viewModel.DualBinding.ObserveBindingHostLifetime();
-        // Issue #291: the same half-second tick keeps the time left to capture and the "N seconds
-        // ago" texts current, and closes the stage when the time to capture runs out. TickAsync
-        // does not throw.
-        await _viewModel.DualLiveStage.TickAsync().ConfigureAwait(true);
+        try
+        {
+            _viewModel.DualBinding.ObserveBindingHostLifetime();
+            // Issue #291: the same half-second tick keeps the time left to capture and the "N seconds
+            // ago" texts current, and closes the stage when the time to capture runs out. TickAsync
+            // does not throw.
+            await _viewModel.DualLiveStage.TickAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
+        {
+            if (_monitorTickFailureReported)
+            {
+                System.Diagnostics.Trace.TraceError(
+                    $"host-lifetime-monitor-tick-failed kind={UnhandledExceptionPolicy.KindName(exception)}");
+            }
+            else
+            {
+                _monitorTickFailureReported = true;
+                if (!App.TryReportUnexpected(exception, "host-lifetime-monitor-tick"))
+                {
+                    throw;
+                }
+            }
+        }
     }
 
     // メニューバー（issue #34）の code-behind ハンドラ。「保存先を指定」「技術情報」

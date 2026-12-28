@@ -374,8 +374,13 @@ void TestAHoldStopsEveryPurposeTheSame(const fs::path& scratch) {
         Check(run.operations.empty(), label + ": no command and so no shutter is sent to either body");
         Check(run.completion.result.camera_side == pair.completion.result.camera_side, label + ": the camera side says what a pair capture says");
         Check(run.completion.result.rows.size() == pair.completion.result.rows.size(), label + ": the rows of the end are those of a pair capture");
-        for (std::size_t i = 0; i < run.completion.result.rows.size() && i < pair.completion.result.rows.size(); ++i)
-            Check(run.completion.result.rows[i].text == pair.completion.result.rows[i].text, label + ": row " + std::to_string(i) + " is the same sentence");
+        // #466: the rows are those of a pair capture, with the press of the calibration screen in the place of the press of the capture
+        // screen (AdaptRowsToCalibrationShotDraft), since the capture button is not on the calibration screen.
+        auto expected_rows = pair.completion.result.rows;
+        capture_stage_text::AdaptRowsToCalibrationShotDraft(expected_rows);
+        for (std::size_t i = 0; i < run.completion.result.rows.size() && i < expected_rows.size(); ++i)
+            Check(run.completion.result.rows[i].text == expected_rows[i].text,
+                label + ": row " + std::to_string(i) + " is the sentence of a pair capture, with the press of the calibration screen");
         Check(!run.completion.calibration.has_value() || run.completion.calibration->end == WpdAgentCalibrationShotEnd::failed, label + ": the shot ends as a failure");
         Check(run.verified_reviews == 0 && !run.completion.may_restart, label + ": nothing is composed and Live is not asked for");
     }

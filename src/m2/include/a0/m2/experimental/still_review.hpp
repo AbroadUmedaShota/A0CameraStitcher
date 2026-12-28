@@ -13,6 +13,7 @@
 #include <string_view>
 #include "a0/m2/experimental/review_alignment.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/experimental/overlap_estimation.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/experimental/capture_registration.hpp"
@@ -29,6 +30,15 @@ struct PreviewReviewGeometry {
     std::uint64_t revision{};
     MountOrientation orientation{MountOrientation::normal};
 };
+// The geometry a review request and a saved review carry (the name the quarter-turn functions below use).
+using ReviewGeometry = PreviewReviewGeometry;
+// The count each original is turned by for the estimator and the remake: the placement's when there is one, otherwise
+// QuarterTurnsOf(geometry.orientation) for both bodies. `body` is the original's own camera (CAM-A's original is turned by CAM-A's
+// count whichever side it is on). The registered composite (condition v3/v4) never turns an original; it maps the stored order.
+[[nodiscard]] inline QuarterTurns ReviewTurnsOfBody(const ReviewGeometry& geometry, const std::optional<CompositePlacement>& placement, RigBody body) {
+    if (placement) return TurnsOf(placement->placement, body);
+    return QuarterTurnsOf(geometry.orientation);
+}
 // Approximate normalized-frame translation only. Optical field-of-view
 // equivalence has NOT been measured. Never produces a rig profile or approval.
 inline render::PairRenderParameters ScalePreviewReviewGeometry(
@@ -405,6 +415,11 @@ struct StillReviewRequest {
     // #445: set only for a remake from the saved photos. The writer then needs fixed_composite_registration with a
     // confirmed_position, and refuses (std::invalid_argument) without them.
     std::optional<PriorCaptureStages> prior_stages;
+    // #463: how the two bodies were placed and turned when the composite was made, and whether the condition used was a provisional one. Absent: the
+    // placement of the condition the composite is made with, not provisional, the layout record read (rig_placement.hpp, CompositePlacement). The
+    // report is v14 exactly when NeedsPlacementInReport(placement) holds; otherwise it is the report it was before. The originals stay in alias order
+    // (camera_a_original is CAM-A's); the writer puts them in their slots itself. Keep it the last field.
+    std::optional<CompositePlacement> placement;
 };
 // Why a fixed composite could not be made for a capture. The writer throws it
 // before any output exists, so the caller knows that only the originals remain.
@@ -540,6 +555,9 @@ struct SavedStillReview {
     // mapping is the profile's with the recorded registration. width/height are the condition's raster. A tool that places B by
     // a similarity must refuse it.
     std::optional<SavedFixedCompositeRegistration> fixed_composite_registration;
+    // v14 reports only (#463): the placement the report records (rigLayout, provisionalCondition, parentConditionSha256, rigLayoutRecordUnreadable).
+    // Absent for every earlier report, which means the condition's own placement with A on the left.
+    std::optional<CompositePlacement> placement;
 };
 // StillReview manual fields (#382). They start at the geometry the report
 // actually rendered, so a re-Merge without edits keeps the parent geometry.

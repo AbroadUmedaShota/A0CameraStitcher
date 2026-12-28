@@ -337,6 +337,106 @@ static class WpdPairReviewRevisionTests
         Check.False(File.Exists(Path.Combine(folder, "mixed.jpg")), "Names that disagree write nothing.");
     }
 
+    // #469: a temporary file that an earlier write of a record left behind stops neither the save, the read nor the acceptance in the
+    // WPD pair store, whether it belongs to another result or to this one. It is never read (the last content below would turn the
+    // record into Accepted if it were) and never removed. The two listings of a whole folder still refuse.
+    internal static async Task ALeftoverTemporaryRecordStopsNothingInThePairStoreAsync()
+    {
+        foreach (var ofThisResult in new[] { false, true })
+        {
+            using var material = new Material();
+            material.WriteOriginals();
+            material.WriteFolder("review", material.First);
+            Directory.CreateDirectory(material.MetadataRoot);
+            var target = ofThisResult ? material.RunId : "run-999-9";
+            var planted = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            void Leave(byte[] content)
+            {
+                var path = material.RecordFile(target) + "." + Guid.NewGuid().ToString("N") + ".partial";
+                File.WriteAllBytes(path, content);
+                planted.Add(path, content);
+            }
+
+            // A write that stopped before its first byte, and one that stopped half-way. Both are there before the first save.
+            Leave([]);
+            Leave(Encoding.UTF8.GetBytes("{\"resultId\": \"" + target));
+            var service = new WpdPairReviewService(material.Root);
+            var pending = await service.OpenAsync(material.Result(null, material.First));
+            Check.Equal("Pending", pending.Record.State);
+            SameRecord(pending.Record, (await service.OpenAsync(material.Result(null, material.First))).Record);
+
+            // A whole Accepted record under a temporary name: an acceptance that stopped before it took the record's name.
+            var text = File.ReadAllText(material.RecordFile(material.RunId));
+            var acceptedText = text.Replace("\"state\": \"Pending\"", "\"state\": \"Accepted\"", StringComparison.Ordinal);
+            Check.False(string.Equals(text, acceptedText, StringComparison.Ordinal), "The planted copy differs from the record.");
+            Leave(Encoding.UTF8.GetBytes(acceptedText));
+            var store = FileOperatorReviewStore.ForWpdPairReviews(material.MetadataRoot);
+            Check.Equal("Pending", (await store.ReadWpdPairAsync(material.RunId, default)).State);
+
+            var accepted = await service.AcceptAsync(pending.Record);
+            Check.Equal("Accepted", accepted.State);
+            Check.Equal("Accepted", (await store.ReadWpdPairAsync(material.RunId, default)).State);
+
+            // After a start of the app again, the result is still read and output.
+            var again = new WpdPairReviewService(material.Root);
+            var reopened = await again.OpenAsync(material.Result(null, material.First));
+            SameRecord(accepted, reopened.Record);
+            var folder = Directory.CreateDirectory(Path.Combine(material.Root, "export")).FullName;
+            await again.ExportAsync(reopened.Record, Path.Combine(folder, "a.jpg"));
+            Check.SequenceEqual(material.First, File.ReadAllBytes(Path.Combine(folder, "a.jpg")));
+
+            await Check.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
+            await Check.ThrowsAsync<InvalidDataException>(() => store.QueryReadOnlyAsync());
+
+            // Every leftover is there with its bytes, and the writes that succeeded left none of their own.
+            Check.Equal(planted.Count, Directory.EnumerateFiles(material.MetadataRoot, "*.partial").Count());
+            foreach (var (path, content) in planted)
+                Check.SequenceEqual(content, File.ReadAllBytes(path));
+        }
+    }
+
+    // The stores of the other kinds of review are as they were (#469 changes the WPD pair store only): a leftover, of another record or
+    // of this one, refuses the read, the acceptance and both listings, and is kept. A save was never refused for it here.
+    internal static async Task ALeftoverTemporaryRecordStillRefusesInTheOtherStoresAsync()
+    {
+        foreach (var ofThisResult in new[] { false, true })
+        {
+            var directory = Directory.CreateTempSubdirectory("a0-review-leftover-");
+            try
+            {
+                var store = new FileOperatorReviewStore(directory.FullName);
+                var pending = new OperatorReviewRecord
+                {
+                    ResultId = Guid.NewGuid().ToString("N"),
+                    TransactionId = Guid.NewGuid().ToString("N"),
+                    ReviewKind = "OriginalsOnly",
+                    State = "Pending",
+                    UpdatedAtUtc = new DateTimeOffset(2026, 9, 21, 0, 0, 0, TimeSpan.Zero),
+                };
+                await store.SaveAsync(pending);
+                var record = Directory.EnumerateFiles(directory.FullName, "*.json").Single();
+                var bytes = File.ReadAllBytes(record);
+                var leftover = (ofThisResult ? record : Path.Combine(directory.FullName, "other.json")) +
+                    "." + Guid.NewGuid().ToString("N") + ".partial";
+                File.WriteAllText(leftover, "{");
+
+                await Check.ThrowsAsync<InvalidDataException>(() => store.ReadOneReadOnlyAsync(pending.ResultId));
+                await Check.ThrowsAsync<InvalidDataException>(() => store.AcceptPendingAsync(pending));
+                await Check.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
+                await Check.ThrowsAsync<InvalidDataException>(() => store.QueryReadOnlyAsync());
+                Check.SequenceEqual(bytes, File.ReadAllBytes(record));
+
+                await store.SaveAsync(pending with { ResultId = Guid.NewGuid().ToString("N") });
+                Check.Equal(2, Directory.EnumerateFiles(directory.FullName, "*.json").Count());
+                Check.Equal("{", File.ReadAllText(leftover));
+            }
+            finally
+            {
+                directory.Delete(recursive: true);
+            }
+        }
+    }
+
     // The records are compared by their names and facts: the lists inside a record are compared by reference.
     private static void SameRecord(OperatorReviewRecord expected, OperatorReviewRecord actual)
     {

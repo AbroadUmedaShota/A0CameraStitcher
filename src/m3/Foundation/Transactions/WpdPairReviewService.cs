@@ -253,7 +253,9 @@ internal sealed partial class WpdPairReviewService
 internal enum WpdExportFailure
 {
     NameTaken, FolderMissing, NotFixedLocal, ReparsePoint, Other, OwnFolder,
-    AccessDenied, Unsupported, NotVerified, TimedOut, ThisComputerShare
+    AccessDenied, Unsupported, NotVerified, TimedOut, ThisComputerShare,
+    // #469: the destination has no room left for the file. Added last, so that no value moved.
+    DestinationFull
 }
 
 // A failed export to a chosen folder. Failure says which kind; InnerException is the original error when there is one.

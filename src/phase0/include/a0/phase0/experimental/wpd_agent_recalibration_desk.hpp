@@ -9,11 +9,13 @@
 // What the desk writes goes through the sinks of its boundaries (the job's record, the confirmation with the mark, the profile copy and the
 // revision); what it reads of the settings comes from its boundaries (the mark, the condition in force). Every sentence it shows is a function
 // of recalibration_text.hpp; the desk makes none. The job, the confirmation and the composite run one at a time on the desk's one worker.
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/recalibration_confirm_core.hpp"
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/recalibration_mark.hpp"
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -50,6 +52,12 @@ struct WpdAgentRecalibrationFacts {
     // The position that the live view is drawn with was set by hand (placement.source is manual). Only the rows of the way in read it: a
     // position by hand is dropped when a calibration is used, and the rows say so.
     bool position_set_by_hand{};
+    // The placement of the two bodies in force (rig_placement.hpp); empty when the session does not say it. No row reads it now: a placement
+    // whose bodies are turned one by an odd and one by an even count is calibrated like any other, so the way in warns of none.
+    std::optional<a0::m2::experimental::RigPlacement> placement;
+    // The placement in force has no condition that can draw it (the condition's code layout_uncovered): the way in says so in one row and the
+    // calibration starts from the two photographs it takes.
+    bool placement_uncovered{};
 };
 
 // What the desk needs from the outside. The product's are made by MakeWpdAgentProductRecalibrationBoundaries; a test gives its own.
@@ -74,6 +82,9 @@ struct WpdAgentRecalibrationBoundaries {
     std::function<void(const std::function<void()>&)> low_priority;     // the worker one step below normal; empty: as it is
     std::function<void(std::string_view)> log;                          // a hash only as an 8-hex tag (L3)
     unsigned thread_count{0};
+    // The placement of the two cameras (#463), made by the product's boundaries under the same settings root. The desk does not use them: the
+    // unit of the calibration hands them on to the boundary (WpdAgentRecalibrationBoundary::rig_layout). A test leaves them empty.
+    AgentRigLayoutParts rig_layout;
 };
 
 // The time an Agent must still have to open or shoot: two shots with their close, the sample and the decided composite (L8).
@@ -92,6 +103,11 @@ struct WpdAgentRecalibrationTick {
     std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
     // No verified report: a calibration composite never moves the live view (ShouldApplyVerifiedReview is true for a pair capture only).
     bool condition_written{};                                            // a revision was written: the mark was read again
+    // A revision was written, or the commit stopped where one may have been placed all the same (#304): a stop after the write of the
+    // revision began (its read-back failed, or a write threw), or a worker that threw. Only the stops that come before anything of the
+    // revision is written (StoppedBeforeWriting) leave it false. The session reads the condition again when it is set; reading it again
+    // when nothing was written changes nothing, while a revision in force that is not read again would leave "not calibrated" on the screen.
+    bool condition_may_be_written{};
 };
 
 // ---- The names of the pipe for the words of the flow, and the sentences of the refusals ----
@@ -225,6 +241,40 @@ namespace wpd_agent_recalibration_desk_detail {
     return out;
 }
 
+// Whether a confirmation that was not written stopped before anything of the revision was written (RunRecalibrationConfirm,
+// recalibration_confirm_core.hpp): the outcome could not be used or was not acknowledged, the placement changed, or the revision in force is
+// not the one the candidate was made from. Every other reason, an unknown one included, may come after the revision was placed.
+[[nodiscard]] inline bool StoppedBeforeWriting(std::string_view reason) noexcept {
+    return reason == "not-usable" || reason == "not-acknowledged" || reason == "condition-changed" ||
+        reason == a0::m2::experimental::kPlacementChangedCode;
+}
+
+// Whether the chain of revisions holds no revision of the new record format (a v4 record) yet. An empty chain says false: with no revision
+// there is nothing to compare, and the calibration always comes from one.
+[[nodiscard]] inline bool ChainHasNoNewFormatRevision(const std::vector<RecalibrationRevisionLink>& chain) noexcept {
+    return !chain.empty() && std::none_of(chain.begin(), chain.end(), [](const RecalibrationRevisionLink& link) { return link.new_format; });
+}
+
+// Whether the revision that a confirmation would write is the first one of the new record format (#464 H-4): its own text is a v4 record and
+// no revision of the chain in the settings folder is one yet. Both are said by the same reader, ParseFixedCompositeConditionV3, whose
+// `placement` is set exactly when the record is a v4 (the writer, FormatFixedCompositeConditionV3, writes v4 exactly for a condition
+// with a placement): the text here, the chain through the one reader of the chain (RecalibrationFolderMarkSource). The text is the one the
+// confirmation writes (RunRecalibrationConfirmCore checks it against the writer).
+// Read only. Anything that cannot be read or told, the folder included, says false: the row is a warning, and a missing warning stops nothing.
+[[nodiscard]] inline bool WritesFirstNewFormatRevision(std::string_view revision_text, const std::filesystem::path& settings_folder,
+    const a0::m2::experimental::FixedCompositeSha256& hash) noexcept {
+    namespace m2e = a0::m2::experimental;
+    try {
+        if (!m2e::ParseFixedCompositeConditionV3(revision_text).placement) return false;
+        // A folder that is not given, or not absolute, would be read from the current folder.
+        if (settings_folder.empty() || !settings_folder.is_absolute() || !hash) return false;
+        RecalibrationFolderMarkSource source(settings_folder, std::filesystem::path{}, hash);
+        return ChainHasNoNewFormatRevision(source.ReadRevisionChain());
+    } catch (...) {
+        return false;
+    }
+}
+
 // A row of the calibration: a sentence the pipe's rules refuse is left out, and the list keeps its limit.
 inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
@@ -244,7 +294,9 @@ inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, 
 }
 
 // A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the kept kinds goes to its place among
-// them; when the list is full, the last row that may be dropped makes room for it. Any other row goes at the end while there is room.
+// them; when the list is full, the last row that may be dropped makes room for it. The notice of a hold is never that row (#304): a
+// composite and its notice can fill the list (AppendHoldNotice of wpd_camera_agent_v3_capture.hpp), and the row of the mark comes after
+// them. Any other row goes at the end while there is room.
 // True when the row was placed; false when the sentence was refused by the pipe's rules or the list had no room for it.
 inline bool AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
@@ -257,7 +309,7 @@ inline bool AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::s
     }
     if (result.rows.size() >= kWpdAgentV3MaxRows) {
         const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
-            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4; });
+            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4 && row.kind != "holdNotice"; });
         if (droppable == result.rows.rend()) return false;
         result.rows.erase(std::next(droppable).base());
     }
@@ -495,9 +547,11 @@ public:
 
     // The end of a shot (TakeCalibrationShot). Feeds capture_finished; keeps the shot as the mat pair or gives it to the job. A failed shot
     // puts its rows at the head of `rows` (warning rows: the calibration's sentence that the shot could not be taken, then the sentences of the
-    // reasons that the capture's failed result gave, `failure_rows`), until flowSerial moves or the next press is taken.
+    // reasons that the capture's failed result gave, `shot_rows`), until flowSerial moves or the next press is taken. A shot that did not
+    // fail can come with rows too (#426: the warning that it was taken with Live View stopped and closed first, so the focus may have
+    // moved): they are put at the head the same way, as warning rows, without the sentence of a failed shot. The flow goes on as always.
     [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, const WpdAgentRecalibrationFacts& facts,
-        std::vector<WpdAgentV3Row> failure_rows = {}) {
+        std::vector<WpdAgentV3Row> shot_rows = {}) {
         const bool expected = (state_.phase == RecalibrationPhase::capturing_mat && shot.purpose == WpdAgentCapturePurpose::calibration_mat) ||
             (state_.phase == RecalibrationPhase::capturing_drawing && shot.purpose == WpdAgentCapturePurpose::calibration_drawing);
         if (!expected) {
@@ -520,22 +574,29 @@ public:
             HeadRows rows;
             rows.flow_serial = state_.flow_serial;
             wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, RecalibrationShotFailedText());
-            for (auto& row : failure_rows)
+            for (auto& row : shot_rows)
                 wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, std::move(row.text));
             failure_rows_ = std::move(rows);
+        } else if (!shot_rows.empty()) {
+            HeadRows rows;
+            rows.flow_serial = state_.flow_serial;
+            for (auto& row : shot_rows)
+                wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, std::move(row.text));
+            if (!rows.rows.empty()) failure_rows_ = std::move(rows);
         }
         return resume;
     }
 
     // A Recalibration press that was refused (by the flow, or by the capture path for the shot the flow asked for): one refusal row at the
     // head of `rows` with the calibration's sentence for the shot it concerns, until flowSerial moves or the next press is taken, and the
-    // flow's word in the log (the code of the answer is one of seven, so the log keeps the reason).
-    void Refused(RecalibrationRefusal refusal, RecalibrationShot shot) {
+    // flow's word in the log (the code of the answer is one of seven, so the log keeps the reason). `sentence`: what the row says when the
+    // capture path gave a sentence of its own (#469); empty: the sentence of the refusal.
+    void Refused(RecalibrationRefusal refusal, RecalibrationShot shot, std::string sentence = {}) {
         Log("recalibration_press_refused=" + std::string(RecalibrationRefusalCode(refusal)));
         HeadRows row;
         row.flow_serial = state_.flow_serial;
         wpd_agent_recalibration_desk_detail::AddRow(row.rows, RecalibrationRowKind::refusal,
-            wpd_agent_recalibration_pipe_detail::RefusalSentenceOf(refusal, shot));
+            sentence.empty() ? wpd_agent_recalibration_pipe_detail::RefusalSentenceOf(refusal, shot) : std::move(sentence));
         refusal_rows_ = std::move(row);
     }
 
@@ -560,6 +621,8 @@ public:
         case WorkKind::job: tick.resume_live = JobEnded(std::move(work), facts) || tick.resume_live; break;
         case WorkKind::commit: {
             const bool written = work.confirm && work.confirm->written;
+            tick.condition_may_be_written =
+                written || !work.confirm || !wpd_agent_recalibration_desk_detail::StoppedBeforeWriting(work.confirm->reason);
             if (work.confirm) {
                 for (const auto& line : work.confirm->log_lines) Log(line);
             } else {
@@ -757,6 +820,8 @@ private:
         bool after_writing{};   // the composite follows a revision that was written (the sentence of its row says which one)
         // The sentence that says which revision a composite was made with, when that is not the one the flow went by (made on the worker).
         std::optional<std::string> revision_row;
+        // The revision of the job's candidate is a v4 record and the chain has none yet (#464 H-4), judged on the worker.
+        bool first_new_format{};
     };
 
     void Log(std::string_view line) const {
@@ -823,6 +888,7 @@ private:
     void ForgetOutcome() {
         outcome_.reset();
         outcome_images_.clear();
+        first_new_format_ = false;
     }
 
     // L1: the job starts only when the SHA-256 of the two pairs that the capture verified are all there.
@@ -861,6 +927,10 @@ private:
         request.sha_b = drawing.originals[1].sha256;
         request.pair_id = pair_id;
         request.measured_at_utc = drawing_measured_utc_;
+        // The placement of the two cameras that each pair was taken with (fixed when its view froze): the job refuses a pair on the mat that
+        // was taken with another placement than the drawing's, and makes the provisional parent from the drawing's.
+        if (drawing.setup.composite_placement) request.rig_layout = drawing.setup.composite_placement->placement;
+        if (mat && mat->setup.composite_placement) request.rig_layout_at_mat = mat->setup.composite_placement->placement;
         if (mat) {
             RecalibrationMatPair pair;
             pair.original_a = mat->originals[0].path;
@@ -895,6 +965,9 @@ private:
             } catch (...) {
                 work.outcome = detail::FailedOutcome(pair_id);
             }
+            // Read on the worker (it reads the chain of revisions): whether the revision to be written is the first of the new format.
+            if (work.outcome->candidate)
+                work.first_new_format = detail::WritesFirstNewFormatRevision(work.outcome->candidate->text, request.settings_folder, request.hash);
             if (const auto sample = detail::SampleImageOf(observing.SampleFolder(), work.outcome->pair_id))
                 work.images.push_back(*sample);
             if (observing.Crops()) work.images.push_back(*observing.Crops());
@@ -926,6 +999,7 @@ private:
         }
         outcome_ = std::move(outcome);
         outcome_images_ = std::move(work.images);
+        first_new_format_ = work.first_new_format;
         Log("recalibration_job_finished=1 verdict=" + std::string(RecalibrationVerdictCode(verdict)));
         return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::JobFinished(verdict, kind), facts.flow), facts, nullptr);
     }
@@ -952,10 +1026,15 @@ private:
             return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Committed(false), facts.flow), facts, nullptr);
         }
         // The outcome stays as it is while the worker reads it: nothing changes it in the stage committing.
-        StartWorker(WorkKind::commit, [outcome = &*outcome_, hash = boundaries_.hash, acknowledge_unverified,
+        // The placement cannot change while a calibration is open (the press that changes it is refused in every phase), so the placement of
+        // the drawing's shot is the placement now.
+        std::optional<a0::m2::experimental::RigPlacement> rig_now;
+        if (drawing_shot_ && drawing_shot_->setup.composite_placement) rig_now = drawing_shot_->setup.composite_placement->placement;
+        StartWorker(WorkKind::commit, [outcome = &*outcome_, hash = boundaries_.hash, acknowledge_unverified, rig_now,
             sink = std::shared_ptr<RecalibrationConfirmSink>(std::move(sink))](Work& work) {
             RecalibrationConfirmOptions options;
             options.acknowledge_unverified = acknowledge_unverified;
+            options.rig_layout_now = rig_now;
             work.confirm = RunRecalibrationConfirmCore(*outcome, hash, options, RecalibrationMarkWrite::keep, *sink);
         });
         return false;
@@ -993,8 +1072,9 @@ private:
             if (!compose_pair) throw std::logic_error("the desk has no compose of the drawing's pair");
             work.composed = compose_pair(shot, used, deadline, work.seam_view);
             // The revision that the flow went by: the one it wrote, or the one the drawing's shot was taken under. A composite that was made with
-            // another revision says which (the development window says it too).
-            if (used && work.composed->kind == WpdAgentV3ResultKind::Composite) {
+            // another revision says which (the development window says it too). A composite that kept the shot's own condition (a provisional
+            // shot whose calibration was not used, or a condition read for another placement) was not made with the revision read: no row.
+            if (used && work.composed->kind == WpdAgentV3ResultKind::Composite && !DecidedComposeKeepsShotCondition(shot.setup, used)) {
                 const std::string_view expected = use_written ? std::string_view(written_revision_sha256) : std::string_view(shot.condition_sha256);
                 work.revision_row = RecalibrationDecidedRevisionRow(expected, used->file_sha256, used->condition.revision.sequence);
             }
@@ -1005,7 +1085,7 @@ private:
         return false;
     }
 
-    // The refusal row, then the rows of a failed shot, then `rows`. Only those made at the flowSerial that stands are shown. The limit of the
+    // The refusal row, then the rows of a shot (a failed one, or the warnings of one that did not fail), then `rows`. Only those made at the flowSerial that stands are shown. The limit of the
     // rows drops the rows at the end, never the ones at the head.
     std::vector<WpdAgentV3Row> WithHeadRows(std::vector<WpdAgentV3Row> rows) const {
         std::vector<WpdAgentV3Row> head;
@@ -1032,6 +1112,7 @@ private:
         }
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
+        if (facts.placement_uncovered) AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryUncoveredText());
         if (facts.position_set_by_hand) AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
         return rows;
     }
@@ -1090,6 +1171,8 @@ private:
             } else {
                 if (state_.verdict == RecalibrationVerdict::usable_unverified) AddRow(rows, K::warning, RecalibrationUncheckedChoiceWarningText());
                 AddRow(rows, K::warning, RecalibrationNoUndoText());
+                // After the rows that were there: it only adds one, and stops and asks for nothing.
+                if (first_new_format_ && outcome_ && outcome_->candidate) AddRow(rows, K::warning, RecalibrationFirstNewFormatRevisionWarningText());
             }
             break;
         }
@@ -1151,6 +1234,7 @@ private:
     std::optional<WpdAgentCalibrationShot> drawing_shot_;
     std::string shot_requested_utc_, mat_measured_utc_, drawing_measured_utc_, mat_registration_;
     std::optional<RecalibrationJobOutcome> outcome_;
+    bool first_new_format_{false};   // the revision of outcome_'s candidate is the first of the new record format (#464 H-4)
     std::vector<WpdAgentV3CalibrationImage> outcome_images_;
     WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
     RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};
@@ -1165,6 +1249,7 @@ private:
         std::vector<WpdAgentV3Row> rows;
     };
     std::optional<HeadRows> refusal_rows_;
+    // The rows of the shot that ended last: those of a failed shot, or the warnings of a shot that did not fail.
     std::optional<HeadRows> failure_rows_;
     std::shared_ptr<wpd_agent_recalibration_desk_detail::JobProgress> progress_;
     std::stop_source stop_;

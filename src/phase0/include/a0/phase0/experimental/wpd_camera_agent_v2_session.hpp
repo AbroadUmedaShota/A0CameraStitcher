@@ -50,6 +50,33 @@ struct WpdAgentStage2Boundaries {
     LiveEstimatorEntrance live_estimate;
     // Runs the worker of the live registration at the host's priority (AgentWorkerRun). Empty: as started.
     AgentWorkerRun live_worker_run;
+    // The record of the placement of the two cameras (the reader and the writer of the record store behind a trusted root). The product's main
+    // gives them; empty: there is never a record, and a placement that was changed is not kept for the next start.
+    AgentRigLayoutReader rig_layout_reader;
+    AgentRigLayoutWriter rig_layout_writer;
+    // The maker of the condition of a placement that is not the condition's own (the calibration's library). Empty: such a placement is not
+    // drawn (layout_uncovered); the cameras go on.
+    AgentProvisionalConditionMaker provisional_condition;
+};
+
+// The placement of the two cameras as the session says it, for the answer to `rigLayout` and for the judgement of the press that changes it.
+struct AgentRigView {
+    a0::m2::experimental::RigPlacement placement;
+    // The placement is the one the condition in force was calibrated for (a provisional condition, or none that can be made, says no).
+    bool calibrated{true};
+    // No composite can be made for the placement (the condition for it cannot be made).
+    bool uncovered{false};
+    // The record of the placement could not be read when it was read (the placement of the condition is used).
+    bool record_unreadable{false};
+    // The serial of the placement (1 at the start; one more for every change that was taken).
+    std::uint64_t serial{1};
+};
+
+// What a change of the placement came to.
+struct AgentRigChange {
+    bool saved{false};
+    std::uint32_t number{0};
+    std::uint64_t serial{0};
 };
 
 // What the stage 2 session reads of a camera besides stage 1: the newest decoded pixels and the level of the newest frame with its history.
@@ -149,7 +176,12 @@ public:
             state.level.push_back(std::move(entry));
         }
         for(std::size_t index=1;index<aliases.size();++index){
-            state.step_cameras.push_back({aliases[index],WpdAgentV2PositionWord(aliases[index],aliases,order?&*order:nullptr,
+            // The hand step moves the picture of the target, the right side of the placement, whichever body stands there (#463); the
+            // pipe keeps the movable alias of hello, and the word names the picture that moves. With today's placement the body on the
+            // right is this alias, so the word is the one of always.
+            const bool sides=order && order->size()==2U && aliases.size()==2U && std::ranges::find(aliases,(*order)[1])!=aliases.end();
+            const std::string& moved=sides?(*order)[1]:aliases[index];
+            state.step_cameras.push_back({aliases[index],WpdAgentV2PositionWord(moved,aliases,order?&*order:nullptr,
                 WpdAgentV2PositionWordKind::Video)});
         }
         return state;
@@ -264,16 +296,50 @@ public:
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
+        // The estimate just before the shot decided no position (#467): the codes it was refused for, read when the view froze (the shot holds P,
+        // so it is also what ApplyCapture keeps in the note). The result says it with the reason (LiveEstimateNotDecidedBeforeCaptureText).
+        bool estimate_not_decided{false};
+        std::vector<std::string> estimate_not_decided_reasons;
+        // Set instead of drawn, grant and runtime when the condition is read and C is decided not to be drawn at the size of the frames: the
+        // size and overlap that the capture is given (the development window's case "no picture by condition"). No position was frozen, so
+        // the view has no runtime and the capture ends nothing on the position machine.
+        std::optional<AgentUndrawableGeometry> no_picture;
     };
     enum class StillCloseProgress { waiting, closed, failed };
+    // #426 (ADR-0044): a still capture may borrow the open sessions of the cameras instead of closing them and opening its own. The
+    // workers of the cameras park at a frame boundary (the hold), the capture borrows the parked sessions (the loan) and gives them
+    // back, and the sessions are then stopped and closed as a capture of today closes them. All of it is there only when the cameras
+    // of this session carry the hand-over word (camera.Loan()): with any other camera every function below answers "not possible" and
+    // touches nothing, so the capture closes the sessions first, as before. Host thread, under the host lock.
+    static constexpr bool kStillLoan=requires(Camera& camera){camera.Loan();};
+    //   waiting      the workers have not all parked, or the lanes and the check of a hand step have not ended
+    //   held         every worker is parked with Live View on, and the lanes are ended: the sessions may be lent (TakeStillLoan)
+    //   closed_path  the hold is over without a loan (a worker did not park in time, or Live View was off at the frame boundary) and
+    //                the close of today has begun in its place: the caller goes on with PollStillClose, and the capture is taken
+    //                with closed sessions
+    //   live_ending  Live ends by itself (a failure, or a stop): nothing is closed by the capture; the caller polls PollLiveEnd
+    enum class StillHoldProgress { waiting, held, closed_path, live_ending };
+    enum class LiveEndProgress { waiting, closed, blocked };
+    // How long the workers get to park. The lanes and the check of a hand step keep the wait of a close of today (the caller's).
+    static constexpr std::chrono::seconds kStillHoldAckLimit{3};
 
     // Stage 3's future host calls these under its host lock. The displayed
     // plan and frame times are read from one composite publication.
+    // With the condition read, a pair capture is taken when C is drawn (the plan in force is drawn with the position) and also when C is
+    // decided not to be drawn at the size of the frames (UndrawableGeometry): the capture then composes at the geometry level that needs no
+    // position, as in the development window. Not yet drawn, a position waiting to be baked and stale frames still wait.
     [[nodiscard]] bool CanFreezeStillView(){
         if(!StillTargets())return false;
         if(!condition_ || !condition_->Read())return true;
         const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
-        return picture && runtime_ && runtime_->DrawnWithPlacement(picture->plan);
+        if(!picture)return CompositeUndrawableByCondition();
+        return runtime_ && runtime_->DrawnWithPlacement(picture->plan);
+    }
+
+    // The condition is read and the lane has decided that C is not drawn at the size of the frames in the pass it last made (never true
+    // before a pass, while C waits or is drawn, or when the frames are stale).
+    [[nodiscard]] bool CompositeUndrawableByCondition() const {
+        return condition_ && condition_->Read() && lane_ && lane_->UndrawableGeometry().has_value();
     }
 
     // Whether FreezeStillViewOneCamera can give its view now: the bodies that Live shows (both, or the one that the search found, #460) have a
@@ -290,11 +356,25 @@ public:
         if(condition_)view.condition=*condition_;
         if(!view.condition.Read())return seen_serial==0?std::optional{std::move(view)}:std::nullopt;
         const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
-        if(!picture || !runtime_ || picture->serial!=seen_serial)return std::nullopt;
-        const auto hand_waited=runtime_->Status().placement.hand_wanted.has_value();
+        if(!picture){
+            // C is decided not to be drawn at the size of the frames: the view carries the condition and the geometry only. As in the
+            // development window nothing of the position machine is begun (no grant, no runtime), the hand presses that wait are left as
+            // they are and no press is counted as dropped. The v3 session has judged the serial that the person saw before this is called.
+            const auto geometry=lane_?lane_->UndrawableGeometry():std::nullopt;
+            if(!geometry)return std::nullopt;
+            view.no_picture=geometry;
+            return view;
+        }
+        if(!runtime_ || picture->serial!=seen_serial)return std::nullopt;
+        const auto placement_before=runtime_->Status().placement;
+        const auto hand_waited=placement_before.hand_wanted.has_value();
         auto begin=runtime_->BeginCapture(picture->plan,seen_serial);
         if(!begin.grant)return std::nullopt;
         try{
+            if(placement_before.outcome==LivePlacementOutcomeKind::not_decided){
+                view.estimate_not_decided=true;
+                view.estimate_not_decided_reasons=placement_before.last_failure;
+            }
             view.drawn=picture->plan;
             view.grant=std::move(begin.grant);
             view.runtime=runtime_;
@@ -323,10 +403,12 @@ public:
         return view;
     }
 
+    // Not while a hold of the workers is open (#426): a hold ends by EndStillLoan or AbortStillLoan, which begin the close or the stop.
     [[nodiscard]] bool BeginStillClose(){
-        if(still_closing_ || !base_.LiveRunning())return false;
+        if(still_closing_ || still_holding_ || !base_.LiveRunning())return false;
         still_closing_=true;
         still_stop_sent_=false;
+        still_live_ending_=false;
         if(lane_)lane_->RequestStop();
         return true;
     }
@@ -355,7 +437,156 @@ public:
         return closed?StillCloseProgress::closed:StillCloseProgress::waiting;
     }
 
-    void EndStillClose() noexcept {still_closing_=false;still_stop_sent_=false;}
+    // The end of a capture's still. A hold or a loan that is still open here (the capture ended on a way that did not end it) is ended
+    // by the stop of Live, so that no worker stays parked after the capture.
+    void EndStillClose() noexcept {AbortStillLoan();still_closing_=false;still_stop_sent_=false;still_live_ending_=false;}
+
+    // Asks the worker of every camera of the running session to park at its next frame boundary, and the lanes to stop as a close does.
+    // False: nothing is asked (the cameras carry no hand-over word, a close or a hold is under way, Live does not run, or a camera did not
+    // take the request); what was asked is withdrawn and the caller takes the close of today.
+    [[nodiscard]] bool BeginStillHold(){
+        if constexpr(kStillLoan){
+            if(still_closing_ || still_holding_ || !base_.LiveRunning())return false;
+            bool asked=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t,Camera& camera){
+                if(asked && !camera.Loan().RequestHold())asked=false;
+            });
+            if(!running || !asked){
+                ReleaseStillHold();
+                return false;
+            }
+            still_holding_=true;
+            still_held_=false;
+            still_lent_=false;
+            still_live_ending_=false;
+            still_hold_limit_=Clock::now()+kStillHoldAckLimit;
+            if(lane_)lane_->RequestStop();
+            return true;
+        }else return false;
+    }
+
+    // The wait for the hold. Sends nothing to a camera. A worker that parked has read the Live View state of its body at the frame
+    // boundary; only "on" for every camera lets the sessions be lent. A hold that ends here without a loan begins the close of today.
+    [[nodiscard]] StillHoldProgress PollStillHold(){
+        if constexpr(kStillLoan){
+            if(!still_holding_)return still_live_ending_?StillHoldProgress::live_ending:StillHoldProgress::closed_path;
+            if(still_held_)return StillHoldProgress::held;
+            bool ended=false,parked=true,live_on=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t,Camera& camera){
+                using Word=decltype(camera.Loan().State());
+                using Before=decltype(camera.LoanBefore());
+                if(camera.done.load() || camera.failed.load())ended=true;
+                if(camera.Loan().State()!=Word::Held)parked=false;
+                else if(camera.LoanBefore()!=Before::On)live_on=false;
+            });
+            if(!running || ended){
+                // Live ends by itself. Nothing is given back: a worker that is asked or parked ends by the stop of its pair.
+                still_holding_=false;
+                still_live_ending_=true;
+                LaneLog("C agent_still_hold result=live_ending quality_accepted=0");
+                return StillHoldProgress::live_ending;
+            }
+            if(!parked){
+                if(Clock::now()<still_hold_limit_)return StillHoldProgress::waiting;
+                ReleaseStillHold();
+                LaneLog("C agent_still_hold result=closed_path part=workers quality_accepted=0");
+                return StillHoldToClose();
+            }
+            if(!live_on){
+                // The workers stay parked: the stop of the close that follows ends them, and no frame is asked for in between.
+                LaneLog("C agent_still_hold result=closed_path part=live_off quality_accepted=0");
+                return StillHoldToClose();
+            }
+            if(lane_ && !lane_->Quiescent())return StillHoldProgress::waiting;
+            if(hand_->future.valid() &&
+                hand_->future.wait_for(std::chrono::seconds{0})!=std::future_status::ready)
+                return StillHoldProgress::waiting;
+            if(lane_)lane_->Join();
+            hand_->Advance();
+            still_held_=true;
+            return StillHoldProgress::held;
+        }else return StillHoldProgress::closed_path;
+    }
+
+    // Lends every parked session of the running session, after PollStillHold answered held. `visit(index, camera, token)` is called for
+    // each camera with the token of its lend, with the mutex of the Live session held: true says that the visitor keeps the token and
+    // gives the session back with it (camera.Loan().Return(token)); false, or an exception, gives that session back here at once. False:
+    // not every session was lent and kept; the hold stays, the caller gives back what its visitor kept and ends the hold (EndStillLoan).
+    template<class Visit>
+    [[nodiscard]] bool TakeStillLoan(Visit&& visit){
+        if constexpr(kStillLoan){
+            if(!still_holding_ || !still_held_ || still_lent_)return false;
+            bool lent=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+                if(!lent)return;
+                const auto token=camera.Loan().Lend();
+                if(!token){lent=false;return;}
+                bool kept=false;
+                try{kept=visit(index,camera,*token);}catch(...){}
+                if(!kept){
+                    (void)camera.Loan().Return(*token);
+                    lent=false;
+                }
+            });
+            if(!running || !lent)return false;
+            still_lent_=true;
+            return true;
+        }else{
+            (void)visit;
+            return false;
+        }
+    }
+
+    // The end of a hold or of a loan by the close of today: the lanes are ended (or ending), the stop of Live is sent by PollStillClose
+    // and the workers stop and close their sessions. It also withdraws a hold that was not answered yet. A session that is still lent
+    // is not stopped under its borrower: its worker waits for the return. True: the close has begun (PollStillClose, EndStillClose).
+    // False: there was no hold, or Live is ending by itself (PollLiveEnd).
+    bool EndStillLoan() noexcept {
+        if constexpr(kStillLoan){
+            if(!still_holding_)return false;
+            still_holding_=false;
+            still_held_=false;
+            still_lent_=false;
+            try{
+                if(BeginStillClose())return true;
+            }catch(...){}
+            still_live_ending_=true;
+            return false;
+        }else return false;
+    }
+
+    // The end of a hold or of a loan when the capture cannot go on (a failure of the host, the ending of the process): the stop of Live
+    // is asked at once, as a press of the stop does, and no close of a still is under way afterwards. Nothing when no hold is open.
+    void AbortStillLoan() noexcept {
+        if constexpr(kStillLoan){
+            if(!still_holding_)return;
+            still_holding_=false;
+            still_held_=false;
+            still_lent_=false;
+            bool stop_taken=false;
+            try{stop_taken=RequestLiveStop();}catch(...){}
+            try{if(lane_)lane_->RequestStop();}catch(...){}
+            if(stop_taken)return;
+            // The stop was not taken. When Live ends by itself the workers end with it; when it still runs they are given their sessions
+            // back, so that none stays parked.
+            bool running=false;
+            try{running=base_.LiveRunning();}catch(...){}
+            if(running)ReleaseStillHold();
+        }
+    }
+
+    // Whether Live has ended by itself: no stop is sent by this call.
+    [[nodiscard]] LiveEndProgress PollLiveEnd(){
+        if constexpr(kStillLoan){
+            if(base_.LiveBlocked())return LiveEndProgress::blocked;
+            return base_.LiveWorkersIdle()?LiveEndProgress::closed:LiveEndProgress::waiting;
+        }else return LiveEndProgress::closed;
+    }
+
+    // A hold was asked and is neither ended nor found over (PollStillHold decides).
+    [[nodiscard]] bool StillHoldActive() const noexcept {return still_holding_;}
+    // The hold found Live ending by itself, or the close of a hold could not begin because Live no longer runs (PollLiveEnd decides).
+    [[nodiscard]] bool StillLiveEnding() const noexcept {return still_live_ending_;}
 
     // "自動に戻す" from the pipe (stage 3). False: not allowed now (no runtime or no lanes, or Live is not running); nothing was changed. True: taken, and what it
     // came to is said in the handNotice row (AgentHandReturnPress: the development preview's sentences, a stale picture judged as a hand step's is).
@@ -439,6 +670,75 @@ public:
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
     [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0 || hand_->undrawn;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
+
+    // ---- the placement of the two cameras (#463) ----
+    // The placement now, whether the condition in force was calibrated for it, and its serial. Reads the record once and, while no session has
+    // read the condition after the last change, the condition once more (no log line, no lane); sends nothing and writes nothing.
+    // After ForgetRigCondition the condition is read once more, so a revision that a calibration wrote is said without a start of Live.
+    [[nodiscard]] AgentRigView RigView(){
+        EnsureRigRecord();
+        const AgentCondition& condition=(condition_ && condition_rig_serial_==rig_serial_ && !rig_condition_forgotten_)?*condition_:RigProbe();
+        AgentRigView view;
+        view.placement=condition.rig.placement;
+        view.uncovered=condition.code==AgentConditionCode::layout_uncovered;
+        view.calibrated=!condition.rig.provisional && !view.uncovered;
+        view.record_unreadable=rig_record_.state==a0::m2::experimental::RigLayoutRecordState::unreadable;
+        view.serial=rig_serial_;
+        return view;
+    }
+    // The condition files may have changed on disk (a calibration wrote a new revision): RigView reads the condition again at its next call
+    // instead of the copy it holds. Only the view of the placement is concerned: the condition in force of a running session, its lanes and its
+    // log are left as they are, no session is begun or ended and nothing is sent. The next BeginLanesOrThrow reads the condition anyway.
+    void ForgetRigCondition(){
+        rig_probe_.reset();
+        rig_condition_forgotten_=true;
+    }
+    // The state of each registered camera as stage 1 says it (the cameras of State(), without the rows, the composite and the level that
+    // State() builds). Read only; it takes stage 1's mutex for a moment and sends nothing. Empty when stage 1 gives no state.
+    [[nodiscard]] std::vector<WpdAgentCameraState> LiveCameraStates(){
+        std::vector<WpdAgentCameraState> states;
+        const auto reply=base_.State();
+        const auto* live=std::get_if<WpdAgentStatePayload>(&reply);
+        if(!live)return states;
+        states.reserve(live->cameras.size());
+        for(const auto& camera:live->cameras)states.push_back(camera.state);
+        return states;
+    }
+    // The press of the host that changes the placement is taken: the record is written first (once; a failure leaves the placement as it is
+    // here and the change is said as not kept), the serial moves, and when both cameras run the lanes are begun again for the new placement
+    // exactly as StartLive begins them (the lane is waited for, the hand stage is closed, the runtime of the session goes, the condition is
+    // read again with the placement given). The position machine is not carried by hand: the condition it draws with changed, so the machine
+    // puts P back to the condition's position and its serial goes on from the number it had (a press made against the picture before is stale).
+    // Nothing is sent to a camera. The caller has judged the press (wpd_agent_rig_layout_press.hpp). A swap and a turn of one camera or of both
+    // come here alike: the record holds the counts with the sides, and the condition read again gives the counts the pictures are turned by.
+    AgentRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& next){
+        namespace m2=a0::m2::experimental;
+        EnsureRigRecord();
+        AgentRigChange change;
+        const std::uint32_t number=rig_record_.number+1;
+        if(boundaries_.rig_layout_writer && rig_record_.state!=m2::RigLayoutRecordState::unreadable && number<=m2::kMaximumRigLayoutRecordNumber){
+            try{
+                change.saved=boundaries_.rig_layout_writer(number,m2::FormatRigLayoutRecord(m2::RigLayoutRecord{number,next}));
+            }catch(...){
+                change.saved=false;
+            }
+        }
+        if(change.saved){
+            rig_record_.state=m2::RigLayoutRecordState::read;
+            rig_record_.number=number;
+            rig_record_.placement=next;
+        }
+        rig_specified_=next;
+        ++rig_serial_;
+        rig_forget_condition_=true;
+        rig_probe_.reset();
+        change.number=rig_record_.number;
+        change.serial=rig_serial_;
+        // Whether a lane runs now does not decide it: a placement that could not be drawn left none, and the change back must read the condition again.
+        if(base_.LiveRunning() && !OneCameraSession())BeginLanes();
+        LaneLog("C rig_layout_changed "+m2::RigLayoutLogFields(next)+" number="+std::to_string(change.number)+" serial="+std::to_string(change.serial));
+        return change;
+    }
     // The loop of C and the bake run and were not asked to stop.
     [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
     // The newest level sample of each registered camera with its alias, in the order of the aliases (the host lock's thread). Empty for
@@ -458,6 +758,25 @@ public:
 
 private:
     bool RequestLiveStop(){return !base_.Press(WpdAgentPress::StopLive);}
+
+    // The hold is over without a loan: the close of today begins in the same press. When Live stopped running in between there is
+    // nothing to close, and its own end is polled.
+    StillHoldProgress StillHoldToClose(){
+        still_holding_=false;
+        if(BeginStillClose())return StillHoldProgress::closed_path;
+        still_live_ending_=true;
+        return StillHoldProgress::live_ending;
+    }
+
+    // Gives every session of the present Live session back to its worker: a parked worker goes on with its next frame, and a request
+    // that was not answered is withdrawn. A session that is lent is left as it is.
+    void ReleaseStillHold() noexcept {
+        if constexpr(kStillLoan){
+            try{
+                (void)base_.VisitPresentCameras([](std::size_t,Camera& camera){(void)camera.Loan().Release();});
+            }catch(...){}
+        }
+    }
 
     std::optional<std::array<std::wstring,2>> StillTargets(){
         std::array<std::wstring,2> ids;
@@ -563,10 +882,23 @@ private:
         (void)AgentHandSessionEnds(*hand_);
         if(runtime_)placement_carry_=runtime_->PlacementMachine();
         runtime_.reset();
-        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash);
+        // The placement changed since the session before (#463): the machine begins this session as one of another condition, so its serial
+        // moves even when the condition file read below is the same one (a change and the change back, or a change that could not be drawn).
+        if(rig_forget_condition_ && placement_carry_)placement_carry_->ForgetCondition();
+        rig_forget_condition_=false;
+        EnsureRigRecord();
+        rig_probe_.reset();
+        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_,boundaries_.provisional_condition);
+        condition_rig_serial_=rig_serial_;
+        rig_condition_forgotten_=false;
         std::string line="C agent_condition result="+std::string(AgentConditionLogCode(condition_->code));
         if(condition_->Read())line+=" condition_tag="+AgentConditionTag(condition_->sha256);
         LaneLog(line+" quality_accepted=0");
+        // A line only when the placement is not the condition's own or the record could not be read: with today's placement the start says nothing more.
+        if(condition_->rig.provisional || !condition_->rig.refusal.empty() || condition_->rig.RecordUnreadable())
+            LaneLog("C rig_layout "+a0::m2::experimental::RigLayoutLogFields(condition_->rig.placement)+" provisional="+(condition_->rig.provisional?"1":"0")+
+                " refusal="+(condition_->rig.refusal.empty()?std::string("none"):condition_->rig.refusal)+" record="+
+                (condition_->rig.RecordUnreadable()?"unreadable":"ok")+" quality_accepted=0");
         if(!condition_->Read())return;
         const auto& loaded=*condition_->source.loaded_v3;
         // The configuration of the runtime is the development preview's (live_hand_lane.hpp, LiveRuntimeConfigFor): the condition's base pose and
@@ -574,6 +906,9 @@ private:
         // given. A condition that has a live estimate is never given an estimate that goes unchecked (a missing check throws there).
         LiveRuntimeSetup setup;
         setup.mount=condition_->mount;
+        setup.turns=condition_->turns;
+        // The cameras on each side, for the names in the line of the live position (camera A on the left writes the line of today).
+        setup.rig_placement=condition_->rig.placement;
         std::optional<std::uint64_t> serial_before;
         if(placement_carry_){
             setup.placement=placement_carry_;
@@ -605,15 +940,17 @@ private:
         AgentCompositeLane::Config lane;
         lane.source=condition_->source;
         lane.mount=condition_->mount;
+        lane.turns=condition_->turns;
+        lane.placement=condition_->rig.placement;
         lane.runtime=runtime_;
-        lane.frames=[this]{return ReadFrames();};
+        lane.frames=[this,placement=condition_->rig.placement]{return ReadFramesInSlots(placement);};
         lane.encoder=boundaries_.encoder;
         lane.view_maps=boundaries_.view_maps;
         lane.log=&WpdCameraAgentV2Session::LaneLog;
         lane.period=boundaries_.composite_period;
         // The estimate reaches the worker only in a session that can ask for one; otherwise the lane is the stage 2 lane as it was.
         if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;
-        lane.frame_times=[this]{return ReadFrameTimes();};
+        lane.frame_times=[this,placement=condition_->rig.placement]{return ReadFrameTimesInSlots(placement);};
         lane.worker_run=boundaries_.live_worker_run;
         lane.overlap_of=boundaries_.overlap_of;
         lane_=std::make_unique<AgentCompositeLane>(std::move(lane));
@@ -656,6 +993,24 @@ private:
             (index==0?times.time_a:times.time_b)=camera.last;
         });
         if(!running)return std::nullopt;
+        return times;
+    }
+
+    // The frames of ReadFrames in the order of the picture (the first the camera at the left): the one place that turns the order of the cameras
+    // into the order of the sides for C. With the camera A at the left it is ReadFrames itself.
+    std::optional<AgentFramePair> ReadFramesInSlots(const a0::m2::experimental::RigPlacement& placement){
+        auto pair=ReadFrames();
+        if(!pair || a0::m2::experimental::RegisteredIndexAt(placement,a0::m2::experimental::RigSide::left)==0)return pair;
+        std::swap(pair->a,pair->b);
+        std::swap(pair->number_a,pair->number_b);
+        std::swap(pair->time_a,pair->time_b);
+        return pair;
+    }
+    std::optional<AgentFrameTimes> ReadFrameTimesInSlots(const a0::m2::experimental::RigPlacement& placement){
+        auto times=ReadFrameTimes();
+        if(!times || a0::m2::experimental::RegisteredIndexAt(placement,a0::m2::experimental::RigSide::left)==0)return times;
+        std::swap(times->present_a,times->present_b);
+        std::swap(times->time_a,times->time_b);
         return times;
     }
 
@@ -716,11 +1071,38 @@ private:
         throw std::invalid_argument("unknown direction");
     }
 
+    void EnsureRigRecord(){
+        if(rig_record_loaded_)return;
+        rig_record_loaded_=true;
+        rig_record_=ReadAgentRigRecord(boundaries_.rig_layout_reader);
+    }
+    const AgentCondition& RigProbe(){
+        if(!rig_probe_)rig_probe_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_,
+            boundaries_.provisional_condition);
+        return *rig_probe_;
+    }
+
     // The aliases from left to right when a condition was read, from its profile's camera order (none when the profile has no sides: the
-    // words then say the place in the registered order).
+    // words then say the place in the registered order). A placement that no condition covers (no composite is drawn) still says its sides:
+    // the order is the placement's own, so that the level and the arrows of the position say left and right and not the registered place.
     std::optional<std::vector<std::string>> ConditionOrder() const {
-        if(!condition_ || !condition_->Read())return std::nullopt;
-        return condition_->camera_order;
+        if(!condition_)return std::nullopt;
+        const bool read=condition_->Read();
+        const bool uncovered=condition_->code==AgentConditionCode::layout_uncovered;
+        if(!read && !uncovered)return std::nullopt;
+        // A placement that no condition covers, under a profile that does not put the cameras side by side (top and bottom): there are no sides
+        // to say, so the words keep the place in the registered order, as they did before the sides were said for a placement of that kind.
+        if(uncovered && condition_->profile_without_sides)return std::nullopt;
+        // The placement was changed after the condition was read (no session has read it again): the order says the placement now.
+        if(condition_rig_serial_!=rig_serial_ && rig_specified_ && (uncovered || condition_->camera_order))return OrderOf(*rig_specified_);
+        if(read)return condition_->camera_order;
+        return OrderOf(condition_->rig.placement);
+    }
+    // The aliases of a placement from left to right; none for a placement that names one body on both sides (the words then say the place).
+    static std::optional<std::vector<std::string>> OrderOf(const a0::m2::experimental::RigPlacement& placement){
+        if(!a0::m2::experimental::IsValidPlacement(placement))return std::nullopt;
+        return std::vector<std::string>{std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::left)),
+            std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::right))};
     }
 
     WpdAgentV2Placement Placement(){
@@ -822,10 +1204,26 @@ private:
     // The machine that the next session's runtime starts from (P, its source and its serial), kept apart from the runtime as the development
     // preview keeps it: a session whose condition cannot be read has no runtime, and P waits here for the next session that has one.
     std::optional<LivePlacementMachine> placement_carry_;
+    // The placement of the two cameras. The record is read once, at the first need; the placement that a change took (or none: the record's, else
+    // the condition's) is kept here, so a record that could not be written does not undo a change. rig_serial_ is the serial of the placement.
+    AgentRigRecord rig_record_;
+    bool rig_record_loaded_{false};
+    std::optional<a0::m2::experimental::RigPlacement> rig_specified_;
+    std::uint64_t rig_serial_{1};
+    std::uint64_t condition_rig_serial_{1};
+    // A change was taken and no session has begun since: the next BeginLanesOrThrow has the machine begin as one of another condition.
+    bool rig_forget_condition_{false};
+    // ForgetRigCondition was called and no session has read the condition since: RigView reads it again instead of condition_.
+    bool rig_condition_forgotten_{false};
+    std::optional<AgentCondition> rig_probe_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
     // Written by the host lock's thread, read by the worker of the estimate (ReadFrameTimes).
     std::atomic<bool> estimate_frames_held_{false};
     bool still_closing_{false},still_stop_sent_{false};
+    // #426: a hold was asked (still_holding_), it was answered and the lanes are ended (still_held_), the sessions are lent
+    // (still_lent_); Live was found ending by itself while a hold was open (still_live_ending_).
+    bool still_holding_{false},still_held_{false},still_lent_{false},still_live_ending_{false};
+    Clock::time_point still_hold_limit_{};
     bool placement_source_logged_{false};
 };

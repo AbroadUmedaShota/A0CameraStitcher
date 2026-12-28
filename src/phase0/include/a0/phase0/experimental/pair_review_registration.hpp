@@ -237,7 +237,11 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 // The log line of the confirmed position a review was given, written from the record the review's writer wrote (read back from the report: never
 // from the window's own copy), with the same functions that write the live log's position line: LivePlacementCameraFields for the two cameras and
 // LivePlacementFields (FormatRecordNumber inside) for the nine numbers, so the two lines compare as text. `given=0` when the capture was given none.
-[[nodiscard]] inline std::string ConfirmedPositionLogLine(const a0::m2::experimental::SavedFixedCompositeRegistration& record){
+// `placement` is the placement the capture's record keeps (SavedStillReview::placement, a report v14 that was taken with another placement): the
+// reference (left) and the target (right) cameras are named from it. Not given: the record has none, which is the placement of today, camera A on
+// the left, and the line is the one of before, byte for byte.
+[[nodiscard]] inline std::string ConfirmedPositionLogLine(const a0::m2::experimental::SavedFixedCompositeRegistration& record,
+    const std::optional<a0::m2::experimental::CompositePlacement>& placement=std::nullopt){
     namespace ex=a0::m2::experimental;
     const auto& capture=record.registration;
     if(!capture.confirmed_position || !capture.confirmed_check)return "pair_review_confirmed_position given=0 used=0 quality_accepted=0";
@@ -245,7 +249,8 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     std::ostringstream line;line.imbue(std::locale::classic());
     line<<"pair_review_confirmed_position given=1 serial="<<p.serial<<" source="<<ex::ConfirmedPositionSourceCode(p.source)
         <<" base_source="<<(p.base_source?std::string(ex::ConfirmedPositionSourceCode(*p.base_source)):std::string("none"))
-        <<' '<<LivePlacementCameraFields()<<' '<<LivePlacementFields(p.mapping);
+        <<' '<<(placement && ex::IsValidPlacement(placement->placement)?LivePlacementCameraFields(placement->placement):LivePlacementCameraFields())
+        <<' '<<LivePlacementFields(p.mapping);
     if(p.manual_entered)line<<' '<<LivePlacementManualFields(*p.manual_entered);
     else line<<" manual_entered=none";
     line<<" condition_sha256="<<p.condition_sha256<<" condition_matches="<<(p.condition_sha256==record.condition_sha256?1:0)<<" used="<<(check.used?1:0)
@@ -257,14 +262,16 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 // The sentences of the status row of a v8 or v9 record, one per line: the level and why; the position given and what the photos did to
 // it; the pose of B and the surface; the gate and its largest displacement; the warnings and the assessment; the stages the time budget
 // dropped. The window's status row and the pair capture's result of the operator app say these lines and no others.
-// `estimate_button`: see ConfirmedPositionText (a camera agent with no estimate connected passes false).
-[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record,bool estimate_button=true){
+// `estimate_button`, `estimate_on_result`: see ConfirmedPositionText (a camera agent with no estimate connected passes false for the first; the
+// operator app's result screen has no such button on it, so a camera agent passes false for the second).
+[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record,bool estimate_button=true,
+    bool estimate_on_result=true){
     using namespace pair_review_detail;
     std::vector<std::string> status;
     const auto& capture=record.registration;
     const auto context=ContextOf(record);
     status.push_back(GeometryLevelText(capture.level,context.level_situation));
-    if(auto position=ConfirmedPositionText(record,estimate_button);!position.empty())status.push_back(std::move(position));
+    if(auto position=ConfirmedPositionText(record,estimate_button,estimate_on_result);!position.empty())status.push_back(std::move(position));
     if(auto photo=PhotoCorrectionText(record);!photo.empty())status.push_back(std::move(photo));   // what the photos did to the position (#437)
     status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
     status.push_back(RegistrationGateStateText(capture.gate));
@@ -291,7 +298,9 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 }
 
 // `review` must hold a v8 or v9 record (fixed_composite_registration); an empty result otherwise. The context points into `review`.
-[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review){
+// `placement`: the placement the record keeps, for the names of the cameras in the line of the confirmed position (see ConfirmedPositionLogLine).
+[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review,
+    const std::optional<a0::m2::experimental::CompositePlacement>& placement=std::nullopt){
     using namespace pair_review_detail;
     RegistrationReviewLines lines;
     if(!review.fixed_composite_registration)return lines;
@@ -327,7 +336,7 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     if(capture.gate.placement_by_estimate)head<<" placement_by_estimate="<<capture.gate.placement_by_estimate->unique_blocks<<"/"<<capture.gate.placement_by_estimate->consistent_blocks;
     else head<<" placement_by_estimate=none";
     lines.log.push_back(head.str());
-    lines.log.push_back(ConfirmedPositionLogLine(record));
+    lines.log.push_back(ConfirmedPositionLogLine(record,placement));
 
     {
         std::ostringstream pose;pose.imbue(std::locale::classic());

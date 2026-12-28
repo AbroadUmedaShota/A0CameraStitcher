@@ -26,7 +26,9 @@
 // A0_ENABLE_WPD_SETTINGS_WRITE.
 #include "a0/phase0/experimental/wpd_settings_write.hpp"
 #include <algorithm>
+#include <array>
 #include <future>
+#include <string>
 #include <string_view>
 
 namespace a0::phase0::experimental {
@@ -402,7 +404,9 @@ inline D810WriteScreenView BuildD810ChosenConfirmation(const D810WritePlan& plan
         if (!restorable_all) line += L"（元の値は本体でしか戻せません）";
         view.lines.push_back(std::move(line));
     }
-    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値になると、撮影の前に止まります。");
+    // Draft wording; to be confirmed by the owner (#464 L-12). Since #458 a capture taken with settings other than the approved ones goes
+    // ahead and its result carries a warning row, so this note no longer says that the capture stops.
+    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値で撮ると、結果に知らせが出ます。撮影は止まりません。");
     if (changed) view.lines.push_back(L"設定の画面を開いた後に、本体の値が変わった項目があります。");
     view.lines.push_back(L"よければ「書き込む（1回だけ）」、やめる時は「やめる」を押してください。");
     return view;
@@ -1266,6 +1270,12 @@ inline const wchar_t* D810PanelCloseButtonLabel(bool will_restart_live) { return
 inline constexpr const wchar_t* kD810PanelTitle = L"カメラの設定（ライブは止めています。値を選んだだけでは、カメラには何も送りません）";
 // The heads of the panel's columns: the item, CAM-A, the difference, CAM-B, "same as CAM-A".
 inline constexpr std::array<const wchar_t*, 5> kD810PanelHeaders{L"項目", L"CAM-A（左・基準）", L"差", L"CAM-B（右）", L"B を A に揃える"};
+// The same heads with the words in brackets given: `a_word` is the word of the side where CAM-A sits ("左・基準" or "右"), `b_word` that of
+// CAM-B. The columns stay in alias order. D810PanelHeadersFor(L"左・基準", L"右") holds the same text as kD810PanelHeaders.
+inline std::array<std::wstring, 5> D810PanelHeadersFor(std::wstring_view a_word, std::wstring_view b_word) {
+    return {std::wstring(L"項目"), L"CAM-A（" + std::wstring(a_word) + L"）", std::wstring(L"差"), L"CAM-B（" + std::wstring(b_word) + L"）",
+        std::wstring(L"B を A に揃える")};
+}
 // Put after the value of a row that is only read.
 inline constexpr const wchar_t* kD810PanelReadOnlySuffix = L"（読むだけ）";
 

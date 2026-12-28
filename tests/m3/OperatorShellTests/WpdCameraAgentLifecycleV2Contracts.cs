@@ -15,6 +15,7 @@ internal static class WpdCameraAgentLifecycleV2Contracts
     public static async Task RunAsync()
     {
         await AVersionMismatchEndsAnAgentNothingWasPressedOnAsync();
+        await AnUnexpectedErrorInTheFirstHelloEndsTheStartAndKeepsItsTypeOnlyAsync();
         await AHandStepIsCountedAndTheAgentIsNotKilledAsync();
         await APressWithoutAnAnswerIsCountedBeforeItIsSentAsync();
         await AHandStepThatTheChecksRefuseIsNotCountedAsync();
@@ -86,6 +87,61 @@ internal static class WpdCameraAgentLifecycleV2Contracts
 
         rig.AssertMessagesAreClean();
         stuck.AssertMessagesAreClean();
+    }
+
+    // (a2) Issue #465 B-3: an error that the first hello does not map to a failure of its own ends the start as a failed
+    // start (the child nothing was pressed on is ended, the phase is StartFailed) and a new call starts a new Agent. The
+    // diagnostic record keeps the type of the error and never its message. The host is the same for every version, so the
+    // stage 3 house is covered by this contract as well.
+    private static async Task AnUnexpectedErrorInTheFirstHelloEndsTheStartAndKeepsItsTypeOnlyAsync()
+    {
+        var mode = HelloMode.Unexpected;
+        var log = new WpdAgentDiagnosticLog();
+        using var rig = new RigV2(diagnostics: log, configure: fake => fake.Hello = mode);
+
+        var result = await rig.Lifecycle.EnsureStartedAsync();
+        Check.False(result.Succeeded, "the start fails");
+        Check.Equal(WpdAgentStartFailure.NoAnswer, result.Failure);
+        rig.Messages.Add(result.Message);
+        Check.False(result.Message.Contains("fixture", StringComparison.Ordinal), "the text of the error is not shown");
+
+        var client = rig.Clients[0];
+        Check.Equal(1, client.HelloCalls);
+        Check.Equal(0, client.StateCalls);
+        Check.Equal(0, client.Presses.Count);
+        Check.Equal(0, client.StepCalls);
+        Check.Equal(0, rig.Delays.Count);
+        var process = rig.Launcher.Launches[0].Process;
+        Check.Equal(1, process.TerminateCalls);
+        Check.True(process.Disposed, "the confirmed-gone child's handle is released");
+        Check.Equal(WpdAgentLifecyclePhase.StartFailed, rig.Lifecycle.Snapshot.Phase);
+        Check.Equal(result.Message, rig.Lifecycle.Snapshot.Message);
+
+        // The record holds the type of the error and nothing of its text.
+        Check.Equal(1, log.Lines.Count);
+        Check.True(log.Lines[0].Contains("InvalidOperationException", StringComparison.Ordinal), "the type of the error is kept");
+        var text = rig.Lifecycle.DiagnosticText;
+        Check.False(text.Contains("fixture", StringComparison.Ordinal) || text.Contains("Users", StringComparison.Ordinal), "the text of the error is not kept");
+
+        // A new call makes a new Agent that is asked hello only.
+        mode = HelloMode.Accept;
+        var again = await rig.Lifecycle.EnsureStartedAsync();
+        Check.True(again.Succeeded, "a new call starts a new Agent");
+        Check.Equal(2, rig.Launcher.Launches.Count);
+        Check.Equal(WpdAgentLifecyclePhase.Running, rig.Lifecycle.Snapshot.Phase);
+        Check.Equal(0, rig.Clients[1].Presses.Count);
+        rig.AssertMessagesAreClean();
+
+        // A record that fails to take the line does not change how the start ends.
+        using var unlucky = new RigV2(
+            diagnostics: new WpdAgentDiagnosticLog(static _ => throw new InvalidOperationException("The sanitizer failed.")),
+            configure: fake => fake.Hello = HelloMode.Unexpected);
+        var unluckyResult = await unlucky.Lifecycle.EnsureStartedAsync();
+        Check.Equal(WpdAgentStartFailure.NoAnswer, unluckyResult.Failure);
+        Check.Equal(WpdAgentLifecyclePhase.StartFailed, unlucky.Lifecycle.Snapshot.Phase);
+        Check.Equal(1, unlucky.Launcher.Launches[0].Process.TerminateCalls);
+        unlucky.Messages.Add(unluckyResult.Message);
+        unlucky.AssertMessagesAreClean();
     }
 
     // (b) One hand step is a press for the host: the Agent is never killed after it.
@@ -667,6 +723,9 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         Broken,
         VersionMismatch,
         NoAnswer,
+
+        /// <summary>The first hello throws an error that is none of the kinds the hello maps (here an invalid operation).</summary>
+        Unexpected,
     }
 
     private enum PressMode
@@ -777,6 +836,8 @@ internal static class WpdCameraAgentLifecycleV2Contracts
             {
                 case HelloMode.NoAnswer:
                     throw new IOException("The pipe is not there yet.");
+                case HelloMode.Unexpected:
+                    throw new InvalidOperationException("fixture text with C:\\Users\\fixture-user\\fixture.json");
                 case HelloMode.VersionMismatch:
                     _mismatch = true;
                     throw new HardwareProtocolViolationException("WpdDualProtocolRequired", "The Agent does not speak this version.");

@@ -559,6 +559,40 @@ int main(int argc, char** argv) {
                     CHECK(Contains(line, "pair_review_confirmed_position given=1 serial=12 source=manual base_source=auto-button reference_camera=CAM-A target_camera=CAM-B " + LivePlacementFields(given.mapping) +
                                              " manual_seam_dx_px=12 manual_seam_dy_px=0 manual_rotation_deg=-0.050000000000000003 condition_sha256=" + settings.loaded.file_sha256 + " condition_matches=1 used=1 seam_difference_px="));
                     CHECK(Contains(line, " level=confirmed quality_accepted=0"));
+                    // The cameras of the line are named from the placement the record keeps (#463 L1). This record keeps none (today's placement),
+                    // and none, camera A on the left with no turn, or both turned by 180 degrees write the line of before, byte for byte.
+                    CHECK(!saved.placement && ConfirmedPositionLogLine(*saved.fixed_composite_registration, saved.placement) == line);
+                    CHECK(ConfirmedPositionLogLine(*saved.fixed_composite_registration, m2e::CompositePlacement{}) == line);
+                    m2e::CompositePlacement half_kept;
+                    half_kept.placement = m2e::PlacementOfMountOrientation(m2e::MountOrientation::rotated_180);
+                    CHECK(ConfirmedPositionLogLine(*saved.fixed_composite_registration, half_kept) == line);
+                    // Camera B on the left: CAM-B is the reference and CAM-A the target, and nothing else in the line changes.
+                    m2e::CompositePlacement swapped_kept;
+                    swapped_kept.placement = m2e::SwapSides(m2e::RigPlacement{});
+                    swapped_kept.provisional = true;
+                    swapped_kept.parent_condition_sha256 = settings.loaded.file_sha256;
+                    const auto swapped_line = ConfirmedPositionLogLine(*saved.fixed_composite_registration, swapped_kept);
+                    CHECK(Contains(swapped_line, " base_source=auto-button reference_camera=CAM-B target_camera=CAM-A " + LivePlacementFields(given.mapping) + " "));
+                    auto expected_swapped = line;
+                    const std::string today_names = "reference_camera=CAM-A target_camera=CAM-B";
+                    if (const auto names_at = expected_swapped.find(today_names); names_at != std::string::npos)
+                        expected_swapped.replace(names_at, today_names.size(), "reference_camera=CAM-B target_camera=CAM-A");
+                    CHECK(swapped_line == expected_swapped);
+                    // The turns of a side do not change the names; a placement that names one body twice names the cameras as before.
+                    m2e::CompositePlacement turned_kept;
+                    turned_kept.placement = m2e::RigPlacement{{m2e::RigBody::cam_b, m2e::QuarterTurns::Check(1)}, {m2e::RigBody::cam_a, m2e::QuarterTurns::Check(3)}};
+                    CHECK(ConfirmedPositionLogLine(*saved.fixed_composite_registration, turned_kept) == swapped_line);
+                    m2e::CompositePlacement twice_kept;
+                    twice_kept.placement = m2e::RigPlacement{{m2e::RigBody::cam_b, {}}, {m2e::RigBody::cam_b, {}}};
+                    CHECK(ConfirmedPositionLogLine(*saved.fixed_composite_registration, twice_kept) == line);
+                    // A capture given no position says the one line whatever the placement.
+                    CHECK(ConfirmedPositionLogLine(m2e::SavedFixedCompositeRegistration{}, swapped_kept) == "pair_review_confirmed_position given=0 used=0 quality_accepted=0");
+                    // The description of the review writes the same line in the log, with the placement it is given and without one.
+                    const auto described_swapped = DescribeRegistrationReview(review, swapped_kept);
+                    CHECK(described_swapped.log.size() >= 2 && described_swapped.log[1] == ConfirmedPositionLogLine(*review.fixed_composite_registration, swapped_kept));
+                    const auto described_today = DescribeRegistrationReview(review);
+                    CHECK(described_today.log.size() >= 2 && described_today.log[1] == ConfirmedPositionLogLine(*review.fixed_composite_registration));
+                    CHECK(described_swapped.status == described_today.status && described_swapped.warnings == described_today.warnings);
                     // The nine numbers of the line are the strings the report holds (found in the report's own text, not rebuilt from the values).
                     const auto at = text.find("\"confirmedPosition\":{");
                     CHECK(at != std::string::npos);

@@ -235,6 +235,24 @@ void AfterCapture(){
         CHECK(failed.View().outcome==LivePlacementOutcomeKind::not_decided);
         CHECK(failed.ApplyCapture(failed.Placement(),"confirmed",kSha) && failed.View().outcome==LivePlacementOutcomeKind::none && failed.View().last_failure.empty() &&
             failed.Source()==LivePlacementSource::auto_start);
+        CHECK(failed.Capture() && failed.Capture()->estimate_not_decided && failed.Capture()->estimate_not_decided_reasons.empty());
+    }
+    // #467: the conclusion of the estimate before the shot is kept in the note of the shot, with its reasons, so that what is said after the shot
+    // still says that no position was decided and why. An estimate that placed a position, or none asked for, leaves no such conclusion.
+    {
+        auto failed=Placed(Pose{0.3,0,0,1.0,0,0});
+        CHECK(failed.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        const auto job=failed.BeginJob();
+        CHECK(job.has_value());
+        if(job)failed.Accept(*job,Unusable("too-dark"));
+        CHECK(failed.View().outcome==LivePlacementOutcomeKind::not_decided && !failed.View().capture);
+        CHECK(failed.ApplyCapture(failed.Placement(),"confirmed",kSha));
+        CHECK(failed.View().outcome==LivePlacementOutcomeKind::none && failed.Capture());
+        CHECK(failed.Capture()->estimate_not_decided && failed.Capture()->estimate_not_decided_reasons==std::vector<std::string>{"too-dark"});
+        CHECK(failed.View().capture && failed.View().capture->estimate_not_decided);
+        auto placed=Placed(Pose{0.3,0,0,1.0,0,0});
+        CHECK(placed.ApplyCapture(placed.Placement(),"confirmed",kSha) && placed.Capture() && !placed.Capture()->estimate_not_decided &&
+            placed.Capture()->estimate_not_decided_reasons.empty());
     }
     auto not_condition=Placed(Pose{0.3,0,0,1.0,0,0});
     CHECK(!not_condition.ApplyCapture(not_condition.Placement(),"G4",kSha) && !not_condition.Capture());

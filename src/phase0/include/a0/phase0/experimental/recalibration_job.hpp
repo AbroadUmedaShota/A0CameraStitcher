@@ -44,10 +44,10 @@ public:
     }
     std::optional<RecalibrationSampleOriginals> SampleOriginals(const std::filesystem::path& original_a,const std::filesystem::path& original_b) override{
         namespace fs=std::filesystem;
-        namespace rc=a0::m2::experimental::recalibration;
         const auto copies=staging_/"sample-originals";
-        const auto copy_a=copies/recalibration_job_detail::CanonicalOriginalRelative(rc::kReferenceCamera);
-        const auto copy_b=copies/recalibration_job_detail::CanonicalOriginalRelative(rc::kTargetCamera);
+        // The originals are in alias order (the camera A's first) whatever the placement: each is kept under its own alias.
+        const auto copy_a=copies/recalibration_job_detail::CanonicalOriginalRelative(a0::m2::experimental::kRigCameraA);
+        const auto copy_b=copies/recalibration_job_detail::CanonicalOriginalRelative(a0::m2::experimental::kRigCameraB);
         fs::create_directories(copy_a.parent_path());fs::create_directories(copy_b.parent_path());
         fs::copy_file(original_a,copy_a);fs::copy_file(original_b,copy_b);
         return RecalibrationSampleOriginals{copy_a,copy_b};

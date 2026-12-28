@@ -27,6 +27,9 @@ internal static class WpdVerifiedExport
     private const string StagingSuffix = ".partial";
     // The Windows code for a name that is taken, kept as the inner error of a name found before the write, as the rename would give it.
     private const int ErrorFileExists = 80;
+    // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL: what Windows answers to a write when the volume has no room left.
+    private const int ErrorHandleDiskFull = 39;
+    private const int ErrorDiskFull = 112;
 
     /// <summary>The first step, which touches nothing: the form of the folder, then the app's own folders by name.</summary>
     internal static WpdExportFailure? FormProblem(WpdExportFolderRules rules, string? folder, out WpdExportFolderPath? path)
@@ -125,6 +128,12 @@ internal static class WpdVerifiedExport
         {
             throw;
         }
+        catch (IOException exception) when (exception is not WpdExportException && IsDiskFull(exception))
+        {
+            // #469: the destination has no room left. Said as its own kind, so that the screen can say what to do. The staging file was
+            // already taken back by the work.
+            throw Fail(WpdExportFailure.DestinationFull, ErrorDiskFull);
+        }
         catch (Exception exception) when (exception is not (WpdExportException or OperationCanceledException or OutOfMemoryException))
         {
             // A failure of the content or of the stream: its own message may hold a path, so only its kind is passed on.
@@ -158,7 +167,8 @@ internal static class WpdVerifiedExport
         {
             // A share where a file can be made but not removed is refused here: the staging file is asked for with DELETE, so that it can
             // always be taken back. Nothing is written straight under the final name instead.
-            throw Fail(FailureOf(WindowsDurableFilePublisher.ProblemOfError(win32.NativeErrorCode)), win32.NativeErrorCode);
+            throw Fail(FailureOfError(WindowsDurableFilePublisher.ProblemOfError(win32.NativeErrorCode), win32.NativeErrorCode),
+                win32.NativeErrorCode);
         }
 
         using (staging)
@@ -181,7 +191,7 @@ internal static class WpdVerifiedExport
                 }
                 catch (WindowsDurableFilePublisher.ExportFolderException exception)
                 {
-                    throw Fail(FailureOf(exception.Problem), exception.Win32Error);
+                    throw Fail(FailureOfError(exception.Problem, exception.Win32Error), exception.Win32Error);
                 }
                 named = true;
                 try
@@ -325,6 +335,18 @@ internal static class WpdVerifiedExport
         _ => WpdExportFailure.Other,
     };
 
+    // #469: making the staging file or naming the file can meet a full volume too; the Windows code says so where the folder's table
+    // of problems has no kind for it.
+    private static WpdExportFailure FailureOfError(WindowsDurableFilePublisher.ExportFolderProblem problem, int win32Error) =>
+        win32Error is ErrorHandleDiskFull or ErrorDiskFull ? WpdExportFailure.DestinationFull : FailureOf(problem);
+
+    // Whether a failed write says that the volume is full: the Windows code in the low word of an HRESULT of the Win32 facility.
+    internal static bool IsDiskFull(IOException exception)
+    {
+        var result = unchecked((uint)exception.HResult);
+        return (result & 0xFFFF0000) == 0x80070000 && (result & 0xFFFF) is ErrorHandleDiskFull or ErrorDiskFull;
+    }
+
     // The message names the step only. The Windows code, when there is one, is kept as the inner exception (its text has no path).
     private static WpdExportException Fail(WpdExportFailure failure, int win32Error = 0) =>
         new(failure, MessageOf(failure), win32Error == 0 ? null : new Win32Exception(win32Error));
@@ -341,6 +363,7 @@ internal static class WpdVerifiedExport
         WpdExportFailure.NotVerified => "The written file did not read back as the expected bytes.",
         WpdExportFailure.TimedOut => "The export did not finish within its time.",
         WpdExportFailure.ThisComputerShare => "A share of this PC is not written to; its folder is chosen from its drive.",
+        WpdExportFailure.DestinationFull => "The export folder's drive has no room left for the file.",
         _ => "The export could not be written.",
     };
 

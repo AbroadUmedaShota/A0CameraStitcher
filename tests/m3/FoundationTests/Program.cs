@@ -126,6 +126,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export destination failures name no path (#458)", WpdExportNamingTests.DestinationFailuresNameNoPathAsync),
     ("WPD export destination warns about removable and network folders and still writes (#458)", WpdExportNamingTests.DestinationWarnsAboutRemovableAndNetworkFoldersAndStillWritesAsync),
     ("WPD export destination shared entry checks its arguments (#458)", WpdExportNamingTests.DestinationSharedEntryChecksItsArgumentsAsync),
+    ("WPD export destination reads a full volume from the Windows code of a write failure (#469)", WpdExportNamingTests.DestinationFullIsReadFromTheWin32CodeOfAWriteFailureAsync),
+    ("WPD export destination that is full during the write is its own kind and leaves nothing (#469)", WpdExportNamingTests.DestinationFullDuringTheWriteIsItsOwnKindAndLeavesNothingAsync),
+    ("WPD export destination is not called full for another write failure (#469)", WpdExportNamingTests.DestinationFullIsNotSaidForAnotherWriteFailureAsync),
+    ("WPD export destination is full for the Windows codes of the staging file and the naming (#469)", WpdExportNamingTests.DestinationFullIsSaidForTheWindowsCodesOfStagingAndNamingAsync),
+    ("WPD review record left half-written stops no save, read or acceptance of the pair store (#469)", WpdPairReviewRevisionTests.ALeftoverTemporaryRecordStopsNothingInThePairStoreAsync),
+    ("A review record left half-written still refuses in the stores that are not the pair store (#469)", WpdPairReviewRevisionTests.ALeftoverTemporaryRecordStillRefusesInTheOtherStoresAsync),
     ("WPD display preferences have the fixed defaults and bring every number into range (#459)", WpdDisplayPreferencesStoreTests.DefaultsAndClampingAreFixedAsync),
     ("WPD display preferences round trip and are replaced in one step (#459)", WpdDisplayPreferencesStoreTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
     ("WPD display preferences that are not exactly right read as the default (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
@@ -258,6 +264,22 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 readSendsEnded samples are read as the fixtures say (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedSamplesAreReadAsTheFixturesSayAsync),
     ("WPD dual v3 readSendsEnded source holds no sentence of the refusal table (#451)", WpdCameraAgentProtocolV3Tests.TheSendsEndedSourceHoldsNoSentenceAsync),
     ("WPD dual v3 client reads whether the Agent sends nothing more, or the refusal of an Agent without it (#451)", WpdCameraAgentClientV3Tests.SendsEndedIsReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 rigLayout names are the names of the agreement (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutNamesAreTheNamesOfTheAgreementAsync),
+    ("WPD dual v3 rigLayout request has an empty payload (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutRequestHasAnEmptyPayloadAsync),
+    ("WPD dual v3 rigLayout answer is read as the Agent said it (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutAnswerIsReadAsTheAgentSaidItAsync),
+    ("WPD dual v3 rigLayout answer broken in one place is a violation (#463)", WpdCameraAgentProtocolV3Tests.BrokenRigLayoutAnswersAreViolationsAsync),
+    ("WPD dual v3 rigLayout display read sets aside the content of a broken answer (#465)", WpdCameraAgentProtocolV3Tests.RigLayoutDisplayReadSetsAsideTheContentOfABrokenAnswerAsync),
+    ("WPD dual v3 rigLayout refusals are the ones of the operation (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutRefusalsAreTheOnesOfTheOperationAsync),
+    ("WPD dual v3 placement press requests are written field for field (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v3 placement press answers are read against the press that was sent (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressAnswersAreReadAgainstThePressThatWasSentAsync),
+    ("WPD dual v3 placement press refusals are the ones of the press (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressRefusalsAreTheOnesOfThePressAsync),
+    ("WPD dual v3 rigLayout samples are read as the fixtures say (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutSamplesAreReadAsTheFixturesSayAsync),
+    ("WPD dual v3 client reads the placement, or the refusal of an Agent without it (#463)", WpdCameraAgentClientV3Tests.RigLayoutIsReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 client does not distrust the Agent for a placement answer whose content is broken (#465)", WpdCameraAgentClientV3Tests.RigLayoutAnswerThatBreaksTheContentIsNotUsedAndDoesNotDistrustAsync),
+    ("WPD dual v3 client still distrusts the Agent for a placement answer whose envelope is broken (#465)", WpdCameraAgentClientV3Tests.RigLayoutAnswerThatBreaksTheEnvelopeStillDistrustsAsync),
+    ("WPD dual v3 client sends each placement press once and the turns are refused as unknown (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressesAreSentOnceAndTheTurnsAreRefusedAsUnknownAsync),
+    ("WPD dual v3 client does not send a placement press again after a transport failure (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressIsNotSentAgainAfterATransportFailureAsync),
+    ("WPD dual v3 client waits for the swap and the turns as long as for a Live View start (#464)", WpdCameraAgentClientV3Tests.RigLayoutPressesWaitAsLongAsALiveStartAsync),
     ("WPD dual v3 one-camera capture names and tables are the names of the agreement (#351)", WpdCameraAgentProtocolV3Tests.OneCameraNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 oneCameraCapture request has an empty payload (#351)", WpdCameraAgentProtocolV3Tests.OneCameraRequestHasAnEmptyPayloadAsync),
     ("WPD dual v3 CaptureOne press requests are written field for field (#351)", WpdCameraAgentProtocolV3Tests.CaptureOnePressRequestsAreWrittenFieldForFieldAsync),
@@ -312,7 +334,8 @@ var failures = new List<string>();
 if (args.SequenceEqual(new[] { "--review-store" }))
 {
     tests = tests.Where(test => test.Run == OperatorReviewPersistenceAsync ||
-        test.Run == OperatorReviewRejectionsAsync).ToArray();
+        test.Run == OperatorReviewRejectionsAsync ||
+        test.Run.Method.Name.StartsWith("ALeftoverTemporaryRecord", StringComparison.Ordinal)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 {
@@ -344,6 +367,14 @@ if (args.SequenceEqual(new[] { "--wpd-display-preferences" }))
 if (args.SequenceEqual(new[] { "--wpd-protocol-v3" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests)).ToArray();
+}
+// The placement of the two cameras (#463): the reader of rigLayout and of its presses, and the client that sends them.
+if (args.SequenceEqual(new[] { "--wpd-rig-layout" }))
+{
+    tests = tests.Where(test =>
+        (test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests) ||
+            test.Run.Method.DeclaringType == typeof(WpdCameraAgentClientV3Tests)) &&
+        test.Run.Method.Name.Contains("RigLayout", StringComparison.Ordinal)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

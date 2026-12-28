@@ -100,11 +100,32 @@ void RefusalIsCarried() {
     const auto working = rc::ReadMatGrid(blank, "CAM-A", projection);
     Check(!working.measured && !working.refusal.empty(), "the entry with the working settings refuses a picture without lines");
 }
+
+// #470: the calibration reads a grid past the two lines of the working settings (the job offers such a reading with a warning instead of stopping);
+// the working settings themselves, which the level display measures with, stay as they were.
+void CalibrationReadsPastTheUsualLines() {
+    const auto working = gst::WorkingDraftSettings();
+    const auto reading = rc::MatGridReadingSettings();
+    Check(working.acceptance.max_method_spread_deg == 0.3 && working.acceptance.max_residual_rms_px == 0.8, "the working settings keep their two lines (0.3 deg, 0.8 px)");
+    Check(rc::kMatGridMethodSpreadUsualDeg == working.acceptance.max_method_spread_deg && rc::kMatGridFitRmsUsualPx == working.acceptance.max_residual_rms_px,
+        "the calibration's usual values are the working settings' lines");
+    Check(reading.acceptance.max_method_spread_deg == 1.0 && reading.acceptance.max_residual_rms_px == 1.2, "the calibration reads up to 1.0 deg of spread and 1.2 px of residual");
+    Check(reading.acceptance.max_method_spread_deg == rc::kMatGridMethodSpreadLimitDeg && reading.acceptance.max_residual_rms_px == rc::kMatGridFitRmsLimitPx,
+        "the calibration's settings carry its two limits");
+    // Nothing else of the acceptance is changed.
+    auto same = reading;
+    same.acceptance.max_method_spread_deg = working.acceptance.max_method_spread_deg;
+    same.acceptance.max_residual_rms_px = working.acceptance.max_residual_rms_px;
+    Check(same.acceptance.min_ridge_points == working.acceptance.min_ridge_points && same.acceptance.min_lines_per_family == working.acceptance.min_lines_per_family &&
+        same.acceptance.min_lattice_span == working.acceptance.min_lattice_span && same.detection.pitch_min_px == working.detection.pitch_min_px &&
+        same.detection.pitch_max_px == working.detection.pitch_max_px, "the other settings are the working ones");
+}
 }  // namespace
 
 int main() {
     ReadingEqualsMeasurement();
     RefusalIsCarried();
+    CalibrationReadsPastTheUsualLines();
     std::cout << (checks - failures) << "/" << checks << " checks passed\n";
     return failures == 0 ? 0 : 1;
 }

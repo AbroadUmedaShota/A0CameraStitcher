@@ -24,17 +24,22 @@ struct VerifiedStillOriginal {
     bool late_object_event{};
     bool published{};
     CaptureHoldSignals holds{.notification_read_complete=true};
+    // #466: the body answered "out of focus" (0xA002) to the readiness query right after its shutter was acknowledged. Set only by the
+    // camera agent's acquisition (WpdProductStillAcquisition::Finish); it only words the result, it decides no hold.
+    bool out_of_focus_after_shutter{};
 };
 // Why a body's read-only preflight stopped (#430). The first seven kinds are the camera's own
 // state (a notice it still held, a capture setting, readiness, focus): the camera answered and
 // the session closed. The last four are not: identity, transport, Close and the deadline or a
 // stop request say nothing certain about the body.
-enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop};
+// LiveViewOff (#426) stands after them only so that no value moved; it is the camera's own state too: the check of a capture on a Live
+// session that stays open found the body's Live View off. LiveViewOn is its opposite, for today's capture, which needs Live View off.
+enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop,LiveViewOff};
 inline bool StillPreflightIsBodyState(StillPreflightKind kind){
     switch(kind){
     case StillPreflightKind::Event:case StillPreflightKind::LiveViewOn:case StillPreflightKind::Quality:case StillPreflightKind::Size:
     case StillPreflightKind::RecordingMedia:case StillPreflightKind::NotSettled:
-    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:return true;
+    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:case StillPreflightKind::LiveViewOff:return true;
     default:return false;
     }
 }
@@ -52,6 +57,7 @@ inline const char* StillPreflightKindText(StillPreflightKind kind){
     case StillPreflightKind::Transport:return "transport";
     case StillPreflightKind::Close:return "close";
     case StillPreflightKind::DeadlineStop:return "deadline_stop";
+    case StillPreflightKind::LiveViewOff:return "live_view_off";
     default:return "none";
     }
 }
@@ -117,6 +123,10 @@ struct StillPairSteps {
     // result into the original. Called once for every body that was prepared.
     std::function<void(int,VerifiedStillOriginal&)> close;
     std::function<void(const std::string&)> log;
+    // Optional (#466). Whether anything that can change what body `i` reports (the read of its notices, the shutter, the read of an image)
+    // was handed to its transport since the transaction began. Asked only when a step threw: a body to which nothing was handed has nothing
+    // unread, so its notices count as read. Unset (the development preview): unknown, and a step that threw leaves them unread, as before.
+    std::function<bool(int)> consequential_command_sent;
 };
 // One transaction under one deadline:
 //   preflight+Close A, preflight+Close B          (no exposure; a refusal stops both. B is still
@@ -155,6 +165,12 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
             facts.additional_unattributed_object=capture.additional_unattributed_object;
             facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
             facts.card_image=preflight.card_image || capture.card_image;
+            // #466: what the preflight reads of this run saw beside an image or a card notice (the check, and the recheck of the capture).
+            facts.completion_notice_at_preflight=preflight.completion_notice_at_preflight || capture.completion_notice_at_preflight;
+            facts.unclassified_notice_code=preflight.unclassified_notice_code ? preflight.unclassified_notice_code : capture.unclassified_notice_code;
+            // #466: the capture core's own statement that the acknowledged shutter made no photograph, only for a body that was exposed
+            // and whose original was not published.
+            facts.no_photograph=result.shutter_dispatched[i] && !original.published ? capture.no_photograph : CaptureNoPhotograph::none;
         }
         return std::move(result);
     };
@@ -171,7 +187,7 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         try{status=steps.preflight(i,deadline);}
         catch(const std::exception& error){
             status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
-            status.holds.notification_read_complete=false;
+            status.holds.notification_read_complete=steps.consequential_command_sent && !steps.consequential_command_sent(i);
             if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;
@@ -265,13 +281,14 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         original.sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
 // Whether a one-camera capture may go on although the other (not exposed) body's preflight refused (#458). Only a state of that body
-// alone qualifies (not ready, out of focus, live view on, quality, size, recording media), and only when its session was confirmed
+// alone qualifies (not ready, out of focus, live view on or off, quality, size, recording media), and only when its session was confirmed
 // closed, its notices were read to the end, and it reported no object at the preflight and no image on the card. Notices, an unsettled
 // body, identity, transport, Close, the deadline and a stop request still stop the capture.
 [[nodiscard]] inline bool StillOneCameraOtherMayStay(const VerifiedStillPreflight& status){
     if(status.ready || !status.closed || !status.holds.notification_read_complete || status.holds.object_at_preflight || status.holds.card_image)return false;
     switch(status.kind){
     case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:case StillPreflightKind::LiveViewOn:
+    case StillPreflightKind::LiveViewOff:
     case StillPreflightKind::Quality:case StillPreflightKind::Size:case StillPreflightKind::RecordingMedia:return true;
     default:return false;
     }
@@ -326,6 +343,12 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
             facts.additional_unattributed_object=capture.additional_unattributed_object;
             facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
             facts.card_image=preflight.card_image || capture.card_image;
+            // #466: what the preflight reads of this run saw beside an image or a card notice (the check, and the recheck of the capture).
+            facts.completion_notice_at_preflight=preflight.completion_notice_at_preflight || capture.completion_notice_at_preflight;
+            facts.unclassified_notice_code=preflight.unclassified_notice_code ? preflight.unclassified_notice_code : capture.unclassified_notice_code;
+            // #466: the capture core's own statement that the acknowledged shutter made no photograph, only for a body that was exposed
+            // and whose original was not published.
+            facts.no_photograph=result.shutter_dispatched[i] && !original.published ? capture.no_photograph : CaptureNoPhotograph::none;
         }
         return std::move(result);
     };
@@ -348,7 +371,7 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
         try{status=steps.preflight(i,deadline);}
         catch(const std::exception& error){
             status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
-            status.holds.notification_read_complete=false;
+            status.holds.notification_read_complete=steps.consequential_command_sent && !steps.consequential_command_sent(i);
             if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;

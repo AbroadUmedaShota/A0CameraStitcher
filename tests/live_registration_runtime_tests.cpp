@@ -4,6 +4,7 @@
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/live_registration_estimate.hpp"
+#include "rig_turn_cases.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -132,12 +133,14 @@ struct Rig {
     LiveMappingChecker mapping_check;
     std::vector<std::pair<ex::RegisteredMapping,ex::HandCounts>> hand_checks;
     // `carry`: the machine of the session before. `sha`: the condition's sha; it is the condition's own unless a case says otherwise.
+    // `rig_placement`: the cameras on each side, for the names in the line of the live position (empty: not set, as every case before).
     explicit Rig(bool live=true,const Pose& base=Pose{},ex::MountOrientation mount=ex::MountOrientation::normal,
-        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha,bool photo_correction_offered=false)
+        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha,bool photo_correction_offered=false,
+        std::optional<ex::RigPlacement> rig_placement=std::nullopt)
         :condition(MakeCondition(live,base,mount)){
         LiveRegistrationRuntime::Config config;
         config.base_pose=base;config.live_enabled=live;config.mount=mount;config.photo_correction_offered=photo_correction_offered;
-        config.condition_sha256=sha;config.placement=std::move(carry);
+        config.condition_sha256=sha;config.placement=std::move(carry);config.rig_placement=rig_placement;
         config.log=[this](const std::string& line){log.push_back(line);};
         config.hand_check=[this](const ex::RegisteredMapping& base,const ex::HandCounts& total){
             if(!hand_check)throw std::runtime_error("no check of hand steps");
@@ -286,6 +289,15 @@ void AskedOnlyByRequest(){
     run(600,600);
     status=rig.runtime->Status();
     CHECK(rig.jobs.size()==3 && SameNine(status.placement.mapping,ex::RegisteredMapping{third,{},std::nullopt}) && status.rebakes==3 && status.placement.counters.jobs==3);
+    // #467: the diagnostic lines of the estimate, words only: what a press came to at the machine, and what put a position in place.
+    {
+        const auto count=[&](const std::string& wanted){int n=0;for(const auto& line:rig.log)if(line==wanted)++n;return n;};
+        CHECK(count("live_estimate_placed ask=start source=auto-start")==1);
+        CHECK(count("live_estimate_placed ask=button source=auto-button")==2);
+        CHECK(count("live_estimate_press result=accepted")==2 && count("live_estimate_press result=busy")==1);
+        CHECK(count("live_estimate_press result=capturing")==0 && count("live_estimate_press result=disabled")==0);
+        for(const auto& line:rig.log)if(line.rfind("live_estimate_",0)==0)CHECK(line.find_first_of("0123456789/\\:.")==std::string::npos);
+    }
     // A job that has the frames of the start is not a job of its own either: the estimator saw the frames of the pass that began it.
     for(const auto& job:rig.jobs)CHECK(job.kind==LiveJobKind::full && job.base_pose.IsZero() && job.start_pose.IsZero() && job.start_surface.IsZero());
 }
@@ -481,6 +493,73 @@ void Frames(){
     CHECK(Contains(rig.LogText(),"estimator-exception") && Contains(rig.LogText(),"scripted failure"));
     CHECK(Contains(rig.runtime->Status().state_text,"映像からは位置を合わせ直せませんでした（理由: 推定の処理が途中で失敗しました）"));
     for(int k=0;k<20;++k)CHECK(!rig.Pass().job_ran);
+}
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// T-B6: the counts in effect are Config::turns when it is set and the mount's otherwise. A's direction at calibration is read with the count of
+// the left side only: a camera A whose body is turned by k (TurnCameraAboutPrincipalPoint) with the left count k reads as the upright camera
+// with the count 0, and the right side's count changes nothing of it. The frames of an estimate are of each side's turned size.
+std::string ALineOf(const render::CameraProjection& camera_a,ex::MountOrientation mount,std::optional<ex::SideTurns> turns){
+    const render::OutputRaster raster{render::DocumentRegionUm{450000,60000,650000,160000},254,2000,1000};
+    const render::DocumentRenderParameters profile{raster,camera_a,Camera(Rx(0),580,110,1100,false),a0::m2::StitchLayout::camera_a_left_camera_b_right,
+        render::Resampling::bilinear};
+    LiveRegistrationRuntime::Config config;
+    config.live_enabled=false;config.mount=mount;config.turns=turns;config.condition_sha256=kSha;
+    const LiveRegistrationRuntime runtime(config,profile);
+    return runtime.Status().orientation.a_short;
+}
+void QuarterTurnsOfTheRuntime(){
+    const auto upright=Camera(Mul(Rz(2.0),Rx(0.5)),520,110,1100,false);
+    const auto line0=ALineOf(upright,ex::MountOrientation::normal,std::nullopt);
+    CHECK(Contains(line0,"A（校正時）: ") && !Contains(line0,"測れていません"));
+    CHECK(ALineOf(upright,ex::MountOrientation::normal,ex::SideTurns{})==line0);
+    // The mount alone, and the counts that say the same: the counts win over the mount when they are set.
+    const auto upside=Camera(Mul(Rz(2.0),Rx(0.5)),520,110,1100,true);
+    const auto half=ex::QuarterTurns::Check(2);
+    CHECK(ALineOf(upside,ex::MountOrientation::rotated_180,std::nullopt)==line0);
+    CHECK(ALineOf(upside,ex::MountOrientation::normal,ex::SideTurns{half,half})==line0);
+    CHECK(ALineOf(upside,ex::MountOrientation::rotated_180,ex::SideTurns{})!=line0);
+    for(int k=1;k<4;++k){
+        const auto count=ex::QuarterTurns::Check(k);
+        const auto turned=ex::TurnCameraAboutPrincipalPoint(upright,count);
+        for(int right=0;right<4;++right)
+            Check(ALineOf(turned,ex::MountOrientation::normal,ex::SideTurns{count,ex::QuarterTurns::Check(right)})==line0,"the left count, not the right one");
+        Check(ALineOf(turned,ex::MountOrientation::normal,ex::SideTurns{ex::QuarterTurns{},count})!=line0,"a body turned and counted on the other side reads as a turn");
+    }
+
+    // The frames of an estimate for the placement A 1 / B 3: each side's frame is its turned size.
+    const auto placement=kTwelvePlacements[8];
+    const auto turns=ex::SideTurnsOf(placement);
+    auto condition=MakeCondition(true,Pose{},ex::MountOrientation::normal);
+    condition.condition.placement=placement;
+    const auto plan=PlanFixedPreviewV3(condition,turns,kW,kH);
+    Check(!plan.skip && plan.live,("the plan of A 1 / B 3: "+plan.detail).c_str());
+    if(plan.skip || !plan.live)return;
+    CHECK(plan.live->turns==turns && plan.view_width==kW && plan.view_height==kH);
+    LiveRegistrationRuntime::Config config;
+    config.live_enabled=true;config.mount=ex::MountOrientation::normal;config.turns=turns;config.condition_sha256=kSha;
+    config.hand_check=[](const ex::RegisteredMapping&,const ex::HandCounts&)->LiveHandCheck{throw std::runtime_error("no check of hand steps");};
+    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+    LiveRegistrationRuntime runtime(config,condition.profile.parameters);
+    runtime.PublishBase(plan);
+    bool turned_frames=false;
+    std::vector<std::pair<unsigned,unsigned>> sizes;
+    LiveFrameSource frames;
+    frames.ready=[]{return true;};
+    frames.snapshot=[&](render::BgrImage& x,render::BgrImage& y){
+        x=Textured(kW,kH,1);y=Textured(kW,kH,2);
+        if(turned_frames){x=ex::TurnImage(x,turns.left);y=ex::TurnImage(y,turns.right);}
+        return true;
+    };
+    const LiveEstimator estimator=[&](const LiveJob&,const render::BgrImage& a,const render::BgrImage& b){
+        sizes.push_back({a.width,b.width});
+        return Estimate(Pose{0,0,0.2,1.0,0.0,0.0});
+    };
+    // Frames in the stored order are not the frames of a side with an odd count: nothing is estimated, and the request stays.
+    CHECK(!runtime.RunPass(frames,estimator).job_ran && sizes.empty() && runtime.Status().placement.activity==LivePlacementActivity::requested);
+    turned_frames=true;
+    const auto ran=runtime.RunPass(frames,estimator);
+    CHECK(ran.job_ran && sizes.size()==1 && sizes[0].first==kH && sizes[0].second==kH);
 }
 
 // A worker that is stopped while a job runs: the job did not estimate anything, so the request is asked for again and no failure is recorded.
@@ -1874,6 +1953,73 @@ void RuntimeEstimatorConnection(){
     CHECK(kLiveRegistrationWorkerPriority==LiveWorkerPriority::as_started);
 }
 
+// The cameras named in the line of the live position (#463 L1): the reference is the placement's left camera and the target its right one.
+// Camera A on the left (not set, no turn, or both turned by 180 degrees) writes the line of before, byte for byte; camera B on the left names
+// CAM-B first, and nothing else in the line changes.
+std::string PlacementLineOf(const std::optional<ex::RigPlacement>& placement){
+    Rig rig(true,Pose{},ex::MountOrientation::normal,std::nullopt,kSha,false,placement);
+    if(!Usable(rig)){Check(false,"plan");return {};}
+    rig.PlaceFirst(Pose{0.3,-0.2,0.5,1.5,-1.0,0.0});
+    Check(rig.Lines("C live_placement serial=")==1,"one line of the live position");
+    for(const auto& line:rig.log)if(Contains(line,"C live_placement serial="))return line;
+    return {};
+}
+void CameraNamesOfThePlacementLine(){
+    const auto today=PlacementLineOf(std::nullopt);
+    CHECK(Contains(today," drawn=1 reference_camera=CAM-A target_camera=CAM-B quality_accepted=0"));
+    CHECK(Contains(today," drawn=1 "+LivePlacementCameraFields()+" "));
+    const auto half=ex::QuarterTurns::Check(2);
+    CHECK(PlacementLineOf(ex::RigPlacement{})==today);
+    CHECK(PlacementLineOf(ex::PlacementOfMountOrientation(ex::MountOrientation::normal))==today);
+    CHECK(PlacementLineOf(ex::RigPlacement{{ex::RigBody::cam_a,half},{ex::RigBody::cam_b,half}})==today);
+    // Camera B on the left: the two names change places and nothing else does.
+    const auto swapped=PlacementLineOf(ex::SwapSides(ex::RigPlacement{}));
+    CHECK(Contains(swapped," drawn=1 reference_camera=CAM-B target_camera=CAM-A quality_accepted=0"));
+    auto expected=today;
+    const std::string names="reference_camera=CAM-A target_camera=CAM-B";
+    if(const auto at=expected.find(names);at!=std::string::npos)expected.replace(at,names.size(),"reference_camera=CAM-B target_camera=CAM-A");
+    CHECK(!swapped.empty() && swapped==expected);
+    // The turns of a side do not change the names: the bodies do.
+    CHECK(PlacementLineOf(ex::RigPlacement{{ex::RigBody::cam_b,ex::QuarterTurns::Check(1)},{ex::RigBody::cam_a,ex::QuarterTurns::Check(3)}})==swapped);
+    CHECK(PlacementLineOf(ex::RigPlacement{{ex::RigBody::cam_a,ex::QuarterTurns::Check(1)},{ex::RigBody::cam_b,ex::QuarterTurns::Check(3)}})==today);
+    // A placement that names one body on both sides cannot name the two cameras: the line says the names of before and the runtime goes on.
+    CHECK(PlacementLineOf(ex::RigPlacement{{ex::RigBody::cam_b,{}},{ex::RigBody::cam_b,{}}})==today);
+    // Not set unless a host sets it.
+    LiveRegistrationRuntime::Config config;
+    CHECK(!config.rig_placement);
+}
+
+// B against A on a placement whose two sides are turned by different counts (#463 L3). Each stored projection carries 90 degrees per quarter
+// turn of its own body, so B's turn less A's carried the difference of the counts; the runtime removes it with the counts in effect. For each
+// of the sixteen pairs of counts, the bodies of the synthetic rig turned by those counts read as the upright rig, with the same sentence for B
+// and for A. The same projections read without the counts still carry the difference (the turn was there to remove).
+std::string BLineOf(const render::DocumentRenderParameters& profile,const std::optional<ex::SideTurns>& turns){
+    LiveRegistrationRuntime::Config config;
+    config.live_enabled=true;config.mount=ex::MountOrientation::normal;config.turns=turns;config.condition_sha256=kSha;
+    config.hand_check=[](const ex::RegisteredMapping&,const ex::HandCounts&)->LiveHandCheck{throw std::runtime_error("no check of hand steps");};
+    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+    // A position measured in the session before (a shift only, which turns nothing): B's direction is shown for it from the start.
+    config.placement=EstimatedAt(ex::RegisteredMapping{Pose{0,0,0,1.0,0,0},{},std::nullopt});
+    const LiveRegistrationRuntime runtime(config,profile);
+    const auto status=runtime.Status();
+    return status.orientation.a_short+" / "+status.orientation.b_short;
+}
+void BAgainstAOfTurnedSides(){
+    const auto upright=MakeCondition(true,Pose{},ex::MountOrientation::normal).profile.parameters;
+    const auto reference=BLineOf(upright,std::nullopt);
+    CHECK(!Contains(reference,"測れていません"));
+    CHECK(BLineOf(upright,ex::SideTurns{})==reference);
+    for(int left=0;left<4;++left)for(int right=0;right<4;++right){
+        const ex::SideTurns turns{ex::QuarterTurns::Check(left),ex::QuarterTurns::Check(right)};
+        auto turned=upright;
+        turned.camera_a=ex::TurnCameraAboutPrincipalPoint(upright.camera_a,turns.left);
+        turned.camera_b=ex::TurnCameraAboutPrincipalPoint(upright.camera_b,turns.right);
+        Check(BLineOf(turned,turns)==reference,"the bodies turned by their counts read as the upright rig");
+        // Without the counts the turn of the bodies is seen: A's own, and B's against A when the counts differ.
+        if(left!=right)Check(BLineOf(turned,ex::SideTurns{turns.left,turns.left})!=reference,"the difference of the counts was in B against A");
+    }
+}
+
 int main(){
     try{
         LogSafeText();
@@ -1887,6 +2033,7 @@ int main(){
         NotDecidedSaysWhatTheShotDoesAfterTheCapture();
         BakeFails();
         Frames();
+        QuarterTurnsOfTheRuntime();
         Stopped();
         Disabled();
         Republish();
@@ -1914,6 +2061,8 @@ int main(){
         PhotoCorrectionIsDrawnInTheSessionAfterTheShot();
         PhotoCorrectionIsDropped();
         RuntimeEstimatorConnection();
+        CameraNamesOfThePlacementLine();
+        BAgainstAOfTurnedSides();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     try{AppliedSurfaceAtTheSeam();}
     catch(const std::exception& e){++failures;std::cerr<<"unexpected exception in AppliedSurfaceAtTheSeam: "<<e.what()<<'\n';}

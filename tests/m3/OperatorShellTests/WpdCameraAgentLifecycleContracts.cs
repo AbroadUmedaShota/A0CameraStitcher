@@ -22,6 +22,8 @@ internal static class WpdCameraAgentLifecycleContracts
         await AnAgentThatEndsDuringStartIsReportedAsync();
         await AServerThatIsNotTheLaunchedProcessIsNotTalkedToAsync();
         await ABrokenOrRefusedHelloEndsTheStartAsync();
+        await AnUnexpectedErrorInTheFirstHelloEndsTheStartAndAStartCanBeMadeAgainAsync();
+        await AnErrorWhileEndingTheChildOfAFailedStartNeverLeavesTheStartingPhaseAsync();
         await TheExecutableMustPassThePolicyAndNothingElseIsTriedAsync();
         await ALaunchFailureStartsNothingAsync();
         await AnAgentThatWasPressedIsNeverKilledAsync();
@@ -232,6 +234,123 @@ internal static class WpdCameraAgentLifecycleContracts
             rig.Messages.Add(result.Message);
             Check.Equal(1, rig.Transports[0].Operations.Count);
             Check.Equal(1, rig.Launcher.Launches[0].Process.TerminateCalls);
+            rig.AssertMessagesAreClean();
+        }
+    }
+
+    // Issue #465 B-3: an error that the first hello does not map to a failure of its own (not a wrong server, not a broken
+    // answer, not an I/O failure) used to leave the phase at Starting with the child alive and no way to start again.
+    private static async Task AnUnexpectedErrorInTheFirstHelloEndsTheStartAndAStartCanBeMadeAgainAsync()
+    {
+        foreach (Exception error in new Exception[]
+        {
+            new InvalidOperationException("fixture text with C:\\Users\\fixture-user\\fixture.json"),
+            new ObjectDisposedException("fixture"),
+            new JsonException("fixture"),
+            new UnauthorizedAccessException("fixture"),
+        })
+        {
+            using var rig = new Rig(configureTransport: transport => transport.HelloError = error);
+
+            // The start answers with a failure; it does not throw.
+            var first = await rig.Lifecycle.EnsureStartedAsync();
+            Check.False(first.Succeeded, "the start fails");
+            Check.Equal(WpdAgentStartFailure.NoAnswer, first.Failure);
+            rig.Messages.Add(first.Message);
+            Check.False(first.Message.Contains("fixture", StringComparison.Ordinal), "the text of the error is not shown");
+
+            // One hello, no retry and no wait: the error is not one of the kinds that ask again.
+            Check.Equal(1, rig.Transports[0].Operations.Count);
+            Check.Equal(0, rig.Delays.Count);
+
+            // The child that nothing was pressed on is ended once and its handle released; the phase is StartFailed.
+            var process = rig.Launcher.Launches[0].Process;
+            Check.Equal(1, process.TerminateCalls);
+            Check.True(process.Disposed, "the confirmed-gone child's handle is released");
+            var snapshot = rig.Lifecycle.Snapshot;
+            Check.Equal(WpdAgentLifecyclePhase.StartFailed, snapshot.Phase);
+            Check.Equal(first.Message, snapshot.Message);
+            Check.False(snapshot.PressAttempted, "nothing was pressed");
+
+            // Nothing starts by itself, and a new call makes a new child, which is Running.
+            Check.Equal(1, rig.Launcher.Launches.Count);
+            rig.ConfigureNextTransport = transport => transport.HelloError = null;
+            var again = await rig.Lifecycle.EnsureStartedAsync();
+            Check.True(again.Succeeded, "a new call starts a new Agent");
+            Check.Equal(2, rig.Launcher.Launches.Count);
+            Check.Equal(WpdAgentLifecyclePhase.Running, rig.Lifecycle.Snapshot.Phase);
+            Check.Equal(2L, rig.Lifecycle.Snapshot.Generation);
+            Check.Equal(0, rig.Launcher.Launches[1].Process.TerminateCalls);
+            rig.AssertMessagesAreClean();
+        }
+
+        // The caller giving up is not changed: the child is ended, the phase is StartFailed and the cancellation goes on.
+        using var source = new CancellationTokenSource();
+        using var cancelled = new Rig(configureTransport: transport =>
+        {
+            transport.OnHello = source.Cancel;
+            transport.HelloError = new OperationCanceledException(source.Token);
+        });
+        await Check.ThrowsAsync<OperationCanceledException>(() => cancelled.Lifecycle.EnsureStartedAsync(source.Token));
+        Check.Equal(1, cancelled.Launcher.Launches[0].Process.TerminateCalls);
+        Check.Equal(WpdAgentLifecyclePhase.StartFailed, cancelled.Lifecycle.Snapshot.Phase);
+        cancelled.AssertMessagesAreClean();
+    }
+
+    // The child of a failed start is ended through the one gate. When that step, or the release of its handle, fails
+    // too, the start still answers with a failure and the phase never stays at Starting.
+    private static async Task AnErrorWhileEndingTheChildOfAFailedStartNeverLeavesTheStartingPhaseAsync()
+    {
+        // The end of the child fails: it is not confirmed gone, so it is kept (Blocked) and nothing replaces it.
+        using (var rig = new Rig(configureTransport: transport => transport.HelloError = new InvalidOperationException("fixture")))
+        {
+            rig.Launcher.TerminateThrows = true;
+            var result = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.NoAnswer, result.Failure);
+            rig.Messages.Add(result.Message);
+            var snapshot = rig.Lifecycle.Snapshot;
+            Check.Equal(WpdAgentLifecyclePhase.Blocked, snapshot.Phase);
+            var process = rig.Launcher.Launches[0].Process;
+            Check.Equal(1, process.TerminateCalls);
+            Check.False(process.Disposed, "the handle is kept while the child is not confirmed gone");
+            var blocked = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.PreviousChildNotConfirmedStopped, blocked.Failure);
+            Check.Equal(1, rig.Launcher.Launches.Count);
+            rig.Messages.Add(blocked.Message);
+
+            // A later explicit shutdown ends it, like any child nothing was pressed on.
+            process.TerminateThrows = false;
+            var shutdown = await rig.Lifecycle.ShutdownAsync();
+            Check.True(shutdown.Completed, "the child is ended by the shutdown");
+            Check.Equal(WpdAgentLifecyclePhase.Closed, rig.Lifecycle.Snapshot.Phase);
+            rig.AssertMessagesAreClean();
+        }
+
+        // The release of the handle fails: the child is gone, so the start ends as StartFailed and can be made again.
+        using (var rig = new Rig(configureTransport: transport => transport.HelloIoFailures = int.MaxValue))
+        {
+            rig.Launcher.DisposeThrows = true;
+            var result = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.NoAnswer, result.Failure);
+            rig.Messages.Add(result.Message);
+            Check.Equal(WpdAgentLifecyclePhase.StartFailed, rig.Lifecycle.Snapshot.Phase);
+            Check.Equal(1, rig.Launcher.Launches[0].Process.TerminateCalls);
+            rig.ConfigureNextTransport = transport => transport.HelloIoFailures = 0;
+            rig.Launcher.DisposeThrows = false;
+            Check.True((await rig.Lifecycle.EnsureStartedAsync()).Succeeded, "a new call starts a new Agent");
+            rig.AssertMessagesAreClean();
+        }
+
+        // The old child's handle that cannot be released does not stop the new start either.
+        using (var rig = new Rig())
+        {
+            rig.Launcher.DisposeThrows = true;
+            await rig.Lifecycle.EnsureStartedAsync();
+            rig.Launcher.Launches[0].Process.Exit(7);
+            var replaced = await rig.Lifecycle.EnsureStartedAsync();
+            Check.True(replaced.Succeeded, "the replacement starts");
+            Check.Equal(2, rig.Launcher.Launches.Count);
+            Check.Equal(WpdAgentLifecyclePhase.Running, rig.Lifecycle.Snapshot.Phase);
             rig.AssertMessagesAreClean();
         }
     }
@@ -585,15 +704,104 @@ internal static class WpdCameraAgentLifecycleContracts
         await crlf.CaptureAsync(new StringReader("one\r\n\r\ntwo\rthree"));
         Check.True(crlf.Lines.SequenceEqual(["one", "two", "three"]), "lines are split on any line break");
 
-        // The number of lines is bounded. Lines past the bound are counted, and the count is one line of the text.
+        // The number of lines is bounded. The oldest lines are the ones dropped, so the newest line is always kept.
+        // The dropped count is one line of the text, after the heading and before the kept lines.
         var many = new WpdAgentDiagnosticLog();
         await many.CaptureAsync(new StringReader(string.Join("\n", Enumerable.Range(0, WpdAgentDiagnosticLog.MaximumLines + 25).Select(index => $"line {index}"))));
         Check.Equal(WpdAgentDiagnosticLog.MaximumLines, many.Lines.Count);
         Check.Equal(25L, many.DroppedLineCount);
         Check.Equal(WpdAgentDiagnosticLog.MaximumLines + 2, many.Format().Split('\n').Length);
-        Check.True(many.Format().Contains("25", StringComparison.Ordinal), "the dropped count is in the text");
-        Check.True(many.Format().Contains("残していないか、途中で切っています", StringComparison.Ordinal), "the note covers lines dropped and lines cut");
-        Check.True(many.Format().StartsWith("カメラ用のプログラムの診断（開発者向けの記録です", StringComparison.Ordinal), "the heading says who the record is for");
+        Check.Equal("line 25", many.Lines[0]);
+        Check.Equal($"line {WpdAgentDiagnosticLog.MaximumLines + 24}", many.Lines[^1]);
+        Check.False(many.Lines.Contains("line 24"), "the oldest lines are the ones dropped");
+        var manyText = many.Format().Split('\n');
+        Check.True(manyText[0].StartsWith("カメラ用のプログラムの診断（開発者向けの記録です", StringComparison.Ordinal), "the heading says who the record is for");
+        Check.Equal("（上限に達したため、古い 25 行は残していません）", manyText[1]);
+        Check.Equal("line 25", manyText[2]);
+        Check.Equal($"line {WpdAgentDiagnosticLog.MaximumLines + 24}", manyText[^1]);
+
+        // The same line of one camera, repeated, is one line with a count. Two cameras answering in turn are each folded,
+        // and the folding never uses up the line bound.
+        const string failureA = "wpd_camera_agent CAM-A transport_command_failed=1 operation=0 dispatch=0x0 command=0x0 mtp=0x2019 error=6";
+        const string failureB = "wpd_camera_agent CAM-B transport_command_failed=1 operation=0 dispatch=0x0 command=0x0 mtp=0x2019 error=6";
+        var alternating = new WpdAgentDiagnosticLog();
+        for (var turn = 0; turn < 48; turn++)
+        {
+            alternating.Append(failureA);
+            alternating.Append(failureB);
+        }
+
+        Check.True(alternating.Lines.SequenceEqual([$"{failureA} （×48）", $"{failureB} （×48）"]), "two cameras repeating in turn are two counted lines, in the order they first came");
+        Check.Equal(0L, alternating.DroppedLineCount);
+        var longRun = new WpdAgentDiagnosticLog();
+        for (var turn = 0; turn < 5000; turn++)
+        {
+            longRun.Append(failureA);
+        }
+
+        Check.True(longRun.Lines.SequenceEqual([$"{failureA} （×5000）"]), "a long run is one line");
+        Check.Equal(0L, longRun.DroppedLineCount);
+
+        // A line that differs, a line that names no camera, or more than one line of the other camera in between ends the run.
+        const string capture = "capture_pair stage=hold outcome=failed reason=out-of-focus";
+        var mixed = new WpdAgentDiagnosticLog();
+        foreach (var line in new[] { failureA, failureA, capture, failureA, failureA, failureB, "wpd_camera_agent CAM-A other=1", failureA })
+        {
+            mixed.Append(line);
+        }
+
+        Check.True(
+            mixed.Lines.SequenceEqual([$"{failureA} （×2）", capture, $"{failureA} （×2）", failureB, "wpd_camera_agent CAM-A other=1", failureA]),
+            "a capture line is a barrier and a different line of the camera ends its run");
+        var crowded = new WpdAgentDiagnosticLog();
+        foreach (var line in new[] { failureA, failureB, "wpd_camera_agent CAM-B other=1", failureA })
+        {
+            crowded.Append(line);
+        }
+
+        Check.Equal(4, crowded.Lines.Count);
+
+        // A repeat is still sanitized before it is compared and kept: a path or an identifier never survives in a counted line.
+        var repeatedSecret = new WpdAgentDiagnosticLog();
+        for (var index = 0; index < 3; index++)
+        {
+            repeatedSecret.Append($"wpd_camera_agent CAM-A failed serial=FIXTURE-SERIAL-0002 at {fakePath}");
+        }
+
+        Check.Equal(1, repeatedSecret.Lines.Count);
+        Check.True(repeatedSecret.Lines[0].EndsWith("（×3）", StringComparison.Ordinal), "the three equal lines are folded");
+        foreach (var secret in new[] { "fixture-user", "AppData", "FIXTURE-SERIAL-0002", "C:\\" })
+        {
+            Check.False(repeatedSecret.Format().Contains(secret, StringComparison.Ordinal), $"the folded line carries no '{secret}'");
+        }
+
+        // Dropping an old counted line counts every line it stood for, and the newer lines stay.
+        var evicting = new WpdAgentDiagnosticLog();
+        for (var index = 0; index < 5; index++)
+        {
+            evicting.Append(failureA);
+        }
+
+        for (var index = 0; index < WpdAgentDiagnosticLog.MaximumLines; index++)
+        {
+            evicting.Append($"later line {index}");
+        }
+
+        Check.Equal(WpdAgentDiagnosticLog.MaximumLines, evicting.Lines.Count);
+        Check.Equal(5L, evicting.DroppedLineCount);
+        Check.Equal("later line 0", evicting.Lines[0]);
+        Check.True(evicting.Format().Contains("古い 5 行は残していません", StringComparison.Ordinal), "the count of the old lines is in the text");
+        evicting.Append(failureA);
+        Check.Equal(failureA, evicting.Lines[^1]);
+        Check.Equal(6L, evicting.DroppedLineCount);
+
+        // A line that is cut for being too long is not an old line: it has its own note, at the end.
+        var cut = new WpdAgentDiagnosticLog();
+        await cut.CaptureAsync(new StringReader(new string('b', 2 * WpdAgentDiagnosticLog.MaximumLineInputCharacters) + "\nafter"));
+        var cutText = cut.Format().Split('\n');
+        Check.Equal("after", cutText[^2]);
+        Check.True(cutText[^1].StartsWith("（1 行は読み取れなかったか、長すぎて途中で切っています", StringComparison.Ordinal), "a cut line has its own note");
+        Check.False(cut.Format().Contains("古い", StringComparison.Ordinal), "a cut line is not called old");
 
         // A line the sanitizer cannot handle is dropped and counted, and the reading goes on to the end.
         var unlucky = new WpdAgentDiagnosticLog(line => line!.Contains("boom", StringComparison.Ordinal)
@@ -762,6 +970,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         public bool TerminateWorks { get; set; } = true;
 
+        /// <summary>The end of the child throws (a handle or a right that the real process could not use), as no real process is expected to.</summary>
+        public bool TerminateThrows { get; set; }
+
+        /// <summary>The release of the handle throws.</summary>
+        public bool DisposeThrows { get; set; }
+
         public int TerminateCalls { get; private set; }
 
         public bool Disposed { get; private set; }
@@ -775,6 +989,11 @@ internal static class WpdCameraAgentLifecycleContracts
         public bool TryTerminate(TimeSpan wait)
         {
             TerminateCalls++;
+            if (TerminateThrows)
+            {
+                throw new UnauthorizedAccessException("The fake process cannot be ended.");
+            }
+
             if (TerminateWorks)
             {
                 Exit(-1);
@@ -783,7 +1002,15 @@ internal static class WpdCameraAgentLifecycleContracts
             return _exited;
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            if (DisposeThrows)
+            {
+                throw new InvalidOperationException("The fake handle cannot be released.");
+            }
+
+            Disposed = true;
+        }
     }
 
     private sealed record LaunchRecord(string ExecutablePath, IReadOnlyList<string> Arguments, FakeProcess Process);
@@ -798,6 +1025,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         public bool TerminateWorks { get; set; } = true;
 
+        /// <summary>Given to every child started from now on.</summary>
+        public bool TerminateThrows { get; set; }
+
+        /// <summary>Given to every child started from now on.</summary>
+        public bool DisposeThrows { get; set; }
+
         public int? FixedProcessId { get; set; }
 
         public IWpdAgentProcess Start(string executablePath, IReadOnlyList<string> arguments)
@@ -807,7 +1040,12 @@ internal static class WpdCameraAgentLifecycleContracts
                 throw new InvalidOperationException("The fake launcher refuses to start.");
             }
 
-            var process = new FakeProcess(FixedProcessId ?? _nextProcessId++) { TerminateWorks = TerminateWorks };
+            var process = new FakeProcess(FixedProcessId ?? _nextProcessId++)
+            {
+                TerminateWorks = TerminateWorks,
+                TerminateThrows = TerminateThrows,
+                DisposeThrows = DisposeThrows,
+            };
             Launches.Add(new LaunchRecord(executablePath, arguments.ToArray(), process));
             return process;
         }
@@ -829,6 +1067,12 @@ internal static class WpdCameraAgentLifecycleContracts
         public string CameraState { get; private set; } = "stopped";
 
         public int HelloIoFailures { get; set; }
+
+        /// <summary>An error the first hello throws, whatever its kind. Null means the hello is answered.</summary>
+        public Exception? HelloError { get; set; }
+
+        /// <summary>Called when a hello arrives, before it is answered or its error is thrown.</summary>
+        public Action? OnHello { get; set; }
 
         public bool GarbageHello { get; set; }
 
@@ -857,6 +1101,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         private string Hello(string requestId)
         {
+            OnHello?.Invoke();
+            if (HelloError is { } error)
+            {
+                throw error;
+            }
+
             if (HelloIoFailures > 0)
             {
                 if (HelloIoFailures != int.MaxValue)

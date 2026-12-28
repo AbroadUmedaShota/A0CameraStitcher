@@ -50,6 +50,8 @@ struct RecalibrationRevisionLink {
     std::string file_sha256;       // of the revision file
     std::string profile_sha256;    // of the profile that the revision names
     a0::m2::experimental::FixedCompositeRevisionKind kind{a0::m2::experimental::FixedCompositeRevisionKind::created};
+    // The revision is a record of the new format (a v4 record: the reader sets `placement` exactly for it). Not used by the mark.
+    bool new_format{false};
 };
 
 // What the reader needs to look at. Every function only reads. A source throws std::exception when it cannot answer; the reader treats that
@@ -146,6 +148,7 @@ public:
             link.file_sha256=hash_(std::vector<unsigned char>(text->begin(),text->end()));
             link.profile_sha256=condition.source.profile_file_sha256;
             link.kind=condition.revision.change.kind;
+            link.new_format=condition.placement.has_value();
             chain.push_back(std::move(link));
         }
         if(chain.empty() || chain.back().file_sha256!=active->file_sha256)throw std::runtime_error("the chain does not end in the revision in force");

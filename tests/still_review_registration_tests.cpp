@@ -20,6 +20,7 @@
 #include "similarity_scene.hpp"
 #include "registered_review_fixture.hpp"
 #include "still_review_raster_hook.hpp"
+#include "rig_turn_cases.hpp"
 #include <Windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -890,6 +891,180 @@ void RemakePreview(const Settings& s,const Frames& textured){
     CHECK(!fs::exists(q.output_directory));
 }
 
+// ---- A remake in placements with quarter turns (#463 stage 2) ----
+// The rig of tests/rig_layout_review_tests.cpp section 4: the two cameras look at the raster near their principal points (CAM-A's at X = 620 mm,
+// CAM-B's at X = 680 mm, both at Y = 240 mm; 10 pixels per mm; the fixture's lens, no distortion), so that a camera turned a quarter about its
+// optical axis still sees the whole raster. Each body's matrix is the one of its side in today's placement turned about the principal point by
+// the body's count, and each original is a slow slope of grey drawn as that camera stores it. Every value is a value of this test.
+const std::array<render::Matrix3,2> kQuarterTurnRigBySide{render::Matrix3{10,0,-2520.5,0,10,55.5,0,0,1},render::Matrix3{10,0,-3120.5,0,10,55.5,0,0,1}};
+render::Matrix3 QuarterTurnRigMatrixOf(const RigPlacement& p,RigBody body){
+    const RigSide side=SideOf(p,body);
+    const render::CameraProjection today(render::CameraIntrinsics{10000,10000,3679.5,2455.5},render::LensDistortion{0,0,0,0,0},kQuarterTurnRigBySide[SlotOf(side)]);
+    return TurnCameraAboutPrincipalPoint(today,TurnsAt(p,side)).document_to_image;
+}
+// `text` with the one occurrence of `from` replaced; a token that is absent or there twice fails the check, so that no edit edits nothing.
+std::string ReplacedOnce(std::string text,const std::string& from,const std::string& to,int line){
+    const auto at=text.find(from);
+    if(at==std::string::npos || text.find(from,at+1)!=std::string::npos){Check(false,("test token not there once: "+from).c_str(),line);return text;}
+    text.replace(at,from.size(),to);return text;
+}
+std::string QuarterTurnRigProfile(const RigPlacement& p){
+    std::string text=base_profile;
+    for(const auto body:{RigBody::cam_a,RigBody::cam_b}){
+        const auto m=QuarterTurnRigMatrixOf(p,body);
+        text=WithMatrix(text,static_cast<int>(RegisteredIndexOf(body)),{m[0],m[1],m[2],m[3],m[4],m[5]});
+    }
+    if(BodyAt(p,RigSide::left)==RigBody::cam_b){
+        text=ReplacedOnce(text,"\"schemaVersion\": \"2.0.0\"","\"schemaVersion\": \"2.1.0\"",__LINE__);
+        text=ReplacedOnce(text,"\"cameraOrder\": \"CAM-A-left-CAM-B-right\"","\"cameraOrder\": \"CAM-B-left-CAM-A-right\"",__LINE__);
+    }
+    return text;
+}
+// The drawing as the camera with this affine matrix stores it: a grey that is affine in the document point, stepped along each row.
+render::BgrImage SlopeDrawing(const render::Matrix3& m){
+    if(m[6]!=0.0 || m[7]!=0.0 || m[8]!=1.0)throw std::invalid_argument("the slope drawing takes an affine matrix");
+    const double det=m[0]*m[4]-m[1]*m[3];
+    if(det==0.0)throw std::invalid_argument("the slope drawing takes an invertible matrix");
+    const double i00=m[4]/det,i01=-m[1]/det,i10=-m[3]/det,i11=m[0]/det;
+    const auto grey_at=[&](double u,double v){
+        const double du=u-m[2],dv=v-m[5];
+        const double X=i00*du+i01*dv,Y=i10*du+i11*dv;
+        return 40.0+0.15*(X-250.0)+0.1*(Y+130.0);
+    };
+    const double origin=grey_at(0,0),per_u=grey_at(1,0)-origin,per_v=grey_at(0,1)-origin;
+    auto image=Flat(0);
+    for(std::uint32_t y=0;y<image.height;++y){
+        auto* out=image.bgr.data()+static_cast<std::size_t>(y)*image.width*3;
+        double grey=origin+per_v*y;
+        for(std::uint32_t x=0;x<image.width;++x,out+=3,grey+=per_u){
+            const int level=static_cast<int>(std::clamp(grey,0.0,255.0)+0.5);
+            out[0]=out[1]=out[2]=static_cast<std::uint8_t>(level);
+        }
+    }
+    return image;
+}
+// The settings folder of registered_review_fixture::MakeSettings (the same sample ranges) with a condition calibrated in `p`: v4 with the
+// placement when it is not one of today's two, the orientation normal for odd counts.
+Settings QuarterTurnSettings(const fs::path& folder,const std::string& profile,const RigPlacement& p){
+    fs::create_directories(folder);
+    FixedCompositeConditionV3 c;
+    c.created_utc="2026-11-04T12:00:00Z";c.revision.sequence=1;c.revision.change.kind=FixedCompositeRevisionKind::created;
+    c.source.profile_file=CopyFixedCompositeProfile(folder,profile,kHash);
+    c.source.profile_file_sha256=kHash(std::vector<unsigned char>(profile.begin(),profile.end()));
+    c.source.profile_fingerprint_sha256=a0::m2::RigProfileV2::Parse(profile).FingerprintSha256();
+    c.source.policy_sha256=std::string(64,'c');
+    c.orientation=UniformMountOrientation(p).value_or(MountOrientation::normal);
+    if(!IsMountOrientationPlacement(p))c.placement=p;
+    c.raster=TallRaster();c.seam.column=kSeam;c.seam.origin=FixedSeamOrigin::operator_set;
+    auto& g=c.registration;
+    g.envelope={10,2,1,5};
+    g.limits.brown_lowe_alpha=8;g.limits.brown_lowe_beta=0.3;g.limits.minimum_unique_blocks=2;g.limits.maximum_prediction_sigma_px=1.0;
+    g.limits.maximum_residual_rms_px=0.5;g.limits.maximum_residual_p95_px=1.0;g.limits.maximum_bin_bias_px=0.5;g.limits.convergence_px=0.02;g.limits.start_agreement_px=0.3;
+    g.geometry={8,72,256};g.surface_envelope=SurfaceEnvelope{40,8};g.apply_beyond_envelope=true;g.parallax=FixedCompositeConditionV3::Registration::Parallax{1.0};
+    c.seam_gate={1.0,0.25};
+    ValidateFixedCompositeConditionV3(c);
+    const auto revisions=folder/std::string(kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    WriteFixedCompositeConditionV3(revisions,c);
+    auto loaded=LoadActiveFixedCompositeRevisionV3(revisions,kHash);
+    if(!loaded)throw std::runtime_error("the written revision did not come back");
+    return {folder,std::move(*loaded),profile};
+}
+std::string TurnsText(const SideTurns& turns){return "left "+std::to_string(turns.left.Count())+" right "+std::to_string(turns.right.Count());}
+// What the writer did with a request that it must refuse: the skip and the message of a FixedCompositeUnavailable (none for another exception),
+// and whether the output folder stayed absent.
+struct WriterRefusal {std::optional<FixedCompositeSkip> skip;std::string message;bool nothing_written{};};
+WriterRefusal WriterRefusalOf(const StillReviewRequest& q){
+    WriterRefusal r;
+    try{(void)WriteUncalibratedStillReview(q);r.message="written";}
+    catch(const FixedCompositeUnavailable& e){r.skip=e.Skip();r.message=e.what();}
+    catch(const std::exception& e){r.message=e.what();}
+    r.nothing_written=!fs::exists(q.output_directory);
+    return r;
+}
+// For placements [2], [8] and [10] (odd counts, the same and differing between the sides, A and B on the left):
+//  R1: the first composite is made with the condition calibrated in the placement and marked provisional with a parent; its report is v14.
+//  R2: the remake from that report, with the placement of the capture, copies the first composite's estimate and is the same JPEG and the same
+//      record, read by the strict reader; it keeps the placement, the provisional mark and the parent (a remake never makes a provisional
+//      composite a calibrated one).
+//  R3: a remake that says another of the twelve placements than the condition's is refused before anything is written, with the skip
+//      orientation-differs and its existing reason for the screen; the message says the counts when they differ and the placement otherwise.
+//  R4: a remake whose report would not carry the first composite's placement is refused by the writer itself, before anything is written, as
+//      a first composite that differs from the pair: one that says no placement (the writer would take the condition's, not provisional) and
+//      one that says the condition's placement without the provisional mark. A remake never makes a provisional composite a calibrated one.
+void RemakeInQuarterTurnPlacements(){
+    std::cout<<"a remake in placements with quarter turns\n";
+    const std::string parent(64,'e');   // the SHA-256 of a calibrated condition, a value of this test
+    CHECK(FixedCompositeSkipText(FixedCompositeSkip::orientation_differs)=="固定の合成条件の取り付けの向きが、この撮影と合いません");
+    for(const std::size_t index:{std::size_t{2},std::size_t{8},std::size_t{10}}){
+        const auto& p=kTwelvePlacements[index];
+        const std::string tag="quarter-turn-"+std::to_string(index);
+        std::cout<<"  placement "<<index<<" "<<RigPlacementJson(p)<<'\n';
+        const auto s=QuarterTurnSettings(root/("settings-"+tag),QuarterTurnRigProfile(p),p);
+        CHECK(PlacementOfCondition(s.loaded.condition)==p && SideTurnsOfCondition(s.loaded.condition)==SideTurnsOf(p));
+        const auto frames=MakeFrames(root,"frames-"+tag,SlopeDrawing(QuarterTurnRigMatrixOf(p,RigBody::cam_a)),SlopeDrawing(QuarterTurnRigMatrixOf(p,RigBody::cam_b)));
+        const CompositePlacement provisional{p,true,parent,false};
+        // The position the live view gave the capture (the condition's own), as RemakeFromSavedPhotos gives it.
+        ConfirmedPosition first;
+        first.mapping=RegisteredMapping{s.loaded.condition.base_pose,SurfacePlane{},std::nullopt};
+        first.source=ConfirmedPositionSource::after_capture;first.serial=3;first.condition_sha256=s.loaded.file_sha256;
+        int counter=0;
+        const auto request=[&](const std::string& kind,const std::optional<CompositePlacement>& placement){
+            const auto name=tag+"-"+kind+"-"+std::to_string(++counter);
+            auto q=RequestFor(frames,name.c_str(),s,4);
+            q.fixed_composite_registration->confirmed_position=first;
+            q.placement=placement;
+            return q;
+        };
+        // R1.
+        const auto first_capture=Run(request("first",provisional));
+        CHECK(first_capture.text.find("\"a0.uncalibrated-still-review.v14\"")!=std::string::npos);
+        CHECK(first_capture.text.find("\"rigLayout\":"+RigPlacementJson(p))!=std::string::npos);
+        CHECK(first_capture.saved.placement==provisional);
+        CHECK(first_capture.saved.fixed_composite_registration.has_value() && ReadStrictly(first_capture));
+        CHECK(first_capture.saved.camera_a_sha256==Sha(frames.a) && first_capture.saved.camera_b_sha256==Sha(frames.b));
+        if(!first_capture.saved.fixed_composite_registration)continue;
+        const PriorCaptureStages prior{first_capture.result.report,first_capture.saved.report_sha256};
+        // R2.
+        {
+            auto q=request("again",provisional);q.prior_stages=prior;
+            const auto runs=CaptureEstimateRunsForTest();
+            const auto again=Run(q);
+            CHECK(CaptureEstimateRunsForTest()==runs);
+            CHECK(again.saved.jpeg_sha256==first_capture.saved.jpeg_sha256);
+            CHECK(RecordJson(again)==RecordJson(first_capture));
+            CHECK(ReadStrictly(again));
+            CHECK(again.saved.placement==provisional);
+            CHECK(again.text.find("\"a0.uncalibrated-still-review.v14\"")!=std::string::npos);
+            CHECK(again.text.find("\"rigLayout\":"+RigPlacementJson(p))!=std::string::npos);
+            CHECK(again.text.find("\"provisionalCondition\":true,\"parentConditionSha256\":\""+parent+"\"")!=std::string::npos);
+            CHECK(again.saved.camera_a_sha256==first_capture.saved.camera_a_sha256 && again.saved.camera_b_sha256==first_capture.saved.camera_b_sha256);
+        }
+        // R3.
+        for(std::size_t other=0;other<kTwelvePlacements.size();++other){
+            if(other==index)continue;
+            const auto& q_placement=kTwelvePlacements[other];
+            auto q=request("other-"+std::to_string(other),CompositePlacement{q_placement,true,parent,false});q.prior_stages=prior;
+            const auto refused=WriterRefusalOf(q);
+            const std::string said="placement "+std::to_string(index)+", a remake that says placement "+std::to_string(other)+": ";
+            Check(refused.skip==FixedCompositeSkip::orientation_differs,(said+"refused as orientation-differs, got "+refused.message).c_str(),__LINE__);
+            Check(refused.nothing_written,(said+"nothing is written").c_str(),__LINE__);
+            const std::string detail=SideTurnsOf(q_placement)!=SideTurnsOf(p)
+                ?"condition quarter turns "+TurnsText(SideTurnsOf(p))+", capture "+TurnsText(SideTurnsOf(q_placement))
+                :"condition placement "+RigPlacementJson(p)+", capture "+RigPlacementJson(q_placement);
+            Check(refused.message.find(detail)!=std::string::npos,(said+"the message says "+detail).c_str(),__LINE__);
+        }
+        // R4.
+        for(const auto& asked:{std::optional<CompositePlacement>{},std::optional<CompositePlacement>{CompositePlacement{p,false,std::nullopt,false}}}){
+            auto q=request(asked?"calibrated-mark":"no-placement",asked);q.prior_stages=prior;
+            const auto refused=WriterRefusalOf(q);
+            const std::string said="placement "+std::to_string(index)+(asked?", a remake that drops the provisional mark: ":", a remake that says no placement: ");
+            Check(!refused.skip && refused.message=="first composite differs from original pair",(said+"refused as a first composite of another pair, got "+refused.message).c_str(),__LINE__);
+            Check(refused.nothing_written,(said+"nothing is written").c_str(),__LINE__);
+        }
+    }
+}
+
 }
 
 int main(int argc,char** argv){
@@ -928,6 +1103,7 @@ int main(int argc,char** argv){
         PhotoCorrectionThroughTheWriter(upright,frames);
         RemakeFromSavedPhotos(upright,frames);
         RemakePreview(upright,frames);
+        RemakeInQuarterTurnPlacements();
         std::cout<<"checks="<<checks<<" failures="<<failures<<" seconds="<<Since(started)<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

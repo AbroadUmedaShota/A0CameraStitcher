@@ -27,6 +27,7 @@
 #include "a0/phase0/experimental/preview_pair_fresh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -144,11 +145,19 @@ struct AgentCapturePicture {
     std::shared_ptr<const FixedPreviewPlan> plan;
 };
 
+// What a pair capture is given when the condition is read and C is decided not to be drawn at the size of the frames: the size and the overlap
+// that the development window gives it in the same case (LivePairPass::capture_width/capture_height and OverlapFor(0)). No plan, no position.
+struct AgentUndrawableGeometry {
+    unsigned capture_width{}, capture_height{}, overlap{};
+};
+
 // What a point on the picture that is shown means (#442): the number, the serial of P and the size of the picture, and the plan that it was
 // drawn with. No JPEG and no pixel is copied; the plan is shared, never changed.
 struct AgentShownGeometry {
     std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
     std::shared_ptr<const FixedPreviewPlan> plan;
+    // The placement of the two cameras that the picture was drawn with (the lane's own).
+    a0::m2::experimental::RigPlacement placement{};
 };
 
 // The overlap of the picture that is shown (#454): its number, the serial of P and its size, the seam column, and the rows that were found for
@@ -177,6 +186,9 @@ public:
     struct Config {
         FixedPreviewSource source;   // the condition (v3) that was read
         a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
+        // The placement of the two cameras that the frames come in: `frames` gives the left frame first (a_ is the camera at the left). The
+        // default is the camera A at the left, as the lane always drew.
+        a0::m2::experimental::RigPlacement placement{};
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         AgentFrameSource frames;
         AgentCompositeJpegEncoder encoder;
@@ -194,6 +206,9 @@ public:
         // A camera-free test only: finds the overlap rows of a plan in place of LiveCompositeOverlapOf (it may fail, throw or count its
         // calls). The product leaves it empty.
         std::function<std::shared_ptr<const LiveCompositeOverlapRows>(const FixedPreviewPlan&)> overlap_of;
+        // The quarter turns of the two placed cameras by side, which the frames are turned by. Empty: both `mount`. The counts in effect are
+        // SideTurnsOr(turns, mount).
+        std::optional<a0::m2::experimental::SideTurns> turns;
     };
 
     explicit AgentCompositeLane(Config config) : config_(std::move(config)) {
@@ -276,7 +291,8 @@ public:
     [[nodiscard]] std::optional<AgentShownGeometry> ShownGeometry() const {
         std::lock_guard lock(mutex_);
         if (!view_.has_picture || !picture_) return std::nullopt;
-        return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan};
+        return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan,
+            config_.placement};
     }
     // The overlap of the newest picture while it is shown (as ShownPicture), without its JPEG or pixels. Empty: no picture is shown, or the
     // picture shown has no overlap. It only copies what DrawOnce kept with the picture; it measures nothing.
@@ -297,6 +313,13 @@ public:
             !PreviewPairFresh(now, picture_->time_a, picture_->time_b)) return std::nullopt;
         return AgentCapturePicture{picture_->placement_serial, picture_->plan};
     }
+    // The size and overlap that a pair capture is given while the condition is read and C is decided not to be drawn at the size of the
+    // frames (the development window's case "no picture by condition"). Empty in every other state: C drawn, not yet decided, stale frames.
+    [[nodiscard]] std::optional<AgentUndrawableGeometry> UndrawableGeometry() const {
+        std::lock_guard lock(mutex_);
+        if (view_.state != AgentCompositeState::unavailable) return std::nullopt;
+        return undrawable_;
+    }
     [[nodiscard]] const std::shared_ptr<LiveRegistrationRuntime>& Runtime() const noexcept { return config_.runtime; }
     // The period that the loop of C waits between passes (never below kAgentCompositeMinimumPeriod).
     [[nodiscard]] std::chrono::milliseconds Period() const noexcept { return config_.period; }
@@ -316,18 +339,26 @@ public:
         if (!PreviewPairFresh(std::chrono::steady_clock::now(), pair->time_a, pair->time_b)) {
             std::lock_guard lock(mutex_);
             if (view_.state != AgentCompositeState::unavailable) view_.state = AgentCompositeState::waiting;
+            // The frames are stale: the decision of an earlier pair is not offered for a capture until a fresh pair is decided again.
+            undrawable_.reset();
             view_.has_picture = false;
             view_.rebaking = false;
             view_.status_text = AgentCompositeWaitingText();
             return;
         }
-        const auto reduced = ReduceLivePair(pair->a, pair->b, config_.mount);
+        // Each frame is turned by its side's count; the plan is chosen for the stored order of the reduced frames (the same for both).
+        const auto turns = a0::m2::experimental::SideTurnsOr(config_.turns, config_.mount);
+        // The pass is the development window's own function (TakeLivePairPass), so that the choice and the size and overlap a pair capture is
+        // given when C cannot be drawn are made in one place. The lane holds its frames in slot order; the pass takes them in registered order.
         const LiveViewMaps* maps = config_.view_maps ? &*config_.view_maps : nullptr;
-        if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps)) {
+        const auto registered = a0::m2::experimental::ToSides(config_.placement, std::array<const LiveFramePixels*, 2>{&pair->a, &pair->b});
+        const auto pass = TakeLivePairPass(choice_, config_.source, LiveCompositeArrangement{config_.placement, turns}, *registered[0], *registered[1], maps);
+        const auto& reduced = pass.reduced;
+        if (pass.chosen_now) {
             const auto& chosen = *choice_.choice;
             if (chosen.mode == PreviewCMode::fixed_composite && chosen.plan.live) config_.runtime->PublishBase(chosen.plan);
             else config_.runtime->ClearBase();
-            std::string line = "C agent_composite_plan width=" + std::to_string(reduced.a.width) + " height=" + std::to_string(reduced.a.height) +
+            std::string line = "C agent_composite_plan width=" + std::to_string(reduced.view_width) + " height=" + std::to_string(reduced.view_height) +
                 " mode=" + (chosen.mode == PreviewCMode::fixed_composite ? "fixed-composite" : "unavailable");
             if (chosen.mode == PreviewCMode::fixed_composite) {
                 line += " " + LiveViewMapLogFields(chosen.plan.view_maps);
@@ -351,7 +382,15 @@ public:
             view_.placement_serial = 0;
             view_.rebaking = false;
             view_.status_text = frame.text.empty() ? AgentCompositeNotBuiltText() : frame.text;
+            // The condition is read and C is decided not to be drawn at this size: a pair capture is given the size and overlap the
+            // development window gives it in the same case (the pass above), with no position.
+            if (chosen.mode == PreviewCMode::unavailable) undrawable_ = AgentUndrawableGeometry{pass.capture_width, pass.capture_height, pass.OverlapFor(0)};
+            else undrawable_.reset();
             return;
+        }
+        {
+            std::lock_guard lock(mutex_);
+            undrawable_.reset();
         }
         // C is drawn only with a table baked for P: the plan in force (or the base plan before the first bake), and only when it is drawn with P
         // and P did not change while it was looked at.
@@ -464,8 +503,16 @@ private:
         frames.snapshot = [this](a0::m2::render::BgrImage& a, a0::m2::render::BgrImage& b) {
             if (!config_.frames) return false;
             const auto pair = config_.frames();
-            return pair.has_value() &&
-                SnapshotReducedLivePair(pair->a, pair->b, pair->time_a, pair->time_b, std::chrono::steady_clock::now(), config_.mount, a, b);
+            if (!(pair.has_value() &&
+                SnapshotReducedLivePair(pair->a, pair->b, pair->time_a, pair->time_b, std::chrono::steady_clock::now(), config_.mount, a, b)))
+                return false;
+            // The snapshot turned both frames by `mount`; each side takes what its own count adds to that, so that the estimate reads the
+            // pair that C is drawn from (ReduceLivePair with the counts in effect). Nothing is added for a placement that `mount` says.
+            const auto turns = a0::m2::experimental::SideTurnsOr(config_.turns, config_.mount);
+            const auto of_mount = a0::m2::experimental::QuarterTurnsOf(config_.mount);
+            a0::m2::experimental::TurnImageInPlace(a, turns.left - of_mount);
+            a0::m2::experimental::TurnImageInPlace(b, turns.right - of_mount);
+            return true;
         };
         return frames;
     }
@@ -509,6 +556,7 @@ private:
     std::string last_failure_;
     mutable std::mutex mutex_;
     std::optional<AgentCompositePicture> picture_;
+    std::optional<AgentUndrawableGeometry> undrawable_;   // set with state unavailable by a decided condition (under mutex_)
     std::uint64_t drawn_number_a_{}, drawn_number_b_{};   // the frame numbers of the pair that picture_ was drawn from
     AgentCompositeView view_;
     std::atomic<bool> loop_done_{true}, bake_done_{true};

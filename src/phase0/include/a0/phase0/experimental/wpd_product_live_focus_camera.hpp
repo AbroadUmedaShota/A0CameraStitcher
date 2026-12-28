@@ -10,9 +10,14 @@
 // This header includes none of the development preview's headers: no development allowlist, no AF frame move, no probe, no settings, no
 // still capture, no diagnostic mode and no test replacement. The identity map is found by AgentIdentityMapPath alone.
 //
+// The camera can lend its open session to a still capture (wpd_product_live_loan.hpp; this camera and the camera with the move of the AF
+// frame have it, the standard camera does not). The loan word is a member, held by value. The worker holds at the frame boundary
+// (LiveLoanHold) and sends nothing while it holds; the borrower sends through its own port, not through Send. Send is unchanged by the
+// loan and stays the only place in this camera that calls SendCommand.
+//
 // Included inside the anonymous namespace of the host's main file, after wpd_live_camera_core.hpp, and after the host included at file
-// scope: wpd_product_live_gate.hpp, wpd_product_live_focus.hpp, wpd_agent_paths.hpp and <atomic>, <cstdint>, <filesystem>, <mutex>,
-// <optional>, <span>, <string>, <thread>, <vector>.
+// scope: wpd_product_live_gate.hpp, wpd_product_live_focus.hpp (which reads wpd_product_live_loan.hpp), wpd_agent_paths.hpp and <atomic>,
+// <chrono>, <cstdint>, <filesystem>, <mutex>, <optional>, <span>, <string>, <thread>, <vector>.
 struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     ProductLiveCamera(LivePairShared& shared,std::string camera_alias,std::wstring camera_id):
         LiveCameraCore<ProductLiveCamera>(shared,std::move(camera_alias),std::move(camera_id)){}
@@ -85,8 +90,10 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
         }
         focus_turn_.FrameDecoded(Clock::now());
     }
-    // The worker leaves its loop (a stop, a failure, the end): the turn is discarded before the Live View is stopped.
-    void OnLoopEnd(){focus_turn_.Retire();}
+    // The worker leaves its loop (a stop, a failure, the end): the turn is discarded before the Live View is stopped, and the loan word is
+    // retired, so this camera is not asked to hold and is not lent again. A session that is lent is not stopped under its borrower: the
+    // worker waits for the return (the hold step never leaves while the session is lent, so this wait is a second guard).
+    void OnLoopEnd(){focus_turn_.Retire();while(!loan_.RetireUnlessLent())std::this_thread::sleep_for(kProductLiveLoanPoll);}
     void OnWorkerEnd(){focus_turn_.Retire();}
     // What the turn asks of the worker (ProductLiveFocusWorker). Each runs on this camera's worker thread, between two frames.
     std::optional<DWORD> FocusReady(Clock::time_point deadline){
@@ -114,6 +121,40 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
         failed=true;stopping=true;
     }
     bool FocusStopping() const {return stopping.load();}
+
+    // ---- The loan of the open session to a still capture (wpd_product_live_loan.hpp) ------------------------------------------------
+    // The word that says who may send to this camera's session. The host asks for the hold, lends and releases; the worker answers and
+    // retires it. Any thread.
+    ProductLiveLoan& Loan(){return loan_;}
+    // What the worker read of the Live View status of the body (0xD1A2) right before it parked for the hold request that it answered
+    // last (Unread when it answered without a read of its own). Any thread; it belongs to the request once the word says Held.
+    ProductLiveLoanBefore LoanBefore() const {return loan_before_.load();}
+    // The identity that was read from this session when it was opened and that matched the registered alias; empty before that. A
+    // borrower compares it with the identity that is registered now, without a read on the session. It is never written to a log.
+    std::string OpenedIdentity(){std::lock_guard lock(mutex);return opened_identity;}
+    // The open session for its borrower, copied under the camera's lock. Empty when the session is not open (not opened yet, closed, or
+    // given up at the close). The borrower may send through it only while this camera's word is lent to its token.
+    ComPtr<IPortableDevice> LoanDevice(){std::lock_guard lock(mutex);if(!opened || closed)return {};return device;}
+    // The hold step, called by the shared worker step on this camera's worker thread right after the turn was taken for the next frame,
+    // before that frame's BEGIN. Without a hold request it is one atomic load. With one, the Live View status is read once through the
+    // ordinary send port, the worker answers and then sends nothing: until the host releases the session (the next frame is fetched), or
+    // until the pair stops (the word is retired and the worker's loop ends by its one Stop and its Close). While the session is lent the
+    // worker waits for the return, also when the pair stops. A status read that fails on the way to the body is a failure of this camera,
+    // as a frame that fails; a status read that the body itself refuses is taken as "not on" (LoanLiveStatus below), so the capture of
+    // that press is taken with closed sessions and is not lost.
+    // A stop that arrives during the status read does not cut the read short (its second argument): a read that was begun is ended, so
+    // a stop is not turned into a failure of this camera; the stop is seen right after it.
+    void LiveLoanHold(){
+        const auto end=ProductLiveLoanHold(loan_,loan_before_,[this]{return stopping.load();},[this]{return LoanLiveStatus();});
+        if(end!=ProductLiveLoanHoldEnd::NotAsked)Log(alias+" live_loan_end="+ProductLiveLoanHoldEndName(end));
+    }
+    // The one read of the Live View status for the hold. A body that answers the read with a response code other than "OK" did not say
+    // that its Live View is on: the answer is "not on" (0), the worker parks, and the session is not lent. Every other failed read leaves
+    // as before.
+    unsigned long LoanLiveStatus(){
+        try{return ReadPreviewProperty(0xd1a2,true);}
+        catch(const PreviewPropertyRejected&){Log(alias+" live_loan_status_rejected=1");return 0UL;}
+    }
 private:
     // The send port refused the drive of a press before it reached the camera: the press was spent and nothing was sent.
     struct ProductLiveFocusRefused {};
@@ -147,6 +188,8 @@ private:
     WpdProductLiveGate gate_;
     ProductLiveFocusTurn focus_turn_{gate_};
     std::atomic<std::thread::id> worker_thread_{std::thread::id{}};
+    ProductLiveLoan loan_;               // who may send to this session; held by value, it lives and ends with this opened camera
+    std::atomic<ProductLiveLoanBefore> loan_before_{ProductLiveLoanBefore::Unread}; // written by the worker alone
     DecodedJpeg pending_;                // written by the worker alone
     std::optional<DecodedJpeg> latest_;  // guarded by `mutex`
 };

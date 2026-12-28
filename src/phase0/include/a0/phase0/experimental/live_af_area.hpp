@@ -23,6 +23,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace a0::phase0::experimental {
 // Words of the frame header that describe the AF frame. The image size is the
@@ -265,12 +266,14 @@ inline std::wstring LiveAfHeaderUnknownText(){return L"AF枠の位置が不明�
 // right; a sentence never names a camera alias (the pipe does not allow it on this part of the answer).
 // ---------------------------------------------------------------------------------------------
 // The place is not in this camera's picture; the frame goes to the nearest place of the same height that it shows.
-inline std::wstring LiveAfJoinedEdgeText(bool second){
-    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラに写っていないため、同じ高さの写っている端へ枠を置きます";
+// `note` is put after the word of the camera (for a placement that is not today's: the alias of the body on that side in brackets); the
+// default gives today's sentence.
+inline std::wstring LiveAfJoinedEdgeText(bool second,std::wstring_view note=L""){
+    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラ"+std::wstring(note)+L"に写っていないため、同じ高さの写っている端へ枠を置きます";
 }
 // The place is not in this camera's picture and no place of the same height is.
-inline std::wstring LiveAfJoinedNotShownText(bool second){
-    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラに写っていないため、枠は動かしません";
+inline std::wstring LiveAfJoinedNotShownText(bool second,std::wstring_view note=L""){
+    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラ"+std::wstring(note)+L"に写っていないため、枠は動かしません";
 }
 // The merged picture changed (its place or its size) between the picture that was pressed and the one that is shown.
 inline std::wstring LiveAfJoinedMovedText(){return L"つないだ映像の位置が変わったため、枠は動かしません。もう一度押してください";}

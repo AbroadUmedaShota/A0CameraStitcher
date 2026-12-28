@@ -21,12 +21,16 @@ public:
     Fake():WpdStillCaptureChannel([&]{return admission?admission():admitted;},[&]{return owned;}){}
     bool admitted=true,owned=true,pending=false,ambiguous=false,bad_quality=false,reject_object_end=false,reject_shutter=false,metadata_before=false,metadata_after=false;
     bool out_of_focus_after_shutter=false,out_of_focus_before_shutter=false;
+    // #466: any other MTP response (not 0xa002) that the readiness query (0x90c8) answers once the shutter was sent; 0 means none.
+    DWORD ready_response_after_shutter{};
     DWORD preflight_event{},postflight_event{},preflight_companion{};
     int preflight_event_on_read{};bool repeat_preflight_event{},bad_quality_after_refresh{},late_pending{};
     // #407: Live View on (0xd1a2 != 0) and an image size other than FX JPEG L
     // (0x5003 != 7360x4912), from the first profile read or only after the
     // StoreAdded refresh (second profile read).
     bool live_on{},wrong_size{},live_on_after_refresh{},wrong_size_after_refresh{};
+    // #426: Live View reads off (0xd1a2 == 0) from this read of the property on, counted from 1 over the life of the body; 0 means never.
+    int live_off_from_profile_read{};
     // #381: the camera's event queue outlives one session. A late completion
     // is queued there and only a later session's preflight 0x90C7 reads it.
     std::vector<WpdStillEvent>* camera_queue{};bool completion_late{},duplicate_completion{},duplicate_sent{};
@@ -60,11 +64,14 @@ protected:
             if(has_parameter){std::snprintf(text,sizeof text,"(%08x)",static_cast<unsigned>(parameter));entry+=text;}trace->push_back(entry);}
         if(id==WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid){
             if(code==0x90c0){++shutters;if(on_shutter)on_shutter();}else Require(code==0x90c8);auto result=Reply(true);if(code==0x90c0 && reject_shutter)result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa004);
-            if(code==0x90c8 && ((shutters && out_of_focus_after_shutter) || (!shutters && out_of_focus_before_shutter)))result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa002);return {S_OK,result};
+            if(code==0x90c8 && ((shutters && out_of_focus_after_shutter) || (!shutters && out_of_focus_before_shutter)))result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa002);
+            if(code==0x90c8 && shutters && ready_response_after_shutter)result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,ready_response_after_shutter);
+            return {S_OK,result};
         }
         if(id==WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid){
             current_operation=code;offset=0;
-            if(code==0x1015){if(parameter==0xd1a2){++profile_reads;data={static_cast<unsigned char>((live_on || (live_on_after_refresh && profile_reads>1))?1:0)};}
+            if(code==0x1015){if(parameter==0xd1a2){++profile_reads;const bool off_now=live_off_from_profile_read>0 && profile_reads>=live_off_from_profile_read;
+                    data={static_cast<unsigned char>(((live_on || (live_on_after_refresh && profile_reads>1)) && !off_now)?1:0)};}
                 else if(parameter==0x5004)data={static_cast<unsigned char>((bad_quality || (bad_quality_after_refresh && profile_reads>1))?4:2)};
                 else if(parameter==0xd10b)data=recording_media;
                 else if(parameter==0x5003)data=Text((wrong_size || (wrong_size_after_refresh && profile_reads>1))?L"5520x3680":L"7360x4912");

@@ -4,6 +4,7 @@
 // Camera and display free.
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -105,6 +106,72 @@ void Mounting(){
     // The image turned and the mount left as normal reads as a half turn of the camera: nothing is flipped twice or hidden.
     const auto upside=CameraOrientationOfCalibratedA(Camera(Rx(1.2),600,120,1100,true),ex::MountOrientation::normal);
     CHECK(upside && Near(std::abs(upside->rotation_clockwise_deg),180,1e-7) && Near(upside->lens_tilt_deg,1.2,1e-7));
+}
+
+// Quarter turns (#463 stage 2): a body turned about its optical axis by delta quarter turns (TurnCameraAboutPrincipalPoint) and shown upright
+// by a count that grew by delta is the same camera on the screen. For the sixteen pairs (k, delta), the value of A at calibration for the
+// camera turned by k + delta with the count k + delta is the value for the camera turned by k with the count k, within 1e-6 degree (the turn
+// compared modulo 360), except that for a tilted lens whose lean is not along an image axis two readings of which exactly one has an odd count
+// differ by the coupling below. The tilt and the side the lens faces are of the drawing and do not move. The count 2 is the form that takes
+// rotated-180, bit for bit.
+double TurnDifferenceDegrees(double a,double b){
+    double d=std::fmod(a-b,360.0);
+    if(d>180.0)d-=360.0;
+    if(d<=-180.0)d+=360.0;
+    return std::abs(d);
+}
+// What the turn of a camera is: the direction of the image's x axis over the drawing (content_registration::OrientationOf). A body turned
+// by one quarter turn has, as its x axis, the upright picture's y axis, and a lens that leans by `tilt` stretches the drawing by 1/cos(tilt)
+// along the side it leans to, so the two image axes are not exactly a right angle apart on the drawing unless the lean lies along one of
+// them (or there is no lean). The two readings of the same camera then differ, for an odd count, by up to the largest departure from a right
+// angle that a stretch of r = 1/cos(tilt) gives between two perpendicular directions: asin((r^2 - 1) / (r^2 + 1)) = asin(sin^2 / (1 + cos^2)).
+// That is 0.0126 degrees at 1.2 degrees of tilt and 0.107 degrees at the 3.5 degrees line. For an even count the two readings are the same
+// straight line seen from either end, and they agree to rounding.
+double CouplingBoundDegrees(double tilt_deg){
+    const double t=tilt_deg*kPi/180.0,s=std::sin(t),c=std::cos(t);
+    return std::asin(s*s/(1.0+c*c))*180.0/kPi;
+}
+void QuarterTurnsOfA(){
+    // `aligned`: no lean, or a lean along an image axis, where the readings agree to rounding for every count.
+    struct Case {Mat r;bool aligned;};
+    for(const auto& [r,aligned]:std::vector<Case>{{Mul(Rz(2.0),Rx(1.2)),false},{Mul(Rz(-3.5),Ry(0.8)),false},{Rz(179.5),true},{Rx(0.9),true},
+            {Mat{1,0,0,0,1,0,0,0,1},true}}){
+        const auto upright=Camera(r,600,120,1100,false);
+        const auto reference=CameraOrientationOfCalibratedA(upright,ex::QuarterTurns{});
+        Check(reference.has_value(),"the upright camera gives a value");
+        if(!reference)continue;
+        const double coupled=aligned?1e-6:CouplingBoundDegrees(reference->lens_tilt_deg)+1e-6;
+        for(int k=0;k<4;++k){
+            const auto count=ex::QuarterTurns::Check(k);
+            const auto camera=ex::TurnCameraAboutPrincipalPoint(upright,count);
+            const auto at_k=CameraOrientationOfCalibratedA(camera,count);
+            Check(at_k && TurnDifferenceDegrees(at_k->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=(count.Odd()?coupled:1e-6) &&
+                Near(at_k->lens_tilt_deg,reference->lens_tilt_deg,1e-6),"a camera turned by k with the count k is the upright camera");
+            if(!at_k)continue;
+            for(int delta=0;delta<4;++delta){
+                const auto step=ex::QuarterTurns::Check(delta);
+                // The two readings are taken at counts k and k + delta; they differ by the coupling only when exactly one of them is odd.
+                const double tolerance=count.Odd()!=(count+step).Odd()?coupled:1e-6;
+                const auto moved=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count+step);
+                Check(moved && TurnDifferenceDegrees(moved->rotation_clockwise_deg,at_k->rotation_clockwise_deg)<=tolerance &&
+                    Near(moved->lens_tilt_deg,at_k->lens_tilt_deg,1e-6) && Near(moved->lens_direction.x,at_k->lens_direction.x,1e-6) &&
+                    Near(moved->lens_direction.y,at_k->lens_direction.y,1e-6),"(k, delta): the body turned by delta with the count grown by delta");
+                // The same camera with a count that did not grow reads as a turn of delta quarter turns (clockwise on the screen for delta 1).
+                const auto unchanged=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count);
+                Check(unchanged && TurnDifferenceDegrees(unchanged->rotation_clockwise_deg,at_k->rotation_clockwise_deg+90.0*delta)<=tolerance,
+                    "a body turned and a count left as it was is a turn of the camera");
+            }
+        }
+        // The count 2 and rotated-180: bit for bit, from the projection and from the orientation.
+        const auto turned=Camera(r,600,120,1100,true);
+        const auto by_mount=CameraOrientationOfCalibratedA(turned,ex::MountOrientation::rotated_180);
+        const auto by_count=CameraOrientationOfCalibratedA(turned,ex::QuarterTurns::Check(2));
+        Check(by_mount && by_count && by_mount->rotation_clockwise_deg==by_count->rotation_clockwise_deg && by_mount->lens_tilt_deg==by_count->lens_tilt_deg &&
+            by_mount->lens_direction.x==by_count->lens_direction.x && by_mount->lens_direction.y==by_count->lens_direction.y,"rotated-180 is the count 2");
+        const auto by_normal=CameraOrientationOfCalibratedA(upright,ex::MountOrientation::normal);
+        Check(by_normal && by_normal->rotation_clockwise_deg==reference->rotation_clockwise_deg && by_normal->lens_tilt_deg==reference->lens_tilt_deg,
+            "normal is the count 0");
+    }
 }
 
 void Unmeasurable(){
@@ -242,6 +309,60 @@ void BFromPose(){
     const auto texts=LiveOrientationTextsOf(a,moved);
     const auto row=LiveOrientationRowText(texts);
     CHECK(Contains(row,"Aに対する今の値") && Contains(row,texts.line) && row.find('\n')==std::string::npos);
+}
+
+// B against A on a placement whose two sides are turned by different counts (#463 L3). Each stored projection reports 90 degrees more per
+// quarter turn of its own body, so B's turn less A's carries 90 degrees per quarter turn of the difference (right less left); the counts
+// remove it. For the sixteen pairs (left, right), the rig whose bodies are turned by those counts reads, with the counts, as the upright
+// rig: the turn within the coupling of an odd count (B leans by 0.5 degrees here), the tilt and the side the lens faces to rounding. The
+// same counts on both sides change nothing, bit for bit (every rig of today), and without the counts the difference is seen.
+void BFromPoseOfTurnedSides(){
+    namespace cr=ex::content_registration;
+    const render::OutputRaster raster{render::DocumentRegionUm{450000,60000,650000,160000},254,2000,1000};
+    const render::DocumentRenderParameters upright{raster,Camera(Rx(0),520,120,1100,false),Camera(Mul(Rz(1.0),Rx(0.5)),580,120,1100,false),
+        a0::m2::StitchLayout::camera_a_left_camera_b_right,render::Resampling::bilinear};
+    // A shift only, which turns nothing whichever way a turned body reads it.
+    for(const auto& pose:{cr::PoseParameters{},cr::PoseParameters{0,0,0,1.0,-0.5,0}}){
+        const auto reference=CameraOrientationOfBFromPose(upright,pose);
+        Check(reference.has_value(),"the upright rig gives B");
+        if(!reference)continue;
+        const double coupled=CouplingBoundDegrees(reference->lens_tilt_deg)+1e-6;
+        for(int left=0;left<4;++left)for(int right=0;right<4;++right){
+            const ex::SideTurns turns{ex::QuarterTurns::Check(left),ex::QuarterTurns::Check(right)};
+            auto turned=upright;
+            turned.camera_a=ex::TurnCameraAboutPrincipalPoint(upright.camera_a,turns.left);
+            turned.camera_b=ex::TurnCameraAboutPrincipalPoint(upright.camera_b,turns.right);
+            const auto with_counts=CameraOrientationOfBFromPose(turned,pose,turns);
+            const bool odd=turns.left.Odd()||turns.right.Odd();
+            Check(with_counts && TurnDifferenceDegrees(with_counts->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=(odd?coupled:1e-6) &&
+                Near(with_counts->lens_tilt_deg,reference->lens_tilt_deg,1e-6) && Near(with_counts->lens_direction.x,reference->lens_direction.x,1e-6) &&
+                Near(with_counts->lens_direction.y,reference->lens_direction.y,1e-6),"the bodies turned by their counts read as the upright rig");
+            // The same projections without the counts: the difference of the counts is in B against A, 90 degrees per quarter turn.
+            const auto without=CameraOrientationOfBFromPose(turned,pose);
+            const double carried=90.0*static_cast<double>((turns.right-turns.left).Count());
+            Check(without && TurnDifferenceDegrees(without->rotation_clockwise_deg,reference->rotation_clockwise_deg+carried)<=(odd?coupled:1e-6),
+                "without the counts the difference of the counts is carried");
+            // Equal counts: the value with the counts is the value without them, bit for bit.
+            if(left==right)Check(with_counts && without && with_counts->rotation_clockwise_deg==without->rotation_clockwise_deg &&
+                with_counts->lens_tilt_deg==without->lens_tilt_deg && with_counts->lens_direction.x==without->lens_direction.x &&
+                with_counts->lens_direction.y==without->lens_direction.y,"equal counts change nothing");
+        }
+    }
+    // Today's rigs, normal and turned by 180 degrees, bit for bit.
+    for(const bool image_turned:{false,true}){
+        auto rig=upright;
+        rig.camera_a=Camera(Rx(0),520,120,1100,image_turned);
+        rig.camera_b=Camera(Mul(Rz(1.0),Rx(0.5)),580,120,1100,image_turned);
+        const auto mount=image_turned?ex::MountOrientation::rotated_180:ex::MountOrientation::normal;
+        const auto before=CameraOrientationOfBFromPose(rig,cr::PoseParameters{0,0,3.0,0,0,0});
+        const auto after=CameraOrientationOfBFromPose(rig,cr::PoseParameters{0,0,3.0,0,0,0},ex::SideTurnsOfMount(mount));
+        Check(before && after && before->rotation_clockwise_deg==after->rotation_clockwise_deg && before->lens_tilt_deg==after->lens_tilt_deg &&
+            before->lens_direction.x==after->lens_direction.x && before->lens_direction.y==after->lens_direction.y,"today's rigs are unchanged");
+        Check(before && after && LiveOrientationTextsOf(std::nullopt,before).b_short==LiveOrientationTextsOf(std::nullopt,after).b_short,"the same sentence");
+    }
+    // What cannot be measured stays so with the counts.
+    Check(!CameraOrientationOfBFromPose(upright,cr::PoseParameters{kNaN,0,0,0,0,0},ex::SideTurns{ex::QuarterTurns{},ex::QuarterTurns::Check(1)}),
+        "a pose that is not finite");
 }
 
 // The two sentences that belong to the connection of the estimator and to a table that could not be made.
@@ -578,6 +699,40 @@ void HandTexts(){
     CHECK(Contains(LiveHandBecameConditionText(),"条件の位置に戻った"));
     CHECK(LiveEstimateRefusedText(LiveAskResult::accepted).empty() && Contains(LiveEstimateRefusedText(LiveAskResult::capturing),"撮影中は［自動調整］を押せません") &&
         !LiveEstimateRefusedText(LiveAskResult::busy).empty() && !LiveEstimateRefusedText(LiveAskResult::disabled).empty());
+    // #467: a press that finds the estimate running says so and what to do (it said "自動合成中です…" nowhere but in the state row before).
+    CHECK(LiveEstimateRefusedText(LiveAskResult::busy)=="自動調整は実行中です。終わるまで待ってから撮影してください");
+    // #467: the estimate before the shot decided no position: the one sentence, with the reason, for the state row of the window and the result of the
+    // operator app.
+    {
+        const std::vector<std::string> dark{"too-dark"},blocks{"unique-blocks"},ambiguous{"coarse-ambiguous"};
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(dark)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 暗すぎます）");
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(blocks)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 模様が足りません）");
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(ambiguous)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 映像からは、位置を一つに決めきれませんでした）");
+        // The reason is the one of LiveEstimateReasonText, whatever the list holds.
+        CHECK(Contains(LiveEstimateNotDecidedBeforeCaptureText({}),"理由: "+LiveEstimateReasonText({})));
+        // The sentence of the shot says it after what the shot did, once, and only when the note carries the conclusion.
+        LivePlacementCaptureNote note;
+        note.level="confirmed";note.made_with_placement=true;
+        const auto plain=LivePlacementCaptureText(note);
+        CHECK(!Contains(plain,"撮影の前の自動調整"));
+        note.estimate_not_decided=true;note.estimate_not_decided_reasons=blocks;
+        const auto said=LivePlacementCaptureText(note);
+        CHECK(said==plain+"。"+LiveEstimateNotDecidedBeforeCaptureText(blocks));
+        CHECK(Contains(said,"撮影の前の自動調整は、映像から位置を決められませんでした（理由: 模様が足りません）"));
+        // The conclusion is the last thing the sentence says, after the layer 2 that the JPEG has.
+        note.level="G4";note.made_with_placement=false;note.layer_two_dropped=true;
+        const auto with_layer_two=LivePlacementCaptureText(note);
+        const auto conclusion=LiveEstimateNotDecidedBeforeCaptureText(blocks);
+        CHECK(Contains(with_layer_two,LivePlacementLayerTwoText(note)) && with_layer_two.size()>=conclusion.size() &&
+            with_layer_two.compare(with_layer_two.size()-conclusion.size(),conclusion.size(),conclusion)==0);
+        // The state row after the shot (the machine's outcome is cleared by the shot; the note carries it).
+        LivePlacementView shot;
+        shot.live_enabled=true;
+        note.layer_two_dropped=false;note.level="confirmed";note.made_with_placement=true;
+        shot.capture=note;
+        CHECK(Contains(LivePlacementStateText(shot),LiveEstimateNotDecidedBeforeCaptureText(blocks)));
+        CHECK(Contains(LivePlacementEventText(shot),LiveEstimateNotDecidedBeforeCaptureText(blocks)));
+    }
     // The operator app's refusal of its estimate button when no estimate can be asked for (the v3 pipe's autoAdjustUnavailable) is the
     // development preview's sentence for a button that its condition turns off, byte for byte.
     {
@@ -1094,12 +1249,14 @@ int main(){
         Tilt();
         Turn();
         Mounting();
+        QuarterTurnsOfA();
         Unmeasurable();
         BAgainstA();
         Estimate();
         Texts();
         StateText();
         BFromPose();
+        BFromPoseOfTurnedSides();
         ConnectionTexts();
         PlacementTexts();
         HandTexts();

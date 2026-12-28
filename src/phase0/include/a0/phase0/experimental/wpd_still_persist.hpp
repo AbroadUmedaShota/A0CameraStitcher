@@ -56,8 +56,25 @@ inline VerifiedStillOriginal PersistVerifiedWpdStill(const record_store::RecordR
     return VerifiedWpdStillOriginal(frame);
 }
 
+// Whether a body's result is worded as "the body answered out of focus after its shutter" (VerifiedStillOriginal::out_of_focus_after_shutter;
+// it words the result and decides no hold). #466: the answer (0xA002) to the readiness query right after the shutter ended Collect there.
+// #426: on a session whose Live View stays on, the same answer does not end Collect (the wait for the image runs), so the run states it as
+// a fact of its own, and it counts only when no original was published: with an original the capture was saved and nothing is said.
+// Today's capture never has that fact, so its answer is the #466 one alone, as before.
+inline bool WpdStillOutOfFocusAfterShutter(const WpdStillCaptureObservation& observation,bool original_published){
+    const bool ended_collect=observation.collect_step==WpdStillCollectStep::ReadyAfterShutter &&
+        observation.ready_refusal.kind==WpdStillReadyRefusalKind::MtpRejected && observation.ready_refusal.mtp_response==0xa002;
+    return ended_collect || (observation.focus_answered_after_shutter && !original_published);
+}
+
 // The caller binds and owns the camera session. This acquisition owns only
 // the camera's event ledger and the private stream under the reserved run.
+// The copy that the stream writes (transport\<alias>.jpg.partial) stays when this
+// object is gone, whatever came of the capture. Taking it away is not a step of
+// Collect: the camera agent does it after its camera transaction, and only for a
+// photograph whose original was verified (RetireTransportCopies of
+// wpd_camera_agent_v3_capture.hpp, #469). A capture that is refused after Prepare
+// opened the stream leaves an empty file under the same name, which stays too.
 class WpdProductStillAcquisition final {
 public:
     WpdProductStillAcquisition(WpdProductStillChannel& channel,const record_store::RecordRun& record,
@@ -82,6 +99,9 @@ public:
         return PersistVerifiedWpdStill(record_,alias_,payload,deadline_,on_state);
     }
 
+    // What this body's run observed (#466): read after Finish, the last thing that wrote it. The camera agent logs it from here.
+    const WpdStillCaptureObservation& Observation() const { return observation_; }
+
     // Run before the owner's Close and copy the resulting facts to the pair.
     // Only the record entrance's verified publication clears an incomplete import.
     void Finish(VerifiedStillOriginal& original){
@@ -91,6 +111,7 @@ public:
         original.holds.authorized_import_incomplete=
             original.holds.authorized_import_incomplete && !original.published;
         original.late_object_event=observation_.failure.late_object_event;
+        original.out_of_focus_after_shutter=WpdStillOutOfFocusAfterShutter(observation_,original.published);
     }
 
 private:

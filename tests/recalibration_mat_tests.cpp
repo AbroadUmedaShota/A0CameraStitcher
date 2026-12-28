@@ -190,6 +190,8 @@ void TestLines() {
     Check(!mat::JudgeBottomCut(34.9) && mat::JudgeBottomCut(35.1) == mat::Refusal::bottom_cut_exceeded, "the bottom cut against 35 mm");
     Check(mat::JudgeBottomCut(std::numeric_limits<double>::quiet_NaN()) == mat::Refusal::bottom_cut_exceeded, "an unknown bottom cut is refused");
     Check(mat::RefusalCode(mat::Refusal::tilt_boundary) == "mat-tilt-boundary" && mat::RefusalCode(mat::Refusal::tilt_exceeded) == "mat-tilt-exceeded", "the boundary and the exceeded are two codes");
+    // The tilt line refuses unless the caller says otherwise, and a result made by default lists nothing apart.
+    Check(mat::Inputs{}.tilt_line_refuses && mat::Result{}.over_line.empty(), "the tilt line refuses by default");
     // Every code of this stage begins with "mat-", and no two are the same.
     {
         std::set<std::string> codes;

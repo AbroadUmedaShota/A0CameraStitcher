@@ -713,6 +713,51 @@ void TestRowOfARecord() {
     }
 }
 
+// #463 stage 2: the row of a camera whose picture is turned on the screen by k quarter turns. k = 0 is the row as before, field for field.
+// For k = 1, 2, 3 the arrow and the words of the side are the ones of the lean turned by k (clockwise on the screen: up becomes right for
+// k = 1), and nothing else changes: the state, the old mark and the numbers are the measurement's. A turn does not make a value old.
+void TestRowOfATurnedPicture() {
+    using State = WpdAgentV3PhotoTiltState;
+    namespace detail = a0::phase0::experimental::wpd_agent_v3_session_detail;
+    namespace m2 = a0::m2::experimental;
+    const auto record_of = [](const mtd::MatTiltResult& result, bool stale = false) {
+        mtd::MatTiltRecord record;
+        const auto token = mtd::BeginMatTilt(record);
+        mtd::SettleMatTilt(record, result, kTaken, token);
+        if (stale) mtd::MarkMatTiltMoved(record);
+        return record;
+    };
+    const auto same = [](const auto& a, const auto& b) { return a.state == b.state && a.figure == b.figure && a.old == b.old && a.text == b.text; };
+    struct Lean {double x, y;};
+    const std::vector<Lean> leans{{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+    for (const bool stale : {false, true}) {
+        for (const auto& lean : leans) {
+            for (const double tilt : {0.25, 2.0, 5.0}) {
+                const auto record = record_of(Value(tilt, lean.x * tilt, lean.y * tilt).result, stale);
+                const auto before = detail::PhotoTiltOf(record, kNow);
+                Check(same(detail::PhotoTiltOf(record, kNow, m2::QuarterTurns{}), before), "k = 0: the row is the row as before, field for field");
+                for (int k = 1; k < 4; ++k) {
+                    const auto turns = m2::QuarterTurns::Of(k);
+                    const auto turned = m2::TurnVector(a0::m2::render::Point{lean.x * tilt, lean.y * tilt}, turns);
+                    const auto expected = detail::PhotoTiltOf(record_of(Value(tilt, turned.x, turned.y).result, stale), kNow);
+                    const auto row = detail::PhotoTiltOf(record, kNow, turns);
+                    Check(same(row, expected), "k = " + std::to_string(k) + ": the row of the lean turned by k on the screen");
+                    Check(row.state == before.state && row.old == before.old, "a turn keeps the state and the old mark of the measurement");
+                    if (before.state == State::Tilted || before.state == State::Beyond) {
+                        Check(row.figure != before.figure && row.text != before.text, "a turn moves the arrow and the words of the side");
+                    }
+                }
+            }
+        }
+    }
+    // Up on the stored picture is right on the screen after one quarter turn clockwise.
+    const auto up = record_of(Value(2.0, 0.0, -2.0).result);
+    Check(detail::PhotoTiltOf(up, kNow, m2::QuarterTurns::Of(1)).figure == WpdAgentV3PhotoTiltFigure::ArrowRight &&
+              detail::PhotoTiltOf(up, kNow, m2::QuarterTurns::Of(2)).figure == WpdAgentV3PhotoTiltFigure::ArrowDown &&
+              detail::PhotoTiltOf(up, kNow, m2::QuarterTurns::Of(3)).figure == WpdAgentV3PhotoTiltFigure::ArrowLeft,
+        "up turns to right, down and left for one, two and three quarter turns");
+}
+
 void TestDormantWithoutAMeasuring() {
     Rig rig;
     rig.CaptureToItsEnd(PairSources());
@@ -1048,6 +1093,7 @@ int main(int argc, char** argv) {
         TestWordsSayHowLongAgoNeverTheTime();
         TestSourcesOfAPairAndTheLog();
         TestRowOfARecord();
+        TestRowOfATurnedPicture();
         TestDormantWithoutAMeasuring();
         TestOnePairOneMeasurement();
         TestHeldBackWhileTheHostIsNotReady();

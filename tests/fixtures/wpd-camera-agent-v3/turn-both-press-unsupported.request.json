@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-9304",
+  "operation": "press",
+  "payload": {
+    "press": "TurnBoth",
+    "pressId": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+    "rigLayoutSerial": 3,
+    "direction": "counterclockwise"
+  }
+}

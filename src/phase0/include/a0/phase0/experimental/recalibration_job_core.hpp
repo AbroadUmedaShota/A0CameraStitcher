@@ -18,7 +18,8 @@
 // to say so (`live_view_stopped`) and refuses otherwise. The caller (the preview) owns that; nothing here touches a camera or a session.
 //
 // What is checked and what is not (the owner's decision on Q3): findings are of three classes (recalibration_text.hpp).
-//   no_candidate / rejected  the calibration is not offered, whatever the policy.
+//   no_candidate / rejected  the calibration is not offered, whatever the policy (a code of OfferedWhenFoundWrong is turned to
+//                            `unverified` when a candidate exists and the policy is FoundWrongPolicy::offer_with_warning, #470).
 //   unverified               the check could not be made because there was too little to measure (too few marks), and nothing was
 //                            found wrong. With the policy `confirm_with_warning` the verdict is `usable_unverified` and the person may
 //                            confirm after seeing the warning; with `refuse_to_confirm` it is `unusable`. The policy is the constant
@@ -62,6 +63,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -96,14 +98,69 @@ enum class SuspectContentPolicy {reject,allow_with_warning};
 // What a seam over the gate's line means when both estimates are verified (see "line not met" above). `reject` gives the earlier behaviour
 // (a seam over the line is `gate-fail`, never confirmed); `allow_with_warning` offers it with the number, for the person to decide.
 enum class LineNotMetPolicy {reject,allow_with_warning};
+// What a finding that says "checked and it looked wrong" or "the check did not work" means when a candidate was made (the owner, 2026-12-25:
+// a calibration is not stopped outright; it is offered with what was found, for the person to decide on the sample). `reject` gives the
+// earlier behaviour (never confirmed). The findings that it covers are those of OfferedWhenFoundWrong: the check of the new profile and the
+// sample's estimate and seam gate. A job that could not make a candidate or a sample and a record that cannot be read are not among them.
+// The three lines of the mat stage (the tilt, the bottom cut, the right edge) follow the same policy by another road (the owner, 2026-12-27):
+// under offer_with_warning the job asks the computation to offer a calibration past them (rc::MatLinePolicy::offer) and says each with its own
+// finding (kTiltOverLineCode, kBottomCutOverLineCode, kRightEdgeOverLineCode); under `reject` the computation stops at them as before.
+enum class FoundWrongPolicy {reject,offer_with_warning};
+[[nodiscard]] inline bool OfferedWhenFoundWrong(std::string_view code){
+    for(const char* offered:{"reestimate-not-verified","reestimate-out-of-range","reestimate-doubtful","sample-estimate-doubtful","sample-estimate-out-of-envelope","gate-not-run",
+            "gate-fail","gate-undetermined","gate-unconfirmed-content","gate-one-sided-content","gate-transition-outside-band","gate-unknown"})
+        if(code==offered)return true;
+    return false;
+}
 inline constexpr a0::m2::experimental::recalibration::SeamPlacement kRecalibrationSeamPlacement=a0::m2::experimental::recalibration::SeamPlacement::band_center;
 inline constexpr a0::m2::experimental::recalibration::RasterPlacement kRecalibrationRasterPlacement=a0::m2::experimental::recalibration::RasterPlacement::follow_camera_b;
 inline constexpr UnverifiedPolicy kRecalibrationUnverifiedPolicy=UnverifiedPolicy::confirm_with_warning;
 inline constexpr SuspectContentPolicy kRecalibrationSuspectContentPolicy=SuspectContentPolicy::reject;
 inline constexpr LineNotMetPolicy kRecalibrationLineNotMetPolicy=LineNotMetPolicy::allow_with_warning;
+inline constexpr FoundWrongPolicy kRecalibrationFoundWrongPolicy=FoundWrongPolicy::offer_with_warning;
 // The time the sample composite may take (the stages it holds are all run). Not a line of acceptance; the 180-second window of a pair
 // capture is for the shutter and is not used here (the design, 2.4).
 inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
+// Finding code (class no_candidate) of a placement that the calibration cannot start from: the condition cannot be carried to it
+// (MakeProvisionalCondition refused). The code of a placement that is not the one the calibration may write for is
+// a0::m2::experimental::kPlacementChangedCode. Both are stopped before anything is made in the staging folder.
+inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
+// Finding code (class unverified) of a candidate of the mat path whose right edge the grid of the mat could not measure (the grid does not reach the
+// edge, or the measurement's error is over its line). `reason` is the mat stage's code (mat-right-edge-too-few-nodes, mat-right-edge-unmeasurable).
+// The candidate is offered with the warning (#468). A right edge that was measured and is over its line is not this: it is kRightEdgeOverLineCode when the
+// lines are offered, and stops the candidate (mat-refused) when they are not.
+inline constexpr std::string_view kRightEdgeNotConfirmedCode="right-edge-not-confirmed";
+// Finding codes (class unverified) of a candidate of the mat path that is past one of the three lines and is offered all the same (rc::MatLinePolicy::offer;
+// rc::MatReport::over_line). None begins with "mat-": those are the codes of a refusal of the stage.
+//  tilt-over-line        a camera's tilt against the mat. The reason is `exceeded` or `boundary` (one finding for each state that a camera is in).
+//  bottom-cut-over-line  what is given up at the bottom since the first calibration. The reason is the cut in cm, one decimal.
+//  right-edge-over-line  the right edge's mismatch against the grid of the mat. The reason is the mismatch in mm, one decimal.
+inline constexpr std::string_view kTiltOverLineCode="tilt-over-line";
+inline constexpr std::string_view kBottomCutOverLineCode="bottom-cut-over-line";
+inline constexpr std::string_view kRightEdgeOverLineCode="right-edge-over-line";
+inline constexpr std::string_view kTiltOverLineExceededReason="exceeded";
+inline constexpr std::string_view kTiltOverLineBoundaryReason="boundary";
+// The same two when no candidate could be made for another reason: the tilt is still said, so that the cameras are set right before the next try.
+inline constexpr std::string_view kTiltOverLineExceededStoppedReason="exceeded-stopped";
+inline constexpr std::string_view kTiltOverLineBoundaryStoppedReason="boundary-stopped";
+// The mat path held the registration's ranges to a share of themselves for the range and the creation check to hold (the covers of the two
+// cameras overlap by little). The reason is the share in whole percent.
+inline constexpr std::string_view kAlignmentRangeNarrowedCode="alignment-range-narrowed";
+// Neither the paper's shift nor the check of the new profile could be made for want of marks on the paper: nothing on the paper confirms the numbering.
+inline constexpr std::string_view kNumberingNotConfirmedCode="numbering-not-confirmed";
+// The grid of the mat was read with the three ways of getting the tilt further apart than usual. The reason is the spread in degrees.
+inline constexpr std::string_view kMatGridMethodsDifferCode="mat-grid-methods-differ";
+// The grid of the mat was read with its points further from the fitted lattice than usual. The reason is the rms distance in pixels.
+inline constexpr std::string_view kMatGridFitLooseCode="mat-grid-fit-loose";
+// The paper's shift of the right camera was past its line or doubtful, and was left out of the calibration (MatReport::paper_shift_left_out). The
+// reason is the mat stage's own code of it.
+inline constexpr std::string_view kPaperShiftLeftOutCode="paper-shift-left-out";
+// The numbering of the grid was moved by whole cells on the word of the paper's content (MatReport::numbering_moved_cells). The reason is the larger
+// of the two moves, in cells.
+inline constexpr std::string_view kNumberingMovedCode="numbering-moved";
+// Reason of a numbering-not-confirmed finding when it is not a want of marks: the paper's shift confirms nothing (not measured, or left out) and the
+// check of the new profile did not come out verified.
+inline constexpr std::string_view kNumberingNotAgreedReason="not-agreed";
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -112,7 +169,9 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 //                 `unverified`, so none of these can be confirmed, with a warning or without
 //   rejected      tilt-exceeded, height-exceeded, creation-check-failed, raster-too-large, raster-outside-sheet, profile-invalid,
 //                 reestimate-displacement; mat-refused (the path of the mat stopped; `reason` is the code of the mat stage's refusal, "mat-...");
-//                 reestimate-not-verified when the estimator on the new profile found the pose out of range;
+//                 reestimate-not-verified when the estimator on the new profile found the pose out of range (reestimate-out-of-range
+//                 when the proposal kept its candidate, the path of the mat: the job then offers it with that warning, and the sentence
+//                 must not be the one of a check that could not be made);
 //                 reestimate-doubtful (it replaces the code reestimate-not-verified) when that estimator was undetermined for a reason
 //                 that is not "too few marks"
 //   unverified    reestimate-not-verified when that estimator was undetermined and every one of its reasons is "too few marks"
@@ -139,11 +198,23 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
             finding.klass=FindingClass::no_candidate;break;
         case rc::Refusal::mat_refused:
             // Every code of the mat stage (the eighteen of recalibration_mat.hpp) is rejected, and its own code is the reason. Most are measured
-            // refusals; mat-paper-shift-not-measured comes from a shortage of marks (neither the paper's shift nor the check of the new profile
-            // could be made, so nothing confirms the numbering) and is refused the same way. None of them can be confirmed, with a warning or without.
+            // refusals. None of them can be confirmed, with a warning or without. (mat-paper-shift-not-measured, a shortage of marks for both the
+            // paper's shift and the check of the new profile, no longer comes here with a candidate: the path keeps the candidate and the job offers
+            // it with `numbering-not-confirmed`, #470.)
             finding.klass=FindingClass::rejected;
             finding.reason=rc::RefusalReasonOf(proposal,refusal);
             break;
+        case rc::Refusal::reestimate_displacement:{
+            // The estimate on the new profile held, and the seam still moves by more than the line. A proposal that kept its candidate (the path of the mat)
+            // is offered with the number (class unverified; `reason` is the displacement in pixels, one decimal); one that let it go is rejected (#468).
+            finding.klass=proposal.candidate?FindingClass::unverified:FindingClass::rejected;
+            if(proposal.candidate && std::isfinite(proposal.verification.seam_displacement_px)){
+                char text[32];
+                std::snprintf(text,sizeof text,"%.1f",proposal.verification.seam_displacement_px);
+                finding.reason=text;
+            }
+            break;
+        }
         case rc::Refusal::estimate_not_verified:
             finding.klass=FindingClass::no_candidate;
             if(!proposal.estimate.reasons.empty())finding.reason=proposal.estimate.reasons.front();
@@ -162,7 +233,10 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
                 const auto assessed=cr::AssessEvidenceShortage(check.reasons,check.evidence,limits);
                 if(assessed.shortage_only){finding.klass=FindingClass::unverified;finding.reason=check.reasons.front();}
                 else{finding.code="reestimate-doubtful";finding.reason=assessed.doubt;}
-            }else if(!check.reasons.empty())finding.reason=check.reasons.front();
+            }else{
+                if(proposal.candidate)finding.code="reestimate-out-of-range";
+                if(!check.reasons.empty())finding.reason=check.reasons.front();
+            }
             break;
         }
         default:
@@ -189,6 +263,16 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
     return proposal.ready && proposal.verification.performed && proposal.verification.passed &&
         proposal.verification.state==a0::m2::experimental::content_registration::RegistrationState::verified;
 }
+// Whether the estimate of that check held, for the sample's seam: CandidateCheckVerified, or the candidate that the computation kept when the
+// check's estimate was verified and only its displacement was over the line (the path of the mat; the displacement is its own finding, #468).
+// The position of the cameras is confirmed in both; what is not is how far the seam is from its line, which the findings say with their numbers.
+[[nodiscard]] inline bool CandidateCheckEstimateHeld(const a0::m2::experimental::recalibration::Proposal& proposal){
+    namespace rc=a0::m2::experimental::recalibration;
+    if(CandidateCheckVerified(proposal))return true;
+    return !proposal.ready && proposal.candidate && proposal.verification.performed &&
+        proposal.verification.state==a0::m2::experimental::content_registration::RegistrationState::verified &&
+        proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement;
+}
 
 // What the sample composite said, reduced to what the decision needs.
 struct RecalibrationSampleFacts {
@@ -207,7 +291,7 @@ struct RecalibrationSampleFacts {
     // Why the gate did not run (the reason of its entry in the time budget's skipped stages: time-budget or stage-failed); empty when it
     // ran or when no entry is found. Only carried to the finding, which tells the person what to do next.
     std::string gate_skipped_reason;
-    // CandidateCheckVerified of the proposal that the sample was made from. False (the safe side) unless the caller says so.
+    // CandidateCheckEstimateHeld of the proposal that the sample was made from. False (the safe side) unless the caller says so.
     bool candidate_check_verified{};
     // The reasons of the seam gate's own findings (RegistrationGateResult::findings, the `reason` of each), and whether the maximum that the
     // sentence names is a measured one (the seam gate had a result and its maximum is not a prediction). The safe side: none, and false.
@@ -245,13 +329,13 @@ struct RecalibrationSampleFacts {
         if(reason==known)return true;
     return false;
 }
-// An excess that was measured, and nothing but measured: the seam gate's reasons name a measured misalignment, none of them is a
-// prediction, a placement that the surroundings contradict, a transition outside the band or a reason that is not known, and the gate's
-// own findings are empty. A cause alone (displacement also covers those) does not say it.
-[[nodiscard]] inline bool MeasuredExcessOnly(const RecalibrationSampleFacts& facts){
+// An excess that was measured: the seam gate's reasons name a measured misalignment, and none of them is a prediction, a placement that
+// the surroundings contradict, a transition outside the band or a reason that is not known. A cause alone (displacement also covers
+// those) does not say it. The gate's own findings are not read here (MeasuredExcessOnly, and ClassifySample for each of them).
+[[nodiscard]] inline bool MeasuredExcess(const RecalibrationSampleFacts& facts){
     namespace gate=a0::m2::experimental::registration_gate;
     const bool cause=facts.gate_cause==gate::GateCause::lift || facts.gate_cause==gate::GateCause::pose || facts.gate_cause==gate::GateCause::displacement;
-    if(!cause || !facts.gate_findings.empty() || !facts.gate_maximum_measured)return false;
+    if(!cause || !facts.gate_maximum_measured)return false;
     bool misalignment=false;
     for(const auto& reason:facts.gate_reasons){
         if(reason=="predicted-misalignment" || reason=="global-placement-mismatch" || reason=="transition-outside-band" || !KnownSeamGateReason(reason))return false;
@@ -259,6 +343,8 @@ struct RecalibrationSampleFacts {
     }
     return misalignment;
 }
+// A measured excess and nothing beside it: the gate's own findings are empty.
+[[nodiscard]] inline bool MeasuredExcessOnly(const RecalibrationSampleFacts& facts){return facts.gate_findings.empty() && MeasuredExcess(facts);}
 
 // The gate and the estimate of the sample. The gate says `fail` for two different things: an excess that it measured (cause lift, pose,
 // displacement: checked and wrong, rejected) and a seam that it could not measure (cause unmeasurable). The second, and `undetermined`,
@@ -268,9 +354,13 @@ struct RecalibrationSampleFacts {
 // gate that did not run (`not_run`) is never confirmed, whatever the cause (the time ran short, or the stage failed): that is a check that
 // did not work, not too little to measure; the cause is carried in the finding's reason, and only the sentence differs. The estimate is
 // told apart by all of its reasons.
-// An excess that was measured (MeasuredExcessOnly: a seam-misalignment reason and nothing of the kinds that are not a measured excess, no
-// finding of the gate itself, a measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both
-// estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
+// An excess that was measured (MeasuredExcess: a seam-misalignment reason and nothing of the kinds that are not a measured excess, a
+// measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both estimates are `verified` (the
+// check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`. The gate's own findings beside
+// such an excess (a stretch too short of marks to measure, a point near the line that a second measurement did not confirm) are each
+// their own finding after it (ClassifyGateFinding, the unconfirmed point as `gate-line-unconfirmed`), so the person sees the number and
+// what was not measured and decides (#468). One of them that is never offered (one-sided-content by the policy, transition-outside-band,
+// gate-undetermined, a code that is not known) leaves the whole a `gate-fail`, as before.
 // A seam that could not be measured because a point near or over the line was not confirmed (`unconfirmed-content`, cause unmeasurable) is
 // `gate-line-unconfirmed` on the same two conditions (both estimates `verified`, kRecalibrationLineNotMetPolicy allows it); otherwise it
 // stays `gate-unconfirmed-content`, which `policy` decides.
@@ -297,8 +387,20 @@ struct RecalibrationSampleFacts {
     if(facts.gate==gate::GateState::pass){}
     else if(facts.gate==gate::GateState::not_run)add(FindingClass::rejected,"gate-not-run",facts.gate_skipped_reason);
     else if(facts.gate==gate::GateState::fail && !unmeasurable){
-        const bool measured_excess=MeasuredExcessOnly(facts);
-        if(measured_excess && trusted && line_policy==LineNotMetPolicy::allow_with_warning)add(FindingClass::unverified,kGateLineNotMetCode);
+        std::vector<RecalibrationFinding> beside;
+        std::vector<std::string> seen;
+        bool offered=MeasuredExcess(facts) && trusted && line_policy==LineNotMetPolicy::allow_with_warning;
+        for(const auto& symbol:facts.gate_findings){
+            if(!offered)break;
+            if(std::find(seen.begin(),seen.end(),symbol)!=seen.end())continue;
+            seen.push_back(symbol);
+            beside.push_back(ClassifyGateFinding(symbol,policy,true));
+            if(beside.back().klass!=FindingClass::unverified)offered=false;
+        }
+        if(offered){
+            add(FindingClass::unverified,kGateLineNotMetCode);
+            for(auto& finding:beside)findings.push_back(std::move(finding));
+        }
         else add(FindingClass::rejected,"gate-fail");
     }
     else if(facts.gate==gate::GateState::undetermined || unmeasurable){
@@ -348,6 +450,16 @@ struct RecalibrationComputation {
         [](const a0::m2::experimental::recalibration::Inputs& in,const std::array<a0::m2::experimental::recalibration::MatGridReading,2>& readings,
             const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
             return a0::m2::experimental::recalibration::ProposeRecalibrationFromMat(in,readings,mat_original_sha256,root_bottom_um);};
+    // Only when the cameras carried from the revision in force to the placement leave no provisional condition and the request has a mat pair: the
+    // provisional condition made again from the pair with the drawing (its two pictures in slot order, the left one first). Replaceable like the others.
+    std::function<a0::m2::experimental::ProvisionalFromDrawing(const a0::m2::experimental::LoadedFixedCompositeConditionV3&,std::string_view,
+        const a0::m2::experimental::RigPlacement&,const a0::m2::render::BgrImage&,const a0::m2::render::BgrImage&,
+        a0::m2::experimental::recalibration::RasterPlacement,a0::m2::experimental::recalibration::SeamPlacement,
+        const a0::m2::experimental::FixedCompositeSha256&)> provisional_from_drawing=
+        [](const a0::m2::experimental::LoadedFixedCompositeConditionV3& in_force,std::string_view profile_bytes,const a0::m2::experimental::RigPlacement& placement,
+            const a0::m2::render::BgrImage& left,const a0::m2::render::BgrImage& right,a0::m2::experimental::recalibration::RasterPlacement raster,
+            a0::m2::experimental::recalibration::SeamPlacement seam,const a0::m2::experimental::FixedCompositeSha256& hash){
+            return a0::m2::experimental::MakeProvisionalConditionFromDrawing(in_force,profile_bytes,placement,left,right,raster,seam,hash);};
 };
 
 // The pair that is shot first, on the mat alone (no drawing laid on it), when the calibration of both cameras is asked for. The two originals of the request are
@@ -368,6 +480,14 @@ struct RecalibrationJobRequest {
     // The pair on the mat alone. Absent: the calibration of camera B alone, from the pair above, exactly as before. Present: the grid of the mat is measured
     // first, and a camera whose grid was refused stops the job before anything else is made.
     std::optional<RecalibrationMatPair> mat_pair;
+    // The placement (#463) that the pair with the drawing was taken in: which body is on the left and how each is turned. Absent: the placement of the
+    // condition in force. The two originals above stay in alias order (original_a is CAM-A's); the job puts them in their slots itself.
+    // The path of one pair runs only when this is the condition's placement and one that the older formats say (OnePairRecalibrationAllowed); the path
+    // of the mat runs for any placement that MakeProvisionalCondition can carry the condition to, and writes a revision of that placement.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout;
+    // The placement that the pair on the mat alone was taken in. Absent: the same as `rig_layout`. When the two differ the job stops with
+    // kPlacementChangedCode: the grid of the mat and the pair with the drawing must be read in one placement.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout_at_mat;
     std::filesystem::path settings_folder;   // read only
     std::filesystem::path staging_folder;    // a new folder (in the capture's run folder); an existing one is refused
     a0::m2::experimental::recalibration::SeamPlacement seam=kRecalibrationSeamPlacement;
@@ -375,6 +495,7 @@ struct RecalibrationJobRequest {
     UnverifiedPolicy unverified_policy=kRecalibrationUnverifiedPolicy;
     SuspectContentPolicy suspect_content_policy=kRecalibrationSuspectContentPolicy;
     LineNotMetPolicy line_not_met_policy=kRecalibrationLineNotMetPolicy;
+    FoundWrongPolicy found_wrong_policy=kRecalibrationFoundWrongPolicy;
     a0::m2::experimental::FixedCompositeSha256 hash;
     // The caller says that the live view is stopped for the length of the job. Refused otherwise.
     bool live_view_stopped{false};
@@ -415,6 +536,15 @@ struct RecalibrationJobOutcome {
     // What a confirmation writes, from memory (nothing is read back from the staging folder).
     std::optional<a0::m2::experimental::recalibration::Candidate> candidate;
     std::optional<RecalibrationMatGrid> mat_grid;   // set when the pair on the mat alone was measured (both cameras)
+    // The placement the job worked in (set once the condition in force was read; absent before that, and read as A on the left with no turn). A
+    // candidate made for it has this placement. The confirmation compares it with the placement in force at that time.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout;
+    // SHA-256 of the provisional condition (rig_placement.hpp) that the calculation started from when the placement is not the condition's; empty
+    // otherwise. The parent of the candidate is always the revision on disk (`parent_sha256`).
+    std::string provisional_sha256;
+    // True when that provisional condition was made again from the pair with the drawing, because the cameras carried from the revision in force
+    // gave none (recalibration/rig_placement.hpp MakeProvisionalConditionFromDrawing).
+    bool provisional_from_drawing{};
     std::string parent_sha256,pair_id;
     std::uint32_t sequence{};
     std::filesystem::path staging_folder;
@@ -430,7 +560,12 @@ struct RecalibrationLines {std::vector<std::string> lines;std::size_t reasons_en
 [[nodiscard]] inline bool RecalibrationFindingIsCallerMistake(const std::string& code){
     return code=="staging-exists" || code=="live-not-stopped" || code=="staging-in-settings";
 }
-[[nodiscard]] inline RecalibrationLines RecalibrationDisplayLines(const RecalibrationJobOutcome& outcome){
+// `form` says how the words of a side are written (rig_layout_text.hpp). RigWordForm::plain gives the job's own lines (outcome.screen_lines),
+// which go through the pipe and so never name a camera alias. RigWordForm::with_alias_when_moved is for a screen that shows the lines itself:
+// at a placement whose body on a side is not today's, the lines are made again with the alias of that body after the word of the side
+// ("左のカメラ（CAM-B）は 3.9°"); at today's placement, and when the outcome has no placement, the lines are the job's own, byte for byte.
+[[nodiscard]] inline RecalibrationLines RecalibrationDisplayLines(const RecalibrationJobOutcome& outcome,
+    rig_layout_text::RigWordForm form=rig_layout_text::RigWordForm::plain){
     RecalibrationLines result;
     for(const auto& finding:outcome.findings)
         if(RecalibrationFindingIsCallerMistake(finding.code)){
@@ -438,6 +573,14 @@ struct RecalibrationLines {std::vector<std::string> lines;std::size_t reasons_en
             result.reasons_end=2;return result;
         }
     result.lines=outcome.screen_lines;
+    if(form==rig_layout_text::RigWordForm::with_alias_when_moved && outcome.rig_layout && a0::m2::experimental::IsValidPlacement(*outcome.rig_layout)){
+        const auto notes=rig_layout_text::SideAliasNotes(*outcome.rig_layout);
+        if(!notes[0].empty() || !notes[1].empty()){
+            RecalibrationResultFacts facts=outcome.facts;
+            facts.side_notes=notes;
+            result.lines=RecalibrationScreenLines(outcome.verdict,outcome.findings,facts);
+        }
+    }
     result.reasons_end=std::min(result.lines.size(),1+outcome.findings.size());
     return result;
 }
@@ -606,6 +749,8 @@ struct ReportInput {
     const rc::MatReport* mat_report{};        // set when the mat path ran: the report then has a `matPath` object, and has none otherwise
     const rc::Display* display{};             // with it, the lines that the screen shows
 };
+// The placement the outcome was worked in: its own when the job got as far as reading the condition, A on the left with no turn otherwise.
+inline m2e::RigPlacement PlacementOfOutcome(const RecalibrationJobOutcome& outcome){return outcome.rig_layout.value_or(m2e::RigPlacement{});}
 inline const char* MatLineShownCode(rc::MatLineShown shown){
     switch(shown){
     case rc::MatLineShown::not_looked: return "not-looked";
@@ -618,23 +763,29 @@ inline const char* MatLineShownCode(rc::MatLineShown shown){
 }
 // What the mat path did after the grid: the numbering it took, the frame, the tilt of each camera, the paper's shift, the bottom cut, the right edge and the state of every
 // line. The numbers of a step that was not reached are 0 and its state is "not-looked".
-inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display){
+// The stage's cameras and lines are in slots (the reference first); each is written under the alias of the body in that slot, in alias order (for A on the
+// left that is the order of the slots).
+inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display,const m2e::RigPlacement& placement=m2e::RigPlacement{}){
     std::ostringstream s;
+    const auto slot_of_alias=[&](std::size_t alias_index){return m2e::SlotOf(m2e::SideOf(placement,m2e::RigBodyAtRegisteredIndex(alias_index)));};
     const auto& st=m.stage;
     const auto& choice=st.numbering.candidates[0];
     s<<"{\"numbering\":{\"decided\":"<<Bool(st.numbering.decided)<<",\"turns\":"<<choice.choice.turns<<",\"shiftX\":"<<choice.choice.shift_x<<",\"shiftY\":"<<choice.choice.shift_y
      <<",\"spreadCells\":"<<Num(choice.spread_cells)<<",\"currentTurnDecided\":"<<Bool(st.numbering.current_turn_decided)<<"}"
      <<",\"frame\":{\"cellMm\":"<<Num(st.frame.cell_mm)<<",\"angleDeg\":"<<Num(st.frame.angle_deg)<<",\"cameraBMoveFromCurrentMm\":"<<Num(st.frame.residual_max_mm[1])<<"},\"cameras\":{";
-    for(std::size_t c=0;c<2;++c){
+    for(std::size_t a=0;a<2;++a){
+        const std::size_t c=slot_of_alias(a);
         const bool filled=st.reading_filled[c];
-        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"filled\":"<<Bool(filled)<<",\"tiltDeg\":"<<Num(st.camera[c].tilt_deg)<<",\"remainderDeg\":"<<Num(st.camera[c].remainder_deg)
+        s<<(a?",":"")<<Esc(m2e::RigBodyAlias(m2e::RigBodyAtRegisteredIndex(a)))<<":{\"filled\":"<<Bool(filled)<<",\"tiltDeg\":"<<Num(st.camera[c].tilt_deg)<<",\"remainderDeg\":"<<Num(st.camera[c].remainder_deg)
          <<",\"cornerMoveMaxMm\":"<<Num(st.camera[c].corners.max_mm)<<"}";
     }
     s<<"},\"paperShift\":";
     if(m.paper_shift){
         const auto& p=*m.paper_shift;
         s<<"{\"state\":"<<Esc(p.state==rc::PaperShiftState::measured?"measured":p.state==rc::PaperShiftState::not_measured?"not-measured":"doubtful")
-         <<",\"txMm\":"<<Num(p.pose.tx_mm)<<",\"tyMm\":"<<Num(p.pose.ty_mm)<<",\"rzDeg\":"<<Num(p.pose.rz_deg)<<",\"reason\":"<<Esc(p.reason)<<"}";
+         <<",\"txMm\":"<<Num(p.pose.tx_mm)<<",\"tyMm\":"<<Num(p.pose.ty_mm)<<",\"rzDeg\":"<<Num(p.pose.rz_deg)<<",\"reason\":"<<Esc(p.reason)
+         <<",\"leftOut\":"<<(m.paper_shift_left_out?Esc(std::string(rc::mat::RefusalCode(*m.paper_shift_left_out))):std::string("null"))
+         <<",\"numberingMovedCells\":"<<(m.numbering_moved_cells?"["+std::to_string((*m.numbering_moved_cells)[0])+","+std::to_string((*m.numbering_moved_cells)[1])+"]":std::string("null"))<<"}";
     }else s<<"null";
     s<<",\"range\":{\"looked\":"<<Bool(m.range_looked)<<",\"rowsGivenUpTop\":"<<m.given_up_top<<",\"rowsGivenUpBottom\":"<<m.given_up_bottom<<"}"
      <<",\"bottomCut\":{\"looked\":"<<Bool(m.bottom_cut_looked)<<",\"mm\":"<<Num(m.bottom_cut_mm)<<",\"rootBottomUm\":"<<m.root_bottom_um<<"}"
@@ -642,11 +793,15 @@ inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display
      <<",\"errorMm\":"<<Num(m.right_edge.error_mm)<<",\"rows\":"<<m.right_edge.rows<<"}";
     if(display){
         const auto& l=display->mat_lines;
-        s<<",\"lines\":{\"tilt\":["<<Esc(MatLineShownCode(l.tilt_state[0]))<<","<<Esc(MatLineShownCode(l.tilt_state[1]))<<"],\"bottomCut\":"<<Esc(MatLineShownCode(l.bottom_cut_state))
+        s<<",\"lines\":{\"tilt\":["<<Esc(MatLineShownCode(l.tilt_state[slot_of_alias(0)]))<<","<<Esc(MatLineShownCode(l.tilt_state[slot_of_alias(1)]))<<"],\"bottomCut\":"<<Esc(MatLineShownCode(l.bottom_cut_state))
          <<",\"rightEdge\":"<<Esc(MatLineShownCode(l.right_edge_state))<<"}";
     }
     s<<",\"findings\":[";
-    for(std::size_t i=0;i<m.findings.size();++i)s<<(i?",":"")<<"{\"code\":"<<Esc(rc::mat::RefusalCode(m.findings[i].refusal))<<",\"camera\":"<<m.findings[i].camera<<"}";
+    for(std::size_t i=0;i<m.findings.size();++i){
+        // The finding's camera is a slot of the stage (-1: none); it is written as the registered index of the body in that slot.
+        const int camera=m.findings[i].camera<0?m.findings[i].camera:static_cast<int>(m2e::RegisteredIndexAt(placement,m2e::SideOfSlot(static_cast<std::size_t>(m.findings[i].camera))));
+        s<<(i?",":"")<<"{\"code\":"<<Esc(rc::mat::RefusalCode(m.findings[i].refusal))<<",\"camera\":"<<camera<<"}";
+    }
     s<<"]}";
     return s.str();
 }
@@ -655,10 +810,11 @@ inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display
 inline std::string MatGridJson(const RecalibrationMatGrid& grid){
     std::ostringstream s;
     s<<"{\"pairId\":"<<Esc(grid.pair_id)<<",\"measuredAtUtc\":"<<Esc(grid.measured_at_utc)
-     <<",\"originalSha256\":{"<<Esc(rc::kReferenceCamera)<<":"<<Esc(grid.original_sha256[0])<<","<<Esc(rc::kTargetCamera)<<":"<<Esc(grid.original_sha256[1])<<"},\"cameras\":{";
+     <<",\"originalSha256\":{"<<Esc(m2e::kRigCameraA)<<":"<<Esc(grid.original_sha256[0])<<","<<Esc(m2e::kRigCameraB)<<":"<<Esc(grid.original_sha256[1])<<"},\"cameras\":{";
+    // The grid is kept in alias order ([0] CAM-A, [1] CAM-B) whatever the placement: each reading is written under its own body's alias.
     for(std::size_t c=0;c<2;++c){
         const auto& r=grid.reading[c];
-        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"measured\":"<<Bool(r.measured)<<",\"refusal\":"<<Esc(r.refusal)
+        s<<(c?",":"")<<Esc(m2e::RigBodyAlias(m2e::RigBodyAtRegisteredIndex(c)))<<":{\"measured\":"<<Bool(r.measured)<<",\"refusal\":"<<Esc(r.refusal)
          <<",\"tiltDeg\":"<<Num(r.tilt_deg)<<",\"tiltDegByMethod\":["<<Num(r.tilt_deg_by_method[0])<<","<<Num(r.tilt_deg_by_method[1])<<","<<Num(r.tilt_deg_by_method[2])
          <<"],\"methodSpreadDeg\":"<<Num(r.method_spread_deg)<<",\"fitRmsPx\":"<<Num(r.fit.rms_px)<<",\"fitMaxPx\":"<<Num(r.fit.max_px)<<",\"fitPoints\":"<<r.fit.points
          <<",\"visibleFraction\":"<<Num(r.visible_fraction)<<",\"lines\":["<<r.lines[0]<<","<<r.lines[1]<<"],\"settleStepPx\":"<<Num(r.settle_step_px)
@@ -676,16 +832,25 @@ inline std::string MatGridJson(const RecalibrationMatGrid& grid){
 inline std::string ReportJson(const ReportInput& in){
     const auto& o=*in.outcome;
     const auto& d=o.facts.display;
+    // The roles are the aliases of the bodies on the left and on the right; everything of a camera is written under its own alias.
+    const auto placement=PlacementOfOutcome(o);
+    // The edge shares of the display are the reference's and the target's (slots); they are written under the alias of the body in each slot.
+    const auto edge_shares=m2e::AliasValuesOfSlots(placement,std::array<double,2>{d.edge_share_a,d.edge_share_b});
     std::ostringstream s;
-    s<<"{\"schema\":\"a0.pair-recalibration-report.v1\",\"pairId\":"<<Esc(o.pair_id)<<",\"referenceCamera\":"<<Esc(rc::kReferenceCamera)
-     <<",\"targetCamera\":"<<Esc(rc::kTargetCamera)<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(o.verdict))
+    s<<"{\"schema\":\"a0.pair-recalibration-report.v1\",\"pairId\":"<<Esc(o.pair_id)<<",\"referenceCamera\":"<<Esc(m2e::AliasAt(placement,m2e::RigSide::left))
+     <<",\"targetCamera\":"<<Esc(m2e::AliasAt(placement,m2e::RigSide::right))<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(o.verdict))
      <<",\"unverified\":"<<Bool(o.unverified())<<",\"unverifiedPolicy\":"<<Esc(in.policy)<<",\"findings\":[";
     for(std::size_t i=0;i<o.findings.size();++i){
         const auto& f=o.findings[i];
         s<<(i?",":"")<<"{\"class\":"<<Esc(FindingClassCode(f.klass))<<",\"code\":"<<Esc(f.code)<<",\"reason\":"<<Esc(f.reason)<<"}";
     }
-    s<<"],\"originalSha256\":{"<<Esc(rc::kReferenceCamera)<<":"<<Esc(in.original_a_sha)<<","<<Esc(rc::kTargetCamera)<<":"<<Esc(in.original_b_sha)<<"}"
+    s<<"],\"originalSha256\":{"<<Esc(m2e::kRigCameraA)<<":"<<Esc(in.original_a_sha)<<","<<Esc(m2e::kRigCameraB)<<":"<<Esc(in.original_b_sha)<<"}"
      <<",\"parent\":{\"revisionSha256\":"<<Esc(o.parent_sha256)<<"}";
+    // Only a placement that the older records cannot say, or a start from a provisional condition, adds a member: today's report keeps its bytes.
+    if(!m2e::IsMountOrientationPlacement(placement) || !o.provisional_sha256.empty())
+        s<<",\"rigLayout\":"<<m2e::RigPlacementJson(placement)<<",\"provisionalConditionSha256\":"<<(o.provisional_sha256.empty()?std::string("null"):Esc(o.provisional_sha256));
+    // Only a start from a provisional condition made again from the drawing's photographs adds this member.
+    if(o.provisional_from_drawing)s<<",\"provisionalFromDrawing\":true";
     if(o.candidate){
         const auto& c=*o.candidate;
         s<<",\"candidate\":{\"sequence\":"<<c.condition.revision.sequence<<",\"revisionSha256\":"<<Esc(c.sha256)<<",\"profileFileSha256\":"<<Esc(c.condition.source.profile_file_sha256)
@@ -744,7 +909,7 @@ inline std::string ReportJson(const ReportInput& in){
      <<",\"rightPreviousMm\":"<<Num(d.right_previous_mm)<<",\"rightNewMm\":"<<(d.has_new?Num(d.right_new_mm):std::string("null"))
      <<",\"topPreviousMm\":"<<Num(d.top_previous_mm)<<",\"bottomPreviousMm\":"<<Num(d.bottom_previous_mm)
      <<",\"topNewMm\":"<<(d.has_new?Num(d.top_new_mm):std::string("null"))<<",\"bottomNewMm\":"<<(d.has_new?Num(d.bottom_new_mm):std::string("null"))
-     <<",\"hasEdgeDistance\":"<<Bool(d.has_edge_distance)<<",\"edgeShare\":{"<<Esc(rc::kReferenceCamera)<<":"<<Num(d.edge_share_a)<<","<<Esc(rc::kTargetCamera)<<":"<<Num(d.edge_share_b)<<"}";
+     <<",\"hasEdgeDistance\":"<<Bool(d.has_edge_distance)<<",\"edgeShare\":{"<<Esc(m2e::kRigCameraA)<<":"<<Num(edge_shares[0].value)<<","<<Esc(m2e::kRigCameraB)<<":"<<Num(edge_shares[1].value)<<"}";
     // The rows that the target camera does not see (band-uncovered), named by the role: it is a value of the target camera only.
     s<<",\"targetCoverShortfall\":";
     if(d.target_cover_shortfall.present){
@@ -754,7 +919,7 @@ inline std::string ReportJson(const ReportInput& in){
     }else s<<"null";
     s<<"}";
     if(in.mat_grid)s<<",\"matGrid\":"<<MatGridJson(*in.mat_grid);
-    if(in.mat_report)s<<",\"matPath\":"<<MatPathJson(*in.mat_report,in.display);
+    if(in.mat_report)s<<",\"matPath\":"<<MatPathJson(*in.mat_report,in.display,placement);
     s<<"}";
     return s.str();
 }
@@ -807,6 +972,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
     if(request.original_a.empty() || request.original_b.empty() || request.settings_folder.empty() || request.staging_folder.empty())
         throw std::invalid_argument("the originals, the settings folder and the staging folder are required");
     if(!m2e::fixed_composite_detail::IsUtcTimestamp(request.measured_at_utc))throw std::invalid_argument("the time of the shot is not a UTC time");
+    for(const auto* layout:{&request.rig_layout,&request.rig_layout_at_mat})
+        if(*layout && !m2e::IsValidPlacement(**layout))throw std::invalid_argument("the placement names one camera on both sides");
     if(request.mat_pair){
         const auto& mat_pair=*request.mat_pair;
         if(mat_pair.original_a.empty() || mat_pair.original_b.empty())throw std::invalid_argument("the originals of the mat pair are required");
@@ -842,6 +1009,16 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
     std::array<std::string,2> shas{request.sha_a,request.sha_b};
 
     const auto finish=[&]()->RecalibrationJobOutcome{
+        // A candidate that was made is offered with what was found (FoundWrongPolicy): the findings of that kind count as warnings.
+        if(request.found_wrong_policy==FoundWrongPolicy::offer_with_warning && out.candidate){
+            std::string offered;
+            for(auto& finding:out.findings)
+                if(finding.klass==FindingClass::rejected && OfferedWhenFoundWrong(finding.code)){
+                    finding.klass=FindingClass::unverified;
+                    offered+=(offered.empty()?"":",")+finding.code;
+                }
+            if(!offered.empty())log_line("recalibration_offered_with_warning codes="+offered);
+        }
         out.verdict=DecideVerdict(out.findings,request.unverified_policy,out.candidate.has_value());
         out.ready=out.verdict!=RecalibrationVerdict::unusable;
         out.seconds=seconds();
@@ -913,6 +1090,80 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         const auto profile_file=request.settings_folder/active->condition.source.profile_file;
         const auto profile_bytes=ReadPlainFile(profile_file,m2e::kMaximumFixedCompositeProfileBytes);
         if(!profile_bytes || Sha(request.hash,*profile_bytes)!=active->condition.source.profile_file_sha256){find(FindingClass::no_candidate,"profile-unreadable");return finish();}
+        const std::string profile_text(profile_bytes->begin(),profile_bytes->end());
+
+        // The pair with the drawing (alias order: CAM-A's first): read, hashed against the request's hashes (an empty one takes the file's own,
+        // and the second reading of the same files is then a check that they did not change), decoded in the stored pixel order. Returns the
+        // code of the finding when it fails, nullptr when it reads.
+        const auto read_drawing_pair=[&](std::array<render::BgrImage,2>& images)->const char*{
+            const std::array<fs::path,2> originals{request.original_a,request.original_b};
+            for(std::size_t i=0;i<2;++i){
+                auto bytes=ReadPlainFile(originals[i],kMaximumOriginalBytes);
+                if(!bytes)return "decode-failed";
+                const auto actual=Sha(request.hash,*bytes);
+                if(shas[i].empty())shas[i]=actual;
+                else if(shas[i]!=actual)return "hash-mismatch";
+                images[i]=DecodeJpegBytes(*bytes);
+                if(images[i].bgr.empty())return "decode-failed";
+            }
+            if(images[0].width!=images[1].width || images[0].height!=images[1].height ||
+                images[0].width!=a0::m2::kD810SensorWidthPixels || images[0].height!=a0::m2::kD810SensorHeightPixels)return "size-mismatch";
+            return nullptr;
+        };
+
+        // 1a. The placement (#463). The pair was taken with the cameras placed as `request.rig_layout` says (the condition's own when it does not). The path
+        // of one pair rewrites the target's block alone and runs only for the condition's own placement when the older formats can say it; every other
+        // placement is the path of the mat's, which measures both cameras and starts from the condition carried to that placement (a provisional
+        // condition, in memory). The revision that is made names the revision on disk as its parent, never the provisional one. Nothing is made in the
+        // staging folder before these checks pass.
+        const m2e::RigPlacement condition_placement=m2e::PlacementOfCondition(active->condition);
+        const m2e::RigPlacement layout=request.rig_layout.value_or(condition_placement);
+        const bool placement_differs=layout!=condition_placement;
+        out.rig_layout=layout;
+        if(placement_differs)log_line("recalibration_rig_layout "+m2e::RigLayoutLogFields(layout)+" condition_layout_differs=1");
+        if(request.mat_pair && request.rig_layout_at_mat.value_or(layout)!=layout){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+        if(!request.mat_pair && !m2e::OnePairRecalibrationAllowed(layout,condition_placement)){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+        std::optional<m2e::ProvisionalCondition> provisional;
+        if(placement_differs){
+            auto made=m2e::MakeProvisionalCondition(*active,profile_text,layout,request.raster,request.seam,request.hash);
+            if(!made.condition){
+                const std::string refusal(m2e::ProvisionalRefusalCode(*made.refusal));
+                log_line("recalibration_provisional_refused reason="+refusal+" detail="+made.detail);
+                // The cameras carried from the revision in force leave no provisional condition. With a mat pair, the pair with the drawing says where
+                // the two cameras really are: the condition is made again from its photographs (nothing is written, and no folder is made before it).
+                if(!request.mat_pair || !request.computation.provisional_from_drawing){
+                    find(FindingClass::no_candidate,kPlacementUnusableCode.data(),refusal);
+                    return finish();
+                }
+                stage(RecalibrationStage::decode);
+                std::array<render::BgrImage,2> drawing;
+                if(const char* failed=read_drawing_pair(drawing)){find(FindingClass::no_candidate,failed);return finish();}
+                if(stop_asked())return finish();
+                const auto sided_drawing=m2e::ToSides(layout,std::array<const render::BgrImage*,2>{&drawing[0],&drawing[1]});
+                auto from=request.computation.provisional_from_drawing(*active,profile_text,layout,*sided_drawing[0],*sided_drawing[1],request.raster,request.seam,request.hash);
+                drawing[0]=render::BgrImage{};drawing[1]=render::BgrImage{};   // one pair of originals in memory at a time
+                if(stop_asked())return finish();
+                if(!from.outcome.condition){
+                    const std::string code(from.outcome.refusal?m2e::ProvisionalRefusalCode(*from.outcome.refusal):std::string_view("invalid"));
+                    log_line("recalibration_provisional_from_drawing_refused reason="+code+" detail="+from.outcome.detail+" wide_tiles="+std::to_string(from.wide_tiles));
+                    if(from.wide_ran && !from.wide_determined)find(FindingClass::no_candidate,"no-overlap",from.wide_reason);
+                    else find(FindingClass::no_candidate,kPlacementUnusableCode.data(),code);
+                    return finish();
+                }
+                log_line("recalibration_provisional_from_drawing=1 left_trim_mm="+Num(from.left_trim_mm)+" wide_tiles="+std::to_string(from.wide_tiles));
+                if(from.left_trim_mm>0)out.facts.drawing_start_left_trim_mm=from.left_trim_mm;
+                out.provisional_from_drawing=true;
+                made=std::move(from.outcome);
+            }
+            // The parent of what is made is the revision on disk, checked by its hash: the provisional condition was made from exactly it.
+            if(made.condition->parent_sha256!=active->file_sha256){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+            provisional=*made.condition;
+            out.provisional_sha256=provisional->provisional_sha256;
+            log_line("recalibration_provisional_start provisional_sha256="+out.provisional_sha256);
+        }
+        // What the calculation draws with: the provisional condition and its profile, or the revision in force and its own.
+        const m2e::FixedCompositeConditionV3& drawn_condition=provisional?provisional->loaded->condition:active->condition;
+        const std::string& drawn_profile=provisional?provisional->profile_bytes:profile_text;
 
         // The staging folder is made now: from here on there is a record, whatever happens.
         // A folder that appeared since the check above is not ours: it is refused and not written into. Any other failure ends as job-failed.
@@ -928,7 +1179,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             const auto& mat_pair=*request.mat_pair;
             if(!request.computation.measure_grid){find(FindingClass::no_candidate,"mat-grid-unavailable");return finish();}
             stage(RecalibrationStage::decode);
-            const auto parent=m2e::BindFixedCompositeProfileV3(active->condition,std::string(profile_bytes->begin(),profile_bytes->end()),request.hash);
+            const auto parent=m2e::BindFixedCompositeProfileV3(drawn_condition,drawn_profile,request.hash);
             const std::array<fs::path,2> mat_originals{mat_pair.original_a,mat_pair.original_b};
             RecalibrationMatGrid grid;
             grid.original_sha256={mat_pair.sha_a,mat_pair.sha_b};
@@ -949,8 +1200,11 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                     find(FindingClass::no_candidate,"mat-pair-size-mismatch");return finish();
                 }
                 if(stop_asked())return finish();
-                const std::array<const render::CameraProjection*,2> projections{&parent.parameters.camera_a,&parent.parameters.camera_b};
-                const std::array<std::string_view,2> aliases{rc::kReferenceCamera,rc::kTargetCamera};
+                // The binding's cameras are in slots (the left one first); the grid of each photograph is measured with the lens and the matrix of its own
+                // body, so they are put back in alias order here ([0] CAM-A: the order of the photographs and of the readings).
+                const std::array<const render::CameraProjection*,2> slot_projections{&parent.parameters.camera_a,&parent.parameters.camera_b};
+                const auto projections=m2e::ToRegistered(layout,slot_projections);
+                const std::array<std::string_view,2> aliases{m2e::kRigCameraA,m2e::kRigCameraB};
                 for(std::size_t i=0;i<2;++i){
                     grid.reading[i]=request.computation.measure_grid(mat_images[i],aliases[i],*projections[i]);
                     mat_images[i]=render::BgrImage{};
@@ -963,7 +1217,19 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 log_line(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
                     " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
                     " nodes="+std::to_string(r.nodes.size()));
-                if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;}
+                // A placement that is not the condition's: the refusal says on one line which way the cameras were placed and turned, so
+                // that a grid that could not be read after a turn is told apart from one that could not be read at all. Today's
+                // placement logs nothing more.
+                if(!r.measured && placement_differs)
+                    log_line("recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(layout)+" camera="+(i?"b":"a")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal));
+            }
+            // The findings and the flags of the screen are by side (RecalibrationResultFacts::mat_grid_refused is 0 = left, 1 = right, and the
+            // n-th finding of the grid is said of the n-th refused side, left first), while the readings are in alias order: each side takes the
+            // reading of the body that sits on it. With CAM-A on the left this is the alias order, so the findings are those of before.
+            for(const auto side:{m2e::RigSide::left,m2e::RigSide::right}){
+                const auto& r=grid.reading[m2e::RegisteredIndexAt(layout,side)];
+                if(r.measured)continue;
+                find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[m2e::SlotOf(side)]=true;refused=true;
             }
             out.mat_grid=std::move(grid);
             if(refused)return finish();
@@ -978,37 +1244,63 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
 
         // 2. The two originals: read, hashed, decoded in the stored pixel order (the registered composite does not rotate them).
         stage(RecalibrationStage::decode);
-        const std::array<fs::path,2> originals{request.original_a,request.original_b};
         std::array<render::BgrImage,2> images;
-        for(std::size_t i=0;i<2;++i){
-            auto bytes=ReadPlainFile(originals[i],kMaximumOriginalBytes);
-            if(!bytes){find(FindingClass::no_candidate,"decode-failed");return finish();}
-            const auto actual=Sha(request.hash,*bytes);
-            if(shas[i].empty())shas[i]=actual;
-            else if(shas[i]!=actual){find(FindingClass::no_candidate,"hash-mismatch");return finish();}
-            images[i]=DecodeJpegBytes(*bytes);
-            if(images[i].bgr.empty()){find(FindingClass::no_candidate,"decode-failed");return finish();}
-        }
-        if(images[0].width!=images[1].width || images[0].height!=images[1].height ||
-            images[0].width!=a0::m2::kD810SensorWidthPixels || images[0].height!=a0::m2::kD810SensorHeightPixels){find(FindingClass::no_candidate,"size-mismatch");return finish();}
+        if(const char* failed=read_drawing_pair(images)){find(FindingClass::no_candidate,failed);return finish();}
         if(out.pair_id.empty())out.pair_id="recal-"+shas[0].substr(0,12)+"-"+shas[1].substr(0,12);
         if(request.stop.stop_requested()){find(FindingClass::no_candidate,"stopped");return finish();}
 
         // 3. The computation. The images are let go as soon as it returns (the sample decodes them again).
         const auto stop=request.stop;
         rc::Inputs in;
-        in.camera_a=&images[0];in.camera_b=&images[1];
-        in.active=active->condition;in.active_sha256=active->file_sha256;in.profile_bytes=std::string(profile_bytes->begin(),profile_bytes->end());
+        // The originals and their hashes are in alias order (CAM-A's first); the computation takes them in slots (the left one, the reference, first).
+        const auto sided_images=m2e::ToSides(layout,std::array<const render::BgrImage*,2>{&images[0],&images[1]});
+        const auto sided_shas=m2e::ToSides(layout,shas);
+        in.camera_a=sided_images[0];in.camera_b=sided_images[1];
+        // The candidate's parent is the revision on disk (its hash); the profile and the record that are drawn with are the provisional ones when the placement is not the condition's.
+        in.active=drawn_condition;in.active_sha256=active->file_sha256;in.profile_bytes=drawn_profile;
         in.seam=request.seam;in.raster=request.raster;
+        // The mat path decides the candidate's range anew from what the two cameras see (#470) whenever the placement rules are the calibration's own,
+        // in every placement of the cameras (the owner, 2026-12-27). The path of one pair does not read it.
+        //  - A camera turned by an odd number of quarter turns, in the placement or against the revision on disk: as before (the rows of the revision
+        //    before cannot follow a range of another shape).
+        //  - Every other placement: the same runs, and the range decided anew is held against the range that follows the revision, so that deciding
+        //    it anew never costs a calibration what following would have kept (rc::Inputs::raster_anew_keeps_rows).
+        in.raster_anew=mat_readings.has_value() && rc::RasterMayBeDecidedAnew(request.raster,request.seam);
+        in.raster_anew_keeps_rows=in.raster_anew && !rc::RasterIsDecidedAnew(layout,condition_placement,request.raster,request.seam);
+        // A calibration past one of the three lines of the mat path is offered with a warning when findings of the kind "it looked wrong" are.
+        in.mat_line_policy=request.found_wrong_policy==FoundWrongPolicy::offer_with_warning?rc::MatLinePolicy::offer:rc::MatLinePolicy::stop;
         in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
-        in.pair_id=out.pair_id;in.original_a_sha256=shas[0];in.original_b_sha256=shas[1];in.measured_at_utc=request.measured_at_utc;
+        in.pair_id=out.pair_id;in.original_a_sha256=sided_shas[0];in.original_b_sha256=sided_shas[1];in.measured_at_utc=request.measured_at_utc;
         in.hash=request.hash;in.design=cr::kRegistrationDesignDraft;
         in.thread_count=request.thread_count?std::clamp(request.thread_count,1u,256u):std::clamp(std::thread::hardware_concurrency(),1u,256u);
         in.control.stop=[stop]{return stop.stop_requested();};
         in.now=request.now;
         in.progress=[&](rc::Stage s){stage(RecalibrationStageOf(s));};
-        auto proposal=mat_readings?request.computation.propose_from_mat(in,*mat_readings,out.mat_grid->original_sha256,root_bottom_um):request.computation.propose(in);
+        auto proposal=[&]{
+            if(!mat_readings)return request.computation.propose(in);
+            // The readings and the hashes of the mat photographs are kept in alias order; the mat path takes them in slots like the pair.
+            const auto sided_readings=m2e::ToSides(layout,*mat_readings);
+            const auto sided_mat_shas=m2e::ToSides(layout,out.mat_grid->original_sha256);
+            return request.computation.propose_from_mat(in,sided_readings,sided_mat_shas,root_bottom_um);
+        }();
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
+        // How the mat path decided the range: anew from what the cameras see, and the code of the refusal when that run was dropped for the revision's range.
+        // `base`: what the range decided anew was cut out of (the narrower base when the first run was dropped). The second line says the rows
+        // that both cameras see and the rows that the candidate holds, so that what is left out at the top and at the bottom can be told.
+        // A run that was not asked to decide the range anew writes the lines too when it came to that as its last stage (fallback begins with "follow:").
+        if(in.raster_anew || !proposal.range_anew_fallback.empty()){
+            const bool anew=proposal.mat && proposal.mat->range_anew;
+            log_line(std::string("recalibration_mat_range anew=")+(anew?"1":"0")+" fallback="+
+                (proposal.range_anew_fallback.empty()?std::string("-"):proposal.range_anew_fallback)+" base="+
+                (!anew?"-":proposal.mat->range_anew_base==rc::AnewBase::cameras?"cameras":"right-in-sheet")+
+                (in.raster_anew_keeps_rows?std::string(" keeps_rows=1 gives_up_mm=")+Num(proposal.mat?proposal.mat->range_anew_gives_up_mm:0.0):std::string()));
+            if(anew && proposal.mat->range_anew_seen && proposal.candidate){
+                const auto& region=proposal.candidate->condition.raster.region_um;
+                log_line("recalibration_mat_range_rows seen_top_mm="+Num(proposal.mat->range_anew_seen->top_mm)+" seen_bottom_mm="+
+                    Num(proposal.mat->range_anew_seen->bottom_mm)+" top_mm="+Num(static_cast<double>(region.top)/1000.0)+
+                    " bottom_mm="+Num(static_cast<double>(region.bottom)/1000.0));
+            }
+        }
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 
         out.facts.display=proposal.display;
@@ -1024,21 +1316,91 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             // marks alone leaves the candidate in the proposal with that one refusal, when the paper's shift was measured: it is offered as unchecked, as it stands (it is not
             // rebuilt from a pose, the mat path has none). Everything else that is not `ready` has no candidate.
             record_mat_report=proposal.mat;
-            // The paper's shift not measured and the check not made: nothing confirms the numbering, so the candidate is not offered (the computation does not give one; a
-            // proposal that still carries one is refused here with the same code).
-            const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured;
+            // The paper's shift not measured and the check not made: nothing confirms the numbering. The candidate is kept and offered with
+            // `numbering-not-confirmed` (#470); before, the computation gave none here.
+            // A shift that was left out (past its line, or doubtful) confirms the numbering no more than one that was not measured.
+            const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && (proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured ||
+                proposal.mat->paper_shift_left_out.has_value());
             const bool check_only_unmade=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
-            if(check_only_unmade && shift_not_measured){
-                out.findings.clear();
-                find(FindingClass::rejected,"mat-refused",std::string(rc::mat::RefusalCode(rc::mat::Refusal::paper_shift_not_measured)));
-            }
-            const bool kept_unverified=check_only_unmade && !shift_not_measured;
+            // It is offered all the same, with the warning that says so (kNumberingNotConfirmedCode, below): a calibration is not stopped for want of
+            // marks on the paper.
+            // The same when the check was made and did not come out verified (doubtful, or out of range): with the paper's shift confirming nothing,
+            // a numbering that is whole cells off is what such a check would look like.
+            const bool check_not_verified=!proposal.ready && proposal.candidate &&
+                std::find(proposal.refusals.begin(),proposal.refusals.end(),rc::Refusal::reestimate_not_verified)!=proposal.refusals.end();
+            const bool numbering_unconfirmed=check_not_verified && shift_not_measured;
+            // The check held and found a displacement over its line: the candidate that the computation kept is offered with that one finding (#468).
+            const bool displacement_kept=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement &&
+                out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
+            const bool kept_unverified=check_only_unmade || displacement_kept;
             if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
-            if(!proposal.ready && !kept_unverified)candidate.reset();
+            // A candidate that the computation kept with a check that did not pass for another reason goes on to the sample when such findings are offered.
+            if(!proposal.ready && !kept_unverified && request.found_wrong_policy!=FoundWrongPolicy::offer_with_warning)candidate.reset();
             // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
             if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
                 find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
+            // A shift of the paper that was past its line or doubtful was left out of the matrices: the candidate is offered, and says so (#470).
+            if(candidate && proposal.mat && proposal.mat->paper_shift_left_out)
+                find(FindingClass::unverified,kPaperShiftLeftOutCode.data(),std::string(rc::mat::RefusalCode(*proposal.mat->paper_shift_left_out)));
+            // The right edge of the range that the grid of the mat could not measure: the candidate is offered, and says so (#468).
+            // The reason is the mat stage's own code of the first finding. A right edge that was measured is not this (it is inside its line, or past it: below).
+            if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.measured && !proposal.mat->right_edge.findings.empty())
+                find(FindingClass::unverified,kRightEdgeNotConfirmedCode.data(),std::string(rc::mat::RefusalCode(proposal.mat->right_edge.findings.front().refusal)));
+            // Past one of the three lines and offered all the same (rc::MatLinePolicy::offer): one warning for each, with the number that the screen shows.
+            if(proposal.mat && !proposal.mat->over_line.empty()){
+                bool exceeded=false,boundary=false,bottom=false,right=false;
+                for(const auto& over:proposal.mat->over_line){
+                    exceeded=exceeded || over.refusal==rc::mat::Refusal::tilt_exceeded;
+                    boundary=boundary || over.refusal==rc::mat::Refusal::tilt_boundary;
+                    bottom=bottom || over.refusal==rc::mat::Refusal::bottom_cut_exceeded;
+                    right=right || over.refusal==rc::mat::Refusal::right_edge_exceeded;
+                }
+                log_line(std::string("recalibration_mat_over_line tilt_exceeded=")+(exceeded?"1":"0")+" tilt_boundary="+(boundary?"1":"0")+" bottom_cut="+(bottom?"1":"0")+
+                    " right_edge="+(right?"1":"0")+" candidate="+(candidate?"1":"0"));
+                if(candidate){
+                    const auto one_decimal=[](double v){char text[32];std::snprintf(text,sizeof text,"%.1f",v);return std::string(text);};
+                    if(exceeded)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineExceededReason));
+                    if(boundary)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineBoundaryReason));
+                    if(bottom)find(FindingClass::unverified,kBottomCutOverLineCode.data(),one_decimal(proposal.mat->bottom_cut_mm/10.0));
+                    if(right)find(FindingClass::unverified,kRightEdgeOverLineCode.data(),one_decimal(std::abs(proposal.mat->right_edge.value_mm)));
+                }else{
+                    // No candidate, for another reason than the lines: the tilt past its line is said after that reason. It used to be the reason
+                    // itself, and a tilt left as it is may well be what the next try ends on again.
+                    if(exceeded)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineExceededStoppedReason));
+                    if(boundary)find(FindingClass::unverified,kTiltOverLineCode.data(),std::string(kTiltOverLineBoundaryStoppedReason));
+                }
+            }
+            if(candidate && numbering_unconfirmed)
+                find(FindingClass::unverified,kNumberingNotConfirmedCode.data(),check_only_unmade?std::string():std::string(kNumberingNotAgreedReason));
+            // The numbering was moved by whole cells on the word of the paper's content: the candidate is offered, and says so (#470).
+            if(proposal.mat && proposal.mat->numbering_moved_cells){
+                const auto& cells=*proposal.mat->numbering_moved_cells;
+                log_line("recalibration_mat_numbering_moved cells="+std::to_string(cells[0])+","+std::to_string(cells[1])+" candidate="+(candidate?"1":"0"));
+                if(candidate)find(FindingClass::unverified,kNumberingMovedCode.data(),std::to_string(std::max(std::abs(cells[0]),std::abs(cells[1]))));
+            }
+            // The grid of the mat read with the three ways of getting the tilt further apart than usual: the candidate is offered, and says so.
+            if(candidate){
+                double spread=0;
+                for(const auto& reading:*mat_readings)if(reading.measured && std::isfinite(reading.method_spread_deg))spread=std::max(spread,reading.method_spread_deg);
+                if(spread>rc::kMatGridMethodSpreadUsualDeg){
+                    char text[32];
+                    std::snprintf(text,sizeof text,"%.2f",spread);
+                    find(FindingClass::unverified,kMatGridMethodsDifferCode.data(),text);
+                }
+                double rms=0;
+                for(const auto& reading:*mat_readings)if(reading.measured && std::isfinite(reading.fit.rms_px))rms=std::max(rms,reading.fit.rms_px);
+                if(rms>rc::kMatGridFitRmsUsualPx){
+                    char text[32];
+                    std::snprintf(text,sizeof text,"%.2f",rms);
+                    find(FindingClass::unverified,kMatGridFitLooseCode.data(),text);
+                }
+            }
+            // The covers of the two cameras overlap by too little for the seam to stay inside the overlap over the registration's whole ranges: the
+            // candidate was made with the ranges held to a share of themselves. It is offered, and says so.
+            if(proposal.alignment_range_share<1.0)log_line("recalibration_alignment_range share="+Num(proposal.alignment_range_share)+" candidate="+(candidate?"1":"0"));
+            if(candidate && proposal.alignment_range_share<1.0)
+                find(FindingClass::unverified,kAlignmentRangeNarrowedCode.data(),std::to_string(static_cast<int>(std::lround(proposal.alignment_range_share*100.0))));
         }else{
         only_unverified=OnlyUnverifiedCheck(proposal,limits);
         if(proposal.ready && !candidate){find(FindingClass::rejected,"profile-invalid");}
@@ -1061,6 +1423,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         out.candidate=std::move(candidate);
         out.sequence=out.candidate->condition.revision.sequence;
         out.facts.creation_checked=true;
+        out.facts.alignment_range_percent=proposal.alignment_range_share<1.0?static_cast<int>(std::lround(proposal.alignment_range_share*100.0)):100;
         sink.WriteRecord(kRecalibrationEstimateRecordName,Bytes(proposal.estimate_record_text));
         sink.WriteRecord(kRecalibrationCandidateProfileName,Bytes(out.candidate->profile_bytes));
         sink.WriteRecord(kRecalibrationCandidateRevisionName,Bytes(out.candidate->text));
@@ -1068,13 +1431,13 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // 5. The sample: the composite that a capture makes, with the candidate as the selection (nothing is written to the settings).
         stage(RecalibrationStage::sample);
         RecalibrationSampleFacts sample;
-        sample.candidate_check_verified=CandidateCheckVerified(proposal);
+        sample.candidate_check_verified=CandidateCheckEstimateHeld(proposal);
         PairCompositeOutcome composed;
         fs::path review_folder;   // set when the sample is made; the seam crops are read from it
         try{
             fs::path a=fs::absolute(request.original_a),b=fs::absolute(request.original_b);
             bool originals_usable=true;
-            if(!IsCanonicalOriginal(a,rc::kReferenceCamera) || !IsCanonicalOriginal(b,rc::kTargetCamera)){
+            if(!IsCanonicalOriginal(a,m2e::kRigCameraA) || !IsCanonicalOriginal(b,m2e::kRigCameraB)){
                 // The review writer takes originals named original.jpg in folders named after the two cameras. The sink gives them under those
                 // names, or refuses: then there is no sample, which ends as `sample-failed` (never usable).
                 const auto named=sink.SampleOriginals(a,b);
@@ -1086,7 +1449,10 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 const auto selected=rc::SelectionOfCandidate(*out.candidate);
                 // The registered composite does not use these values: they are fixed numbers, the same as the window's smoke passes. (A pair capture
                 // records the live view's values.)
-                m2e::PreviewReviewGeometry geometry{460,307,229,3,11,out.candidate->condition.orientation};
+                // The candidate's counts by side: the one orientation they can be said with (normal for counts it cannot say; the review then
+                // takes the candidate's own placement, which a v4 candidate carries, and reports it as v14).
+                const auto candidate_turns=m2e::SideTurnsOfCondition(out.candidate->condition);
+                m2e::PreviewReviewGeometry geometry{460,307,229,3,11,m2e::UniformMountOrientationOfTurns(candidate_turns).value_or(m2e::MountOrientation::normal)};
                 m2e::StillReviewRequest review{a,b,review_folder,shas[0],shas[1],out.pair_id,geometry,Clock::now()+request.sample_window};
                 composed=ComposePairWithSelection(selected,std::move(review),std::nullopt);
             }
@@ -1114,7 +1480,10 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             report.level=std::string(m2e::GeometryLevelCode(capture.level.level));
             report.sample_beyond_envelope_applied=capture.level.beyond_envelope_applied;
             out.thumbnail=composed.review->thumbnail;
-            for(auto& line:DescribeRegistrationReview(*composed.review).log)log_line(std::move(line));
+            // The position line names the cameras of the candidate's own placement (the left one is the reference): today's placement gives
+            // today's line, byte for byte.
+            for(auto& line:DescribeRegistrationReview(*composed.review,m2e::CompositePlacement{m2e::PlacementOfCondition(out.candidate->condition)}).log)
+                log_line(std::move(line));
         }
         for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy,request.line_not_met_policy))out.findings.push_back(std::move(f));
         if(sample.composed)log_line("recalibration_sample_evidence "+EvidenceCountsLogText(sample.estimate_evidence));

@@ -1,5 +1,7 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.Foundation.DualCamera;
 
@@ -10,6 +12,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs eventArgs)
     {
         base.OnStartup(eventArgs);
+        RegisterUnhandledExceptionHandlers();
         ApplicationLaunchOptions options;
         try
         {
@@ -83,6 +86,128 @@ public partial class App : Application
         }
         MainWindow = window;
         window.Show();
+        // #465: the catch-all takes nothing before this point. A failure while the window is being made or shown ends the application as it did
+        // before, so that no process is left running without a window. Every route above ends in this one Show.
+        UnhandledPolicy.MarkWindowShown();
+    }
+
+    // ---- the catch-all for exceptions that nothing expected (#465) ----
+    // The decisions (take it or let the application end, tell the person or not) are in UnhandledExceptionPolicy and run without a window.
+    // This part only registers the three entrances and acts on the answer.
+    private static readonly UnhandledExceptionPolicy UnhandledPolicy = new();
+
+    private void RegisterUnhandledExceptionHandlers()
+    {
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
+    }
+
+    // The window thread. An exception that can be survived is taken and the application goes on; the person is told once.
+    // One that cannot be survived, that keeps coming, or that comes before the main window is shown is not taken, and the application ends as it did before.
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs eventArgs)
+    {
+        eventArgs.Handled = TryReportUnexpected(eventArgs.Exception, "dispatcher");
+    }
+
+    // A task that nobody waited for. It only goes to the diagnostic record: the person is not told, and nothing ends.
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs eventArgs)
+    {
+        eventArgs.SetObserved();
+        TraceUnexpected("unobserved-task", eventArgs.Exception);
+    }
+
+    // Nothing here can stop the end of the process; the exception is only written to the diagnostic record, as far as that can be done.
+    private static void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs eventArgs)
+    {
+        TraceUnexpected(eventArgs.IsTerminating ? "appdomain-terminating" : "appdomain", eventArgs.ExceptionObject as Exception);
+        System.Diagnostics.Trace.Flush();
+    }
+
+    /// <summary>
+    /// For a place that catches an unexpected exception itself (a handler that returns nothing, such as an async void one): asks the
+    /// same policy, writes the diagnostic record and, when the policy says so, tells the person once. False means the exception is
+    /// not to be taken: the caller throws it again so that it ends the application as it did before. That is also the answer for every exception
+    /// that comes before the main window has been shown; it is only written to the diagnostic record then.
+    /// </summary>
+    internal static bool TryReportUnexpected(Exception exception, string source)
+    {
+        var decision = UnhandledPolicy.Evaluate(exception);
+        TraceUnexpected(source, exception);
+        switch (decision)
+        {
+            case UnhandledExceptionDecision.Decline:
+                return false;
+            case UnhandledExceptionDecision.HandleAndNotify:
+                ShowUnexpectedNotice(exception);
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private static void ShowUnexpectedNotice(Exception exception)
+    {
+        try
+        {
+            // The window thread may be ending: nothing is shown then, and nothing in this method may throw.
+            if (Current is { Dispatcher.HasShutdownStarted: false })
+            {
+                var text = UnhandledExceptionPolicy.BuildNoticeText(exception);
+                if (TryGetNoticeOwner() is { } owner)
+                {
+                    MessageBox.Show(owner, text, UnhandledExceptionPolicy.NoticeTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                else
+                {
+                    MessageBox.Show(text, UnhandledExceptionPolicy.NoticeTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+        }
+        catch (Exception noticeFailure) when (!UnhandledExceptionPolicy.IsUnrecoverable(noticeFailure))
+        {
+            TraceUnexpected("notice", noticeFailure);
+        }
+        finally
+        {
+            UnhandledPolicy.NoticeClosed();
+        }
+    }
+
+    // The window that the notice belongs to, when one can own it: the main window, loaded and visible, with a handle of its own, and enabled (the
+    // window turns itself off while it closes). Otherwise null, and the notice has no owner, as before. Nothing here throws.
+    private static Window? TryGetNoticeOwner()
+    {
+        try
+        {
+            if (Current?.MainWindow is { IsLoaded: true, IsVisible: true, IsEnabled: true } window &&
+                new WindowInteropHelper(window).Handle != IntPtr.Zero)
+            {
+                return window;
+            }
+        }
+        catch (Exception ownerFailure) when (!UnhandledExceptionPolicy.IsUnrecoverable(ownerFailure))
+        {
+            TraceUnexpected("notice-owner", ownerFailure);
+        }
+
+        return null;
+    }
+
+    // The diagnostic record is System.Diagnostics.Trace, as the launch record is. No file is written. The exception's text goes through the
+    // sanitizer that the Agent's lines go through, so a folder or an identifier in it is already removed.
+    private static void TraceUnexpected(string source, Exception? exception)
+    {
+        try
+        {
+            var kind = exception is null ? "unknown" : UnhandledExceptionPolicy.KindName(exception);
+            var detail = exception is null ? string.Empty : HardwareCameraAgentDiagnostic.SanitizeStandardError(exception.ToString());
+            System.Diagnostics.Trace.TraceError($"unexpected-exception source={source} kind={kind} detail={detail}");
+        }
+        catch (Exception traceFailure) when (!UnhandledExceptionPolicy.IsUnrecoverable(traceFailure))
+        {
+            // The record is the last thing that may fail the application.
+        }
     }
 }
 

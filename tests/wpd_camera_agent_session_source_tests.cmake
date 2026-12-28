@@ -13,13 +13,17 @@
 # name no send port, no camera or device type, no gate or admission, no WPD name and no operation code of a camera (0x1nnn or 0x9nnn).
 # These files must exist as well, and the check is run on copies of them with one word added.
 #
+# The hold of a camera's open session for a still capture (#426 stage 4, ADR-0044; LiveLoanHold of the cameras of the focus builds) reads the
+# Live View state once and then parks the worker. Only the camera's own worker calls it, at its frame boundary: the session asks for the hold
+# through the word of the loan and never calls it, so its name stands with the functions that send.
+#
 # -DSOURCE_ROOT=<repo> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent session check: ${required} is not given")
     endif()
 endforeach()
-set(sending_regex "(^|[^A-Za-z0-9_])(Control|WaitReady|ReadPreviewProperty|SendCommand|RunReserved|AdmitFocus|BeginFrame|TransferEnded|EndFrame|FrameDecoded|FocusDrive|FocusReady|FocusMode|BuildLiveFocusRequest|AdmitAfArea|BuildLiveAfAreaRequest|RunLiveAfArea)[ \t\n]*[(]")
+set(sending_regex "(^|[^A-Za-z0-9_])(Control|WaitReady|ReadPreviewProperty|SendCommand|RunReserved|AdmitFocus|BeginFrame|TransferEnded|EndFrame|FrameDecoded|FocusDrive|FocusReady|FocusMode|BuildLiveFocusRequest|AdmitAfArea|BuildLiveAfAreaRequest|RunLiveAfArea|LiveLoanHold)[ \t\n]*[(]")
 
 function(a0_strip_comments text out)
     string(REGEX REPLACE "/[*]([^*]|[*]+[^*/])*[*]+/" "" text "${text}")
@@ -91,7 +95,7 @@ if(clean_violations)
     list(APPEND failures "the check reports a session that calls CancelStalled only: ${clean_violations}")
 endif()
 foreach(name Control WaitReady ReadPreviewProperty SendCommand RunReserved AdmitFocus BeginFrame TransferEnded EndFrame FrameDecoded FocusDrive FocusReady FocusMode
-        BuildLiveFocusRequest AdmitAfArea BuildLiveAfAreaRequest RunLiveAfArea)
+        BuildLiveFocusRequest AdmitAfArea BuildLiveAfAreaRequest RunLiveAfArea LiveLoanHold)
     file(WRITE "${WORK_DIR}/with_${name}.hpp" "${filler}void OnPipe(Camera& camera){camera.${name}(1);}\nvoid Padding(){int padding=0;(void)padding;(void)padding;(void)padding;(void)padding;}\n")
     a0_session_violations("${WORK_DIR}/with_${name}.hpp" copy_violations)
     list(JOIN copy_violations "\n" joined)
@@ -164,7 +168,7 @@ foreach(name IN LISTS joined_session_names)
         continue()
     endif()
     file(READ "${real_file}" real_text)
-    foreach(word SendCommand AdmitAfArea BuildLiveAfAreaRequest RunLiveAfArea RunReserved AdmitFocus BuildLiveFocusRequest)
+    foreach(word SendCommand AdmitAfArea BuildLiveAfAreaRequest RunLiveAfArea RunReserved AdmitFocus BuildLiveFocusRequest LiveLoanHold)
         file(WRITE "${WORK_DIR}/${name}_with_${word}.hpp" "${real_text}\nvoid Injected(Camera& camera){camera.${word}(1);}\n")
         a0_session_violations("${WORK_DIR}/${name}_with_${word}.hpp" copy_violations)
         list(JOIN copy_violations "\n" joined)

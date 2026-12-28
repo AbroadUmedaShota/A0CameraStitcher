@@ -364,6 +364,26 @@ const std::array<double, 4>& StageGates(std::size_t stage, const GridSheetDetect
     return s.gates_px[std::min<std::size_t>(stage, s.gates_px.size() - 1)];
 }
 
+// The last gate of the last stage, when its steps did not settle the fit (`last_shift_px` over fit_settle_px): the same step is taken again, at
+// most fit_settle_extra_iterations times, until it does (#468). A fit that settled within its own steps is not touched, so its answer is the
+// one it had; one that still moves after these steps stays unsettled and is refused as before. A step that cannot be taken ends the steps and
+// leaves the last parameters that could.
+void SettleLastGate(const PreparedPoints& points, double focal, LatticeParameters& p, const std::array<double, 4>& gates, const GridSheetDetectionSettings& s,
+    double& last_shift_px) {
+    double gate = 0;
+    for (double g : gates) {
+        if (g <= 0) break;
+        gate = g;
+    }
+    for (std::uint32_t it = 0; gate > 0 && it < s.fit_settle_extra_iterations && !(last_shift_px <= s.fit_settle_px); ++it) {
+        const StepResult step = GaussNewtonStep(points, focal, p, gate, s.direction_match_deg, s.fit_min_inliers);
+        if (step.inliers < s.fit_min_inliers || !step.ok) return;
+        p = step.parameters;
+        last_shift_px = step.shift_px;
+        if (!step.moved) return;
+    }
+}
+
 }   // namespace
 
 LatticeFit FitLattice(const PreparedPoints& points, double focal, const InitialLattice& start, const GridSheetDetectionSettings& s) {
@@ -380,9 +400,11 @@ LatticeFit FitLattice(const PreparedPoints& points, double focal, const InitialL
             fit.converged = false;
             return fit;
         }
+        double last_shift_px = result.last_shift_px;
+        if (stage + 1 == s.radii.size()) SettleLastGate(sub, focal, p, StageGates(stage, s), s, last_shift_px);
         fit.parameters = p;
-        fit.last_step_px = result.last_shift_px;
-        fit.converged = result.last_shift_px <= s.fit_settle_px;
+        fit.last_step_px = last_shift_px;
+        fit.converged = last_shift_px <= s.fit_settle_px;
     }
     fit.ok = true;
     return fit;
@@ -393,7 +415,11 @@ std::optional<LatticeParameters> RefitLastStage(const PreparedPoints& points, do
     const std::size_t stage = s.radii.size() - 1;
     const PreparedPoints sub = StagePoints(points, first, stage, s);
     LatticeParameters p = from;
-    if (!FitStage(sub, focal, p, StageGates(stage, s), s).ok) return std::nullopt;
+    const StageResult result = FitStage(sub, focal, p, StageGates(stage, s), s);
+    if (!result.ok) return std::nullopt;
+    // The restart is compared with the fit where both have settled: it takes the same further steps of the last gate.
+    double last_shift_px = result.last_shift_px;
+    SettleLastGate(sub, focal, p, StageGates(stage, s), s, last_shift_px);
     return p;
 }
 

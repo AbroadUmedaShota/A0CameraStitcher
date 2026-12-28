@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/experimental/mat_tilt_board.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
@@ -95,14 +96,39 @@ inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest,
     return record;
 }
 
+// What `live_seen` holds for a body whose Live View status was not read in this capture. The capture core holds this equal to the
+// value its channels answer for "not read" (wpd_camera_agent_v3_capture.hpp).
+inline constexpr std::uint8_t kWpdAgentLiveSeenNotRead{0xff};
+
 struct WpdAgentStillCaptureControl {
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> ending{false};
     std::atomic<bool> close_unconfirmed{false};
     std::atomic<WpdAgentV3CaptureStatus> stage{WpdAgentV3CaptureStatus::StoppingLive};
+    // #466: for each registered body (the order of the request's aliases), whether anything that can change what the body reports (the
+    // read of its notices, the shutter, the read of an image) was handed to its transport during this capture. Set by the channels just
+    // before the command and kept here, outside the core, so that a capture that ended by an exception can still tell which bodies were
+    // sent nothing. The capture clears both at its start.
+    // `mutable`: the capture transaction takes the control by const reference and its channels need the address of these flags.
+    mutable std::array<std::atomic<bool>, 2> command_sent{};
+    // #426 (ADR-0044), a capture that borrows the open Live View sessions. For each registered body: the Live View status its channel
+    // read last in this capture (kWpdAgentLiveSeenNotRead while none was read), and whether an exchange on the borrowed session failed
+    // or stalled. The capture clears both at its start; the host reads them when it decides how the capture ended.
+    mutable std::array<std::atomic<std::uint8_t>, 2> live_seen{{{kWpdAgentLiveSeenNotRead}, {kWpdAgentLiveSeenNotRead}}};
+    mutable std::array<std::atomic<bool>, 2> live_fault{};
+    // Set by the worker once the camera transaction of the capture is over and every borrowed session was given back: from here the
+    // worker sends nothing more to a body, and the host may end the Live View sessions while the worker still composes.
+    mutable std::atomic<bool> transaction_ended{false};
 };
 
-enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed };
+// What the host is told while it waits for the cameras before and after a capture.
+//   Waiting   - not there yet.
+//   Closed    - both Live View sessions are closed: a capture may open its own sessions (the way before #426), or the close that
+//               follows a capture is over.
+//   Failed    - the close failed.
+//   Held      - (#426) both Live View workers are parked at a frame boundary with Live View still on: the sessions may be lent.
+//   LiveEnded - (#426) Live View ended by itself while the capture waited for it: there is nothing to capture with and nothing to close.
+enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed, Held, LiveEnded };
 
 struct WpdAgentStillSettingsObservation {
     std::string digest;
@@ -120,6 +146,16 @@ struct WpdAgentStillCaptureSetup {
     // #445: the base of the hand steps of a manual position (the live placement machine's hand base when the shot froze the view).
     // Empty for every other position. The result screen solves its hand amount on this base, as the live hand does.
     std::optional<a0::m2::experimental::RegisteredMapping> hand_base;
+    // The placement of the two cameras that the composite is made with, fixed when the view froze: the placement itself, whether the condition
+    // drawn is the provisional one (and N's SHA-256 then), and whether the record of the placement could not be read. Empty only for a setup that was
+    // not made from a frozen view. The report of the capture carries it (NeedsPlacementInReport); every later step reads it from here, never from the session.
+    std::optional<a0::m2::experimental::CompositePlacement> composite_placement;
+    // No condition is loaded because none can be made for the placement of the frozen view (the condition's code layout-uncovered), not
+    // because the condition could not be read: the result says so with the sentences of the placement (#464 M-9).
+    bool placement_uncovered{false};
+    // With placement_uncovered: the SHA-256 of the condition on disk (still the revision in force; it cannot be drawn at this placement). Empty
+    // otherwise. Only the shot of a calibration reads it, to name the condition the shot belongs to; nothing is composed with it.
+    std::string uncovered_condition_sha256;
 };
 
 // What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,
@@ -191,9 +227,21 @@ enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, 
 // image came, and the reasons say which); or uncertain (a shutter was sent and the outcome could not be told, so the camera may hold an image
 // that the folder does not).
 enum class WpdAgentOneCameraEnd { saved, not_captured, uncertain };
+// #466: why the sentence of a one-camera capture that sent a shutter and has no original is the one of the hold decision's reason
+// `no_original_unexplained` (a mark remains, the notices were read to their end and no fact of the capture names why): `silent` the body gave
+// no answer that explains it, `focus_answered` it answered "out of focus" right after the shutter. `none` for every other end.
+enum class WpdAgentNoOriginal { none, silent, focus_answered };
 struct WpdAgentOneCameraShot {
     int target{-1};                                        // 0 = CAM-A, 1 = CAM-B; -1: none
     WpdAgentOneCameraEnd end{WpdAgentOneCameraEnd::not_captured};
+    // #466: set when the shutter was acknowledged and the body is known to have made no photograph (the capture core's statement and the
+    // hold records agreed that nothing is left). The result then says why and what to do. none for every other end.
+    CaptureNoPhotograph no_photograph{CaptureNoPhotograph::none};
+    // #466: set when the shutter was acknowledged, no original is in the folder and the mark of the target was kept because of what the Agent
+    // remembers of that body (a silent failure that repeated). The result then says so and gives the steps of the hold. none otherwise.
+    QuietHoldKept quiet_hold{QuietHoldKept::none};
+    // #466: see WpdAgentNoOriginal. Set only when the shutter was acknowledged, no original is in the folder and a hold remains.
+    WpdAgentNoOriginal no_original{WpdAgentNoOriginal::none};
 };
 
 // How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.
@@ -218,6 +266,21 @@ struct WpdAgentCalibrationShot {
     bool past_deadline{};
     bool hold_up{};
 };
+
+// Whether the composite of a calibration's drawing pair keeps the condition that the shot was taken with although a condition v3 was read when
+// the composing began (`used_condition`): the shot was taken under a provisional condition whose calibration was not used (the condition read is
+// still the shot's parent), or the condition read is for another placement than the shot's. The setup is then the shot's own
+// (DecidedComposeSetup), and the condition read is not the one the composite is made with. False when nothing was read or the setup has no
+// placement.
+[[nodiscard]] inline bool DecidedComposeKeepsShotCondition(const WpdAgentStillCaptureSetup& at_shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition) {
+    if (!used_condition || !at_shot.composite_placement) return false;
+    const auto& shot_placement = *at_shot.composite_placement;
+    if (shot_placement.provisional && shot_placement.parent_condition_sha256 &&
+        used_condition->file_sha256 == *shot_placement.parent_condition_sha256)
+        return true;
+    return !(a0::m2::experimental::PlacementOfCondition(used_condition->condition) == shot_placement.placement);
+}
 
 // The result of a calibration shot that failed: no composite and no image. The rows of the capture's end stay. It keeps the one choice
 // that a v3 result must have (retake), so that the stage 3 state stays a v3 state; the answer to `calibration` shows it with no choice
@@ -389,6 +452,14 @@ struct WpdAgentStillCaptureCompletion {
 struct WpdAgentStillCaptureJob {
     std::function<WpdAgentStillCaptureCompletion(CameraHoldSession&, WpdAgentStillCaptureControl&)> run;
     std::function<void(const WpdAgentStillCaptureCompletion&)> finish;
+    // #426 (ADR-0044). Both are empty when the build cannot lend its Live View sessions.
+    // take_loan: called by the host, on its own thread, after the wait answered Held and right before `run` is started. It lends the
+    // two parked sessions to this capture. False means that nothing is lent: the host then ends the hold and waits for the closed
+    // sessions as before (the capture is never refused for this reason).
+    // return_loan: gives back whatever is still lent. `run` does this itself on every way out; the host calls it only when `run` was
+    // never started.
+    std::function<bool()> take_loan;
+    std::function<void()> return_loan;
 };
 
 } // namespace a0::phase0::experimental

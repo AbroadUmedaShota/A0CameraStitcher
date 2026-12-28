@@ -161,6 +161,9 @@ public:
                 Log(alias_+" completion_after_failure "+DescribeWpdStillFailureObservation(observed_.failure));
                 outcome_.late_object_event=observed_.failure.late_object_event;
             }
+            // #466: where the collection stopped and what the camera said there. Added after the three lines above; they are unchanged.
+            if(observed_.shutter_attempted && observed_.collect_step!=WpdStillCollectStep::NotStarted && observed_.collect_step!=WpdStillCollectStep::Done)
+                Log(alias_+" collect_detail "+DescribeWpdStillCollect(observed_));
         }
         if(preflight_only_)outcome_.holds=preflight_record_.holds;
         if(partial_!=INVALID_HANDLE_VALUE){CloseHandle(partial_);partial_=INVALID_HANDLE_VALUE;}

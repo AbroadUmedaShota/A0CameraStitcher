@@ -240,6 +240,12 @@ RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root) {
     });
 }
 
+std::optional<std::uint64_t> RecordVolumeFreeBytes(const TrustedRecordRoot& root) noexcept {
+    ULARGE_INTEGER available{};
+    if (!GetDiskFreeSpaceExW(root.Path().c_str(), &available, nullptr, nullptr)) return std::nullopt;
+    return available.QuadPart;
+}
+
 void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::vector<unsigned char>& bytes,
     std::chrono::steady_clock::time_point deadline) {
     detail::Guarded([&] {

@@ -1,6 +1,7 @@
 #pragma once
 #include "a0/m2/experimental/confirmed_position.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/live_registration_tracker.hpp"
 #include <cmath>
 #include <cstdint>
@@ -87,6 +88,32 @@ enum class LivePlacementActivity {idle,requested,estimating};
 
 // The answer to RequestEstimate.
 enum class LiveAskResult {accepted,busy,disabled,capturing};
+[[nodiscard]] inline std::string_view LiveAskResultCode(LiveAskResult result){
+    switch(result){
+    case LiveAskResult::accepted:return "accepted";
+    case LiveAskResult::busy:return "busy";
+    case LiveAskResult::disabled:return "disabled";
+    case LiveAskResult::capturing:return "capturing";
+    }
+    return {};
+}
+// The diagnostic lines of the estimate (#467): words only, no value of a position and no path. The machine writes no log: its caller does.
+// A position that an estimate put in place: why it was asked for, and the source of P (auto-start or auto-button).
+[[nodiscard]] inline std::string LiveEstimatePlacedLine(LiveEstimateAsk ask,LivePlacementSource source){
+    std::string line="live_estimate_placed ask=";
+    line+=LiveEstimateAskCode(ask);
+    line+=" source=";
+    line+=LivePlacementSourceCode(source);
+    return line;
+}
+// What the press of the estimate button came to at the machine.
+[[nodiscard]] inline std::string LiveEstimatePressLine(LiveAskResult result){
+    std::string line="live_estimate_press result=";
+    line+=LiveAskResultCode(result);
+    return line;
+}
+// A shot that began while an estimate was running (or its result waited) dropped that estimate.
+[[nodiscard]] inline std::string LiveEstimateDroppedLine(){return "live_estimate_dropped reason=capture";}
 
 // What the last estimate that was asked for came to. none: no estimate was asked for since the session began (or P was replaced since).
 enum class LivePlacementOutcomeKind {none,placed,not_decided};
@@ -109,6 +136,10 @@ struct LivePlacementCaptureNote {
     std::optional<double> difference_px;
     double difference_pitch_mm{0};         // the pitch of the JPEG's pixels, to give the difference in mm too (0: unknown)
     bool difference_beyond_range{false};   // the estimate on the originals was outside the condition's ranges
+    // The estimate just before the shot decided nothing (#467): said after the shot, as the outcome itself is cleared by ApplyCapture. The
+    // reasons are the codes the estimate was refused for (LiveEstimateReasonText says them); they may be empty.
+    bool estimate_not_decided{false};
+    std::vector<std::string> estimate_not_decided_reasons;
 };
 
 struct LivePlacementCounters {
@@ -277,6 +308,13 @@ struct LivePlacementView {
     return "reference_camera="+std::string(a0::m2::experimental::kConfirmedReferenceCamera)+" target_camera="+std::string(a0::m2::experimental::kConfirmedTargetCamera);
 }
 
+// The same fields for a placement of the two cameras: the reference camera is the one at the left of the picture and the target the one at the
+// right (the roles of the registration follow the sides). With the camera A at the left it is the text above, byte for byte.
+[[nodiscard]] inline std::string LivePlacementCameraFields(const a0::m2::experimental::RigPlacement& placement){
+    return "reference_camera="+std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::left))+
+        " target_camera="+std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::right));
+}
+
 // The sum of the hand counts of a position that is by hand, as `key=value` fields for a log line: the displacement at the seam column's middle row
 // (output px) and the rotation (degrees), written like the position. The live log and the capture's log both call it.
 [[nodiscard]] inline std::string LivePlacementManualFields(const a0::m2::experimental::HandCounts& counts){
@@ -407,6 +445,10 @@ public:
     }
     [[nodiscard]] bool Configured() const {return configured_;}
     [[nodiscard]] const std::string& ConditionSha256() const {return sha_;}
+    // The placement of the two cameras changed (#463): the next session begins as a session of another condition even when it reads the same
+    // condition file again (a change and the change back, or a change that no composite could be drawn for in between). P is put back to the
+    // condition's position and the serial moves, so that a press made against a picture from before the change is stale. Nothing else changes.
+    void ForgetCondition(){sha_.clear();}
 
     // The button: one estimate is asked for. Refused while one is asked for or running, when the condition has no live estimate, and
     // from a pair capture's request until its result is in. Refused as busy while a position corrected from the photos waits to be drawn:
@@ -737,6 +779,7 @@ public:
         if(seam_difference_px && std::isfinite(*seam_difference_px) && *seam_difference_px>=0)note.difference_px=seam_difference_px;
         if(std::isfinite(difference_pitch_mm) && difference_pitch_mm>0)note.difference_pitch_mm=difference_pitch_mm;
         note.difference_beyond_range=difference_beyond_range;
+        if(outcome_==LivePlacementOutcomeKind::not_decided){note.estimate_not_decided=true;note.estimate_not_decided_reasons=failure_;}
         pending_.reset();in_flight_=false;
         ++revision_;++wanted_serial_;
         activity_=LivePlacementActivity::idle;ask_.reset();

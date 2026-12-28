@@ -26,6 +26,17 @@
 //  - A hand position with a carried paper height that moves the seam outside camera B's image gives a composite of the condition's mapping at the
 //    level G4, with the position kept in the report as given, the check saying it was not used, the reasons of the level in the result's warning,
 //    and the window's assembly agrees. P in the live runtime is kept.
+//  - A condition calibrated with CAM-B at the left (a record v4 with a profile 2.1.0, the condition's own placement, not provisional): the
+//    condition's own position and a hand position after three steps go through the same chain and the same checks; the JPEG's mapping changes
+//    between the two by the change of the live C's mapping; each report is v14 with that placement, and its confirmed position names CAM-B, the
+//    camera at the left, as the reference.
+//  - Conditions calibrated with the cameras turned by quarter turns (a record v4 with the condition's own placement, not provisional): both cameras a
+//    quarter, both cameras three quarters, a quarter at the left with three at the right and three at the left with a quarter at the right (the two
+//    sides differ by a half turn), each with CAM-A at the left and with CAM-B at the left, and one placement in which only one camera is turned by a
+//    half turn (CAM-A at the left not turned, CAM-B at the right a half turn). Each goes through the same chain and the same checks as the scene with CAM-B at the left:
+//    the condition's own position and a hand position after three steps; the JPEG's mapping changes between the two by the change of the live C's
+//    mapping, member by member; each report is v14 with that placement and those counts, and the live log's position lines name the camera at the
+//    left as the reference and the one at the right as the target.
 //  - Positions estimated from the Live View (#437; the scripted entrance of the harness stands in for the estimate): the estimate at the start
 //    (auto-start), the one of the button "自動調整" (auto-button) and the button over a hand position are each said on the pipe with their source
 //    and serial and go into the JPEG as a hand position does, by the same checks.
@@ -71,6 +82,7 @@
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "record_root_test_seam.hpp"
+#include "rig_turn_cases.hpp"
 #include "similarity_scene.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -316,6 +328,10 @@ public:
 
     // The originals that the next captures take (the same two bodies, another drawing).
     void SetOriginals(std::array<std::vector<unsigned char>, 2> originals) { originals_ = std::move(originals); }
+    // The originals that the bodies hold now, in alias order ([0] CAM-A, [1] CAM-B).
+    const std::array<std::vector<unsigned char>, 2>& Originals() const { return originals_; }
+    // The report that a capture of this rig wrote, by its run id.
+    fs::path ReportOf(const std::string& run_id) const { return root_.Path() / "pairs" / run_id / "review" / "uncalibrated-review.json"; }
 
     // The development window's assembly of a composite from the same originals: ComposePairWithSelection with the position that the window
     // makes of its grant (given here), its own review folder, and a preview geometry of its own (the window's differ from the Agent's). The window
@@ -1083,6 +1099,358 @@ void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
     StopAndWait(agent);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// #463, #464 M-12: a condition calibrated with CAM-B at the left, through the same chain as the scenes above.
+// ---------------------------------------------------------------------------------------------------------------------
+const m2::RigPlacement kCamBLeft = m2::SwapSides(m2::RigPlacement{});
+
+// `text` with the one occurrence of `from` replaced; a token that is absent or there twice fails the test, so that no edit edits nothing.
+std::string ReplacedOnce(std::string text, const std::string& from, const std::string& to) {
+    const auto at = text.find(from);
+    Expect(at != std::string::npos && text.find(from, at + 1) == std::string::npos, "a token of the shared profile is there once: " + from);
+    if (at != std::string::npos) text.replace(at, from.size(), to);
+    return text;
+}
+
+// The shared profile with the rig of two cameras side by side that look at the raster near their principal points (the camera at the left at
+// X = 620 mm, the one at the right at X = 680 mm, both at Y = 240 mm; 10 pixels per mm; the fixture's lens), CAM-B at the left and CAM-A at the
+// right, no turn: profile 2.1.0 with the camera order of that placement. The same profile as CamBLeftProfile of agent_stage2_agreement_tests.cpp
+// (the rig of QuarterTurnRigProfile of agent_stage3_capture_tests.cpp for this placement). Every value is a value of this test.
+std::string CamBLeftProfile(const std::string& base) {
+    std::string text = base;
+    text = synthetic::detail::WithMatrix(text, 0, {10, 0, -3120.5, 0, 10, 55.5});   // CAM-A, at the right
+    text = synthetic::detail::WithMatrix(text, 1, {10, 0, -2520.5, 0, 10, 55.5});   // CAM-B, at the left
+    text = ReplacedOnce(text, "\"schemaVersion\": \"2.0.0\"", "\"schemaVersion\": \"2.1.0\"");
+    text = ReplacedOnce(text, "\"cameraOrder\": \"CAM-A-left-CAM-B-right\"", "\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+    return text;
+}
+
+// A settings folder whose condition (a record v4 with the placement) was calibrated with CAM-B at the left: the condition's own placement, read by
+// the Agent from the condition, with no record of the placement and nothing made in memory (not a provisional condition). Written with the
+// condition writer, as the calibration writes its revisions (MakeCamBLeftSettings of agent_stage2_agreement_tests.cpp). The raster is the one of
+// the sample condition of agent_stage4_live_agreement_tests.cpp (X 560 to 740 mm, Y 100 to 260 mm, 0.1 mm for a pixel; the seam column of the
+// sample condition, 900, is X = 650 mm as in TallRaster), shorter than TallRaster so that the scene's composites stay small.
+fs::path MakeCamBLeftSettings(const std::string& name) {
+    const auto root = NewFolder(name);
+    const auto profile = CamBLeftProfile(ReadAll(profile_path));
+    auto condition = synthetic::SampleCondition(root, profile, m2::MountOrientation::normal, synthetic::Raster(560000, 100000, 740000, 260000, 254));
+    condition.placement = kCamBLeft;
+    m2::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = root / std::string(m2::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2::WriteFixedCompositeConditionV3(revisions, condition);
+    return root;
+}
+
+// The change of the mapping from `from` to `to`, member by member (the pose, then the paper surface).
+std::array<double, 9> ChangeOfMapping(const m2::RegisteredMapping& from, const m2::RegisteredMapping& to) {
+    return {to.pose.rx_deg - from.pose.rx_deg, to.pose.ry_deg - from.pose.ry_deg, to.pose.rz_deg - from.pose.rz_deg, to.pose.tx_mm - from.pose.tx_mm,
+        to.pose.ty_mm - from.pose.ty_mm, to.pose.tz_percent - from.pose.tz_percent, to.surface.h0_mm - from.surface.h0_mm,
+        to.surface.slope_x - from.surface.slope_x, to.surface.slope_y - from.surface.slope_y};
+}
+bool SameChange(const std::array<double, 9>& a, const std::array<double, 9>& b) {
+    for (std::size_t i = 0; i < a.size(); ++i) if (!SameNumber(a[i], b[i])) return false;
+    return true;
+}
+bool AnyChange(const std::array<double, 9>& change) {
+    return std::any_of(change.begin(), change.end(), [](double value) { return value != 0; });
+}
+
+// A line of the log that holds every one of `parts`.
+bool LogLineHas(const std::vector<std::string>& parts) {
+    for (const auto& line : LogCopy()) {
+        if (std::all_of(parts.begin(), parts.end(), [&](const std::string& part) { return line.find(part) != std::string::npos; })) return true;
+    }
+    return false;
+}
+
+// The chain of the scenes above (the real stage 2 session, FreezeStillView, CaptureSetupFromFrozenView, RunWpdAgentStillCapture on the fake
+// bodies, ApplyVerifiedReview, Live started again; CaptureHere) for a condition calibrated with CAM-B at the left, with the S of the test (each
+// body's S on the side where that body is drawn, as WindowAndAgentAgreeWithCamBAtTheLeft of agent_stage2_agreement_tests.cpp draws it). The
+// bodies hold the originals of the first half, CAM-A's and CAM-B's under their own aliases. Two captures from one Live session:
+//  - not moved: P is the condition's own position (serial 1), the JPEG is the condition's mapping at the level G4, the mapping that the live C was
+//    drawn with;
+//  - after hand steps: P is the hand position (serial 4), the JPEG is made with it at the level confirmed, the mapping that the live C was drawn
+//    with, and it is the JPEG of the window's assembly of the same originals and grant (CaptureHere).
+// Then: the two JPEGs differ, and the JPEG's mapping changed from the first capture to the second by the change of the live C's mapping, member by
+// member (the same direction and the same amount). Each capture's setup carries the placement CAM-B at the left, calibrated; each report is v14 with
+// that rigLayout, not provisional, no parent condition, the record of the placement read; its confirmed position names CAM-B as the reference (the
+// camera at the left) and CAM-A as the target, and the reader gives back the same placement; the originals stay in alias order. The live log's
+// position line names the cameras by the same roles. That the composite puts the left body's original at the left of the picture is held in
+// rig_layout_review_tests.cpp; this scene holds the hand-over of the position from the live C to the JPEG in that placement.
+void HandPositionWithCamBAtTheLeft(StillRig& rig) {
+    ClearLog();
+    const auto folder = MakeCamBLeftSettings("capture-cam-b-left");
+    const auto condition = ReadAgentCondition(folder, kHash);
+    Expect(condition.Read() && condition.rig.placement == kCamBLeft && !condition.rig.provisional && condition.turns == m2::SideTurns{} &&
+            condition.mount == m2::MountOrientation::normal,
+        "CAM-B at the left: the Agent reads the condition with CAM-B at the left as its own placement");
+    if (!condition.Read()) {
+        RemoveAll(folder);
+        return;
+    }
+    const auto& loaded = condition.source.loaded_v3->condition;
+    Expect(loaded.placement == std::optional<m2::RigPlacement>{kCamBLeft} && m2::PlacementOfCondition(loaded) == kCamBLeft,
+        "CAM-B at the left: the condition is a record v4 that says the placement");
+
+    Agent agent(Boundaries(folder, synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight)));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "CAM-B at the left: a picture of the condition's position");
+
+    // Not moved: the condition's own position.
+    CaptureOptions not_moved;
+    not_moved.level = m2::GeometryLevel::g4;
+    const auto unmoved = CaptureHere(agent, rig, "CAM-B at the left, the condition's position", not_moved);
+    Expect(unmoved.ok && unmoved.given.source == LivePlacementSource::fixed_condition && unmoved.given.serial == 1 && !unmoved.given.entered.has_value() &&
+            SamePoseBits(unmoved.given.mapping.pose, loaded.base_pose) && unmoved.given.mapping.surface.IsZero() && !unmoved.given.mapping.parallax.has_value(),
+        "CAM-B at the left, the condition's position: P is the condition's own position (serial 1, no hand amounts)");
+
+    // After hand steps: a hand position.
+    MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}, {WpdAgentV2Direction::RotateCw, kCoarse}}, "CAM-B at the left, steps");
+    const auto moved = CaptureHere(agent, rig, "CAM-B at the left, hand position", CaptureOptions{});
+    Expect(moved.ok && moved.given.source == LivePlacementSource::manual && moved.given.entered.has_value() && moved.given.serial == 4,
+        "CAM-B at the left, hand position: P is the hand position after three steps (serial 4)");
+    StopAndWait(agent);
+
+    if (unmoved.ok && moved.ok) {
+        // The live C moved, and the JPEG moved with it: the same change of the mapping, member by member.
+        const auto live_change = ChangeOfMapping(unmoved.drawn, moved.drawn);
+        const auto jpeg_change = ChangeOfMapping(unmoved.jpeg_mapping, moved.jpeg_mapping);
+        Expect(AnyChange(live_change), "CAM-B at the left: the hand steps moved the mapping that the live C is drawn with");
+        Expect(SameChange(live_change, jpeg_change),
+            "CAM-B at the left: the JPEG's mapping changed from the condition's position to the hand position by the change of the live C's mapping "
+            "(the same direction and the same amount)");
+        Expect(!unmoved.jpeg_sha256.empty() && !moved.jpeg_sha256.empty() && unmoved.jpeg_sha256 != moved.jpeg_sha256,
+            "CAM-B at the left: the hand position makes another JPEG than the condition's position");
+    }
+
+    // The placement in the setup, the report and the roles of the confirmed position.
+    const m2::CompositePlacement calibrated_b_left{kCamBLeft, false, std::nullopt, false};
+    const auto hashes = std::array<std::string, 2>{kHash(rig.Originals()[0]), kHash(rig.Originals()[1])};
+    for (const auto* one : {&unmoved, &moved}) {
+        const std::string label = one == &unmoved ? "CAM-B at the left, the condition's position" : "CAM-B at the left, hand position";
+        if (!one->ok) continue;
+        Expect(one->setup.has_value() && one->setup->composite_placement == std::optional<m2::CompositePlacement>{calibrated_b_left},
+            label + ": the setup of the capture carries the placement CAM-B at the left, calibrated");
+        Expect(one->saved.placement == std::optional<m2::CompositePlacement>{calibrated_b_left},
+            label + ": the reader gives back the placement CAM-B at the left, not provisional, the record of the placement read");
+        Expect(one->saved.camera_a_sha256 == hashes[0] && one->saved.camera_b_sha256 == hashes[1],
+            label + ": the report keeps the originals in alias order (CAM-A's at the right, CAM-B's at the left)");
+        const auto text = ReadAll(rig.ReportOf(one->run_id));
+        Expect(text.find("\"a0.uncalibrated-still-review.v14\"") != std::string::npos && text.find("\"mountOrientation\"") == std::string::npos,
+            label + ": the report is v14 and says the placement in the place of the orientation");
+        Expect(text.find("\"rigLayout\":" + m2::RigPlacementJson(kCamBLeft) +
+                   ",\"provisionalCondition\":false,\"parentConditionSha256\":null,\"rigLayoutRecordUnreadable\":false") != std::string::npos,
+            label + ": the report's rigLayout is CAM-B at the left and CAM-A at the right, calibrated");
+        Expect(text.find("\"confirmedPosition\":{\"referenceCamera\":\"CAM-B\",\"targetCamera\":\"CAM-A\",\"serial\":" + std::to_string(one->given.serial) + ",") !=
+                    std::string::npos &&
+                text.find("\"referenceCamera\":\"CAM-A\"") == std::string::npos,
+            label + ": the confirmed position names CAM-B, the camera at the left, as the reference and CAM-A as the target");
+    }
+    Expect(LogLineHas({"C live_placement serial=4 ", " drawn=1 reference_camera=CAM-B target_camera=CAM-A"}) &&
+            !LogLineHas({"C live_placement ", "reference_camera=CAM-A"}),
+        "CAM-B at the left: the live log's position line names CAM-B as the reference and CAM-A as the target");
+    RemoveAll(folder);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #463: conditions calibrated with the cameras turned by quarter turns, through the same chain as the scenes above.
+// ---------------------------------------------------------------------------------------------------------------------
+// The rig of CamBLeftProfile by side in today's placement: the camera at the left at X = 620 mm, the one at the right at X = 680 mm, both at
+// Y = 240 mm, 10 pixels per mm. The same rig as QuarterTurnRigProfile of agent_stage3_capture_tests.cpp and of agent_stage2_agreement_tests.cpp. Every
+// value is a value of this test.
+const std::array<render::Matrix3, 2> kQuarterTurnRigBySide{render::Matrix3{10, 0, -2520.5, 0, 10, 55.5, 0, 0, 1},
+    render::Matrix3{10, 0, -3120.5, 0, 10, 55.5, 0, 0, 1}};
+
+// The matrix of `body` in `placement`: the matrix of its side, turned about the principal point of the fixture's lens (no distortion) by the body's
+// count, so that a camera turned a quarter still sees the whole raster.
+render::Matrix3 QuarterTurnMatrixOf(const m2::RigPlacement& placement, m2::RigBody body) {
+    const m2::RigSide side = m2::SideOf(placement, body);
+    const render::CameraProjection upright(render::CameraIntrinsics{10000, 10000, 3679.5, 2455.5}, render::LensDistortion{0, 0, 0, 0, 0},
+        kQuarterTurnRigBySide[m2::SlotOf(side)]);
+    return m2::TurnCameraAboutPrincipalPoint(upright, m2::TurnsAt(placement, side)).document_to_image;
+}
+
+// The shared profile with the matrices of that rig in `placement` (profile 2.1.0 with the camera order of the placement when CAM-B is at the left).
+std::string QuarterTurnProfile(const std::string& base, const m2::RigPlacement& placement) {
+    std::string text = base;
+    for (const auto body : {m2::RigBody::cam_a, m2::RigBody::cam_b}) {
+        const auto m = QuarterTurnMatrixOf(placement, body);
+        text = synthetic::detail::WithMatrix(text, static_cast<int>(m2::RegisteredIndexOf(body)), {m[0], m[1], m[2], m[3], m[4], m[5]});
+    }
+    if (m2::BodyAt(placement, m2::RigSide::left) == m2::RigBody::cam_b) {
+        text = ReplacedOnce(text, "\"schemaVersion\": \"2.0.0\"", "\"schemaVersion\": \"2.1.0\"");
+        text = ReplacedOnce(text, "\"cameraOrder\": \"CAM-A-left-CAM-B-right\"", "\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+    }
+    return text;
+}
+
+// A settings folder whose condition (a record v4 with the placement) was calibrated in `placement`, a placement that one mount orientation cannot say:
+// the condition's own placement, read by the Agent from the condition, with no record of the placement and nothing made in memory (not a provisional
+// condition). Written with the condition writer, as the calibration writes its revisions. The raster is the one of MakeCamBLeftSettings (X 560 to
+// 740 mm, Y 100 to 260 mm, 0.1 mm for a pixel), which both cameras of the rig above see whole when each is turned about its principal point.
+fs::path MakeQuarterTurnSettings(const std::string& name, const m2::RigPlacement& placement) {
+    Expect(!m2::IsMountOrientationPlacement(placement), name + ": the placement is one that a mount orientation cannot say");
+    const auto root = NewFolder(name);
+    const auto profile = QuarterTurnProfile(ReadAll(profile_path), placement);
+    auto condition = synthetic::SampleCondition(root, profile, m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal),
+        synthetic::Raster(560000, 100000, 740000, 260000, 254));
+    condition.placement = placement;
+    m2::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = root / std::string(m2::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2::WriteFixedCompositeConditionV3(revisions, condition);
+    return root;
+}
+
+// A scene of this section: the placement, and what the scene expects of it, written out here (not made from the placement by the functions that the
+// product calls): the alias of the camera at the left (the reference) and of the one at the right (the target), and the value of "rigLayout" that the
+// report carries (the aliases and the counts).
+struct QuarterTurnScene {
+    const char* label;
+    const char* folder_name;
+    m2::RigPlacement placement;
+    const char* left_alias;
+    const char* right_alias;
+    const char* rig_layout;
+};
+
+// The chain of HandPositionWithCamBAtTheLeft (the real stage 2 session, FreezeStillView, CaptureSetupFromFrozenView, RunWpdAgentStillCapture on the
+// fake bodies, ApplyVerifiedReview, Live started again; CaptureHere, which also holds the JPEG to the window's assembly of the same originals and
+// grant) for a condition calibrated with the cameras turned. Two captures from one Live session:
+//  - not moved: P is the condition's own position (serial 1), the JPEG is the condition's mapping at the level G4, the mapping that the live C was
+//    drawn with;
+//  - after three hand steps: P is the hand position (serial 4), the JPEG is made with it at the level confirmed, the mapping that the live C was
+//    drawn with.
+// Then: the two JPEGs differ, and the JPEG's mapping changed from the first capture to the second by the change of the live C's mapping, member by
+// member (the same direction and the same amount). Each capture's setup carries the placement with its counts, calibrated; each report is v14 with
+// that rigLayout (the aliases and the counts, as the scene writes them), not provisional, no parent condition, the record of the placement read; its
+// confirmed position names the camera at the left as the reference and the one at the right as the target; the originals stay in alias order. Every
+// position line of the live log names the same two cameras by the same roles.
+void HandPositionWithQuarterTurns(StillRig& rig, const QuarterTurnScene& scene) {
+    ClearLog();
+    const std::string label = scene.label;
+    const auto said = [&label](const std::string& what) { return label + ": " + what; };
+    const auto& placement = scene.placement;
+    Expect(std::string(m2::RigBodyAlias(placement.left.body)) == scene.left_alias && std::string(m2::RigBodyAlias(placement.right.body)) == scene.right_alias,
+        said("the placement of the scene has the cameras that the scene names at the left and at the right"));
+    const auto folder = MakeQuarterTurnSettings(scene.folder_name, placement);
+    const auto condition = ReadAgentCondition(folder, kHash);
+    Expect(condition.Read() && condition.rig.placement == placement && !condition.rig.provisional && condition.turns == m2::SideTurnsOf(placement) &&
+            condition.mount == m2::MountOrientation::normal,
+        said("the Agent reads the condition with the cameras turned as its own placement"));
+    if (!condition.Read()) {
+        RemoveAll(folder);
+        return;
+    }
+    const auto& loaded = condition.source.loaded_v3->condition;
+    Expect(loaded.placement == std::optional<m2::RigPlacement>{placement} && m2::PlacementOfCondition(loaded) == placement,
+        said("the condition is a record v4 that says the placement"));
+
+    Agent agent(Boundaries(folder, synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight)));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), said("a picture of the condition's position"));
+
+    // Not moved: the condition's own position.
+    CaptureOptions not_moved;
+    not_moved.level = m2::GeometryLevel::g4;
+    const auto unmoved = CaptureHere(agent, rig, said("the condition's position"), not_moved);
+    Expect(unmoved.ok && unmoved.given.source == LivePlacementSource::fixed_condition && unmoved.given.serial == 1 && !unmoved.given.entered.has_value() &&
+            SamePoseBits(unmoved.given.mapping.pose, loaded.base_pose) && unmoved.given.mapping.surface.IsZero() && !unmoved.given.mapping.parallax.has_value(),
+        said("the condition's position: P is the condition's own position (serial 1, no hand amounts)"));
+
+    // After hand steps: a hand position.
+    MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}, {WpdAgentV2Direction::RotateCw, kCoarse}}, said("steps"));
+    const auto moved = CaptureHere(agent, rig, said("hand position"), CaptureOptions{});
+    Expect(moved.ok && moved.given.source == LivePlacementSource::manual && moved.given.entered.has_value() && moved.given.serial == 4,
+        said("hand position: P is the hand position after three steps (serial 4)"));
+    StopAndWait(agent);
+
+    if (unmoved.ok && moved.ok) {
+        // The live C moved, and the JPEG moved with it: the same change of the mapping, member by member.
+        const auto live_change = ChangeOfMapping(unmoved.drawn, moved.drawn);
+        const auto jpeg_change = ChangeOfMapping(unmoved.jpeg_mapping, moved.jpeg_mapping);
+        Expect(AnyChange(live_change), said("the hand steps moved the mapping that the live C is drawn with"));
+        Expect(SameChange(live_change, jpeg_change),
+            said("the JPEG's mapping changed from the condition's position to the hand position by the change of the live C's mapping "
+                 "(the same direction and the same amount)"));
+        Expect(!unmoved.jpeg_sha256.empty() && !moved.jpeg_sha256.empty() && unmoved.jpeg_sha256 != moved.jpeg_sha256,
+            said("the hand position makes another JPEG than the condition's position"));
+    }
+
+    // The placement in the setup, the report and the roles of the confirmed position.
+    const m2::CompositePlacement calibrated{placement, false, std::nullopt, false};
+    const auto hashes = std::array<std::string, 2>{kHash(rig.Originals()[0]), kHash(rig.Originals()[1])};
+    const std::string left = scene.left_alias, right = scene.right_alias;
+    for (const auto* one : {&unmoved, &moved}) {
+        const std::string which = one == &unmoved ? said("the condition's position") : said("hand position");
+        if (!one->ok) continue;
+        Expect(one->setup.has_value() && one->setup->composite_placement == std::optional<m2::CompositePlacement>{calibrated},
+            which + ": the setup of the capture carries the placement with its counts, calibrated");
+        Expect(one->saved.placement == std::optional<m2::CompositePlacement>{calibrated},
+            which + ": the reader gives back the placement with its counts, not provisional, the record of the placement read");
+        Expect(one->saved.camera_a_sha256 == hashes[0] && one->saved.camera_b_sha256 == hashes[1],
+            which + ": the report keeps the originals in alias order (CAM-A's, then CAM-B's, whichever side each is on)");
+        const auto text = ReadAll(rig.ReportOf(one->run_id));
+        Expect(text.find("\"a0.uncalibrated-still-review.v14\"") != std::string::npos && text.find("\"mountOrientation\"") == std::string::npos,
+            which + ": the report is v14 and says the placement in the place of the orientation");
+        Expect(text.find("\"rigLayout\":" + std::string(scene.rig_layout) +
+                   ",\"provisionalCondition\":false,\"parentConditionSha256\":null,\"rigLayoutRecordUnreadable\":false") != std::string::npos,
+            which + ": the report's rigLayout is " + scene.rig_layout + ", calibrated");
+        Expect(text.find("\"confirmedPosition\":{\"referenceCamera\":\"" + left + "\",\"targetCamera\":\"" + right + "\",\"serial\":" +
+                       std::to_string(one->given.serial) + ",") != std::string::npos &&
+                text.find("\"referenceCamera\":\"" + right + "\"") == std::string::npos,
+            which + ": the confirmed position names " + left + ", the camera at the left, as the reference and " + right + " as the target");
+    }
+    // The live log: every line of the position names the camera at the left as the reference and the one at the right as the target (the line of
+    // the hand position, serial 4, is among them).
+    const std::string roles = "reference_camera=" + left + " target_camera=" + right;
+    std::size_t position_lines = 0;
+    bool every_line_has_the_roles = true;
+    for (const auto& line : LogCopy()) {
+        if (line.find("C live_placement serial=") == std::string::npos) continue;
+        ++position_lines;
+        if (line.find(roles) == std::string::npos) every_line_has_the_roles = false;
+    }
+    Expect(position_lines >= 1 && every_line_has_the_roles,
+        said("the live log's position lines name " + left + " as the reference and " + right + " as the target (" + std::to_string(position_lines) + " lines)"));
+    Expect(LogLineHas({"C live_placement serial=4 ", " drawn=1 " + roles}) && !LogLineHas({"C live_placement ", "reference_camera=" + right}),
+        said("the live log's position line of the hand position names " + left + " as the reference and " + right + " as the target"));
+    RemoveAll(folder);
+}
+
+// The placements of kTwelvePlacements (rig_turn_cases.hpp) that this section goes through, with what each is expected to say (the counts in the
+// words are clockwise quarter turns; the value of "rigLayout" is written out below for each, not made from the placement):
+//   [2]  CAM-A at the left a quarter, CAM-B at the right a quarter;   [3]  CAM-B at the left a quarter, CAM-A at the right a quarter;
+//   [6]  CAM-A at the left three, CAM-B at the right three;           [7]  CAM-B at the left three, CAM-A at the right three;
+//   [8]  CAM-A at the left a quarter, CAM-B at the right three;       [10] CAM-B at the left a quarter, CAM-A at the right three;
+//   [9]  CAM-A at the left three, CAM-B at the right a quarter;       [11] CAM-B at the left three, CAM-A at the right a quarter.
+// [8] to [11] are the placements of the twelve whose two sides differ by a half turn (a condition can be calibrated in them: the rig above turns
+// each camera about its principal point and both see the raster whole); [9] and [11] are [8] and [10] with the counts exchanged.
+// After them, one placement that is not one of the twelve: only the camera at the right is turned, by a half turn (CAM-A at the left not turned,
+// CAM-B at the right two), made with rig_turn_cases_detail::Placed (one of the 32 of AllPlacements() that the twelve do not name). Its two counts
+// differ, so a mount orientation cannot say it (the condition is a record v4, which MakeQuarterTurnSettings also checks), and the rig above is
+// turned about each camera's principal point as for the placements before it.
+const std::array<QuarterTurnScene, 9> kQuarterTurnScenes{{
+    {"both cameras a quarter, CAM-A at the left", "capture-quarter-a-left", kTwelvePlacements[2], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":1},"right":{"camera":"CAM-B","quarterTurns":1}})"},
+    {"both cameras a quarter, CAM-B at the left", "capture-quarter-b-left", kTwelvePlacements[3], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":1},"right":{"camera":"CAM-A","quarterTurns":1}})"},
+    {"a quarter at the left and three at the right, CAM-A at the left", "capture-quarter-three-a-left", kTwelvePlacements[8], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":1},"right":{"camera":"CAM-B","quarterTurns":3}})"},
+    {"a quarter at the left and three at the right, CAM-B at the left", "capture-quarter-three-b-left", kTwelvePlacements[10], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":1},"right":{"camera":"CAM-A","quarterTurns":3}})"},
+    {"both cameras three quarters, CAM-A at the left", "capture-three-quarters-a-left", kTwelvePlacements[6], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":3},"right":{"camera":"CAM-B","quarterTurns":3}})"},
+    {"both cameras three quarters, CAM-B at the left", "capture-three-quarters-b-left", kTwelvePlacements[7], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":3},"right":{"camera":"CAM-A","quarterTurns":3}})"},
+    {"three at the left and a quarter at the right, CAM-A at the left", "capture-three-then-quarter-a-left", kTwelvePlacements[9], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":3},"right":{"camera":"CAM-B","quarterTurns":1}})"},
+    {"three at the left and a quarter at the right, CAM-B at the left", "capture-three-then-quarter-b-left", kTwelvePlacements[11], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":3},"right":{"camera":"CAM-A","quarterTurns":1}})"},
+    {"only the camera at the right turned by a half turn, CAM-A at the left", "capture-half-turn-right-only",
+        rig_turn_cases_detail::Placed(rig_turn_cases_detail::A, 0, rig_turn_cases_detail::B, 2), "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":0},"right":{"camera":"CAM-B","quarterTurns":2}})"},
+}};
+
 // Positions estimated from the Live View (#437), through the same capture as a hand position: the estimate at the start of the first Live session
 // (auto-start) and the one of the button "自動調整" (auto-button), each said on the pipe with its source and serial, each the mapping of the JPEG to the
 // bit and the JPEG of the window's assembly of the same originals and grant (CaptureHere). The estimate is the scripted entrance of the harness
@@ -1642,6 +2010,12 @@ int main(int argc, char* argv[]) {
             StaleSerialsAndAPressOnItsWay(normal, rig);
             step("a position that the cover check refuses");
             APositionTheCoverCheckRefuses(normal, rig);
+            step("a hand position with CAM-B at the left");
+            HandPositionWithCamBAtTheLeft(rig);
+            for (const auto& scene : kQuarterTurnScenes) {
+                step(scene.label);
+                HandPositionWithQuarterTurns(rig, scene);
+            }
             step("positions estimated from the Live View");
             const auto unmoved = EstimatedPositions(rig);
             step("an estimate that runs when a pair capture begins");

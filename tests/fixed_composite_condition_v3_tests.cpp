@@ -9,6 +9,7 @@
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "registration_fixtures.hpp"
+#include "rig_turn_cases.hpp"
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -207,6 +208,18 @@ void MakeAndFormat(){
     CHECK(text.size()<kMaximumFixedCompositeConditionV3Bytes);
     // The strict reader gives the canonical text back, byte for byte.
     CHECK(FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(text))==text);
+    // A range that begins before the origin of the document plane (it reaches beyond the sheet, #470) is read and written as it is;
+    // "-0" and an edge further than the record holds are refused.
+    {
+        const std::string region="\"regionUm\":{\"left\":100000,\"top\":100000,\"right\":110000,\"bottom\":108000}";
+        const auto beyond=Replace(text,region,"\"regionUm\":{\"left\":-5000,\"top\":-4000,\"right\":5000,\"bottom\":4000}");
+        CHECK(beyond!=text);
+        const auto back=ParseFixedCompositeConditionV3(beyond);
+        CHECK(back.raster.region_um.left==-5000 && back.raster.region_um.top==-4000 && back.raster.region_um.right==5000 && back.raster.region_um.bottom==4000);
+        CHECK(FormatFixedCompositeConditionV3(back)==beyond);
+        CHECK(Throws([&]{(void)ParseFixedCompositeConditionV3(Replace(text,region,"\"regionUm\":{\"left\":-0,\"top\":-4000,\"right\":10000,\"bottom\":4000}"));}));
+        CHECK(Throws([&]{(void)ParseFixedCompositeConditionV3(Replace(text,region,"\"regionUm\":{\"left\":-1000000001,\"top\":-4000,\"right\":-999990001,\"bottom\":4000}"));}));
+    }
     CHECK(FixedCompositeConditionSchemaOf(text.substr(0,0)+"{\"schema\":\"a0.fixed-composite-condition.v3\"}")=="a0.fixed-composite-condition.v3");
     // v2's scale limit is not carried (design 11.20.2).
     CHECK(text.find("scaleAutoCorrection")==std::string::npos);
@@ -419,7 +432,10 @@ void ParseRejects(){
     bad(Replace(good,"unapproved","approved"),"approved");
     bad(Replace(good,"\"approval\":\"unapproved\"","\"approval\":true"),"approval not a string");
     bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v2"),"v2 schema");
-    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v4"),"future schema");
+    // v4 is a version that the reader knows (a record with a placement, see QuarterTurnPlacements): a v3 text that only says v4 is refused because its
+    // members are v3's, and a version that nothing knows (v5) is refused with every member in place, so that the version alone is what is wrong.
+    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v4"),"v3 members under the v4 schema");
+    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v5"),"future schema (v5, a version that no reader knows)");
     bad(Replace(good,"\"schema\":\"a0.fixed-composite-condition.v3\"","\"schema\":3"),"schema not a string");
     // Kinds of value.
     bad(Replace(good,"\"sequence\":1","\"sequence\":\"1\""),"sequence a string");
@@ -723,7 +739,11 @@ void Binding(){
     REJECT(BindFixedCompositeProfileV3(c,std::string(kMaximumFixedCompositeProfileBytes+1,' '),kHash));
     auto garbage=c;garbage.source.profile_file_sha256=HashOf("not json");
     REJECT(BindFixedCompositeProfileV3(garbage,"not json",kHash));
-    auto outside=c;outside.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,1200000,108000},254,11000,80};
+    // A v3/v4 record's range may reach beyond the sheet, by one sheet at most (#470): 11 mm past the right edge binds, and a range that ends
+    // more than one sheet past it does not.
+    auto beyond=c;beyond.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,1200000,108000},254,11000,80};
+    CHECK(!Throws([&]{(void)BindFixedCompositeProfileV3(beyond,draft,kHash);}));
+    auto outside=c;outside.raster=render::OutputRaster{render::DocumentRegionUm{100000,100000,2400000,108000},254,23000,80};
     REJECT(BindFixedCompositeProfileV3(outside,draft,kHash));
     auto wrong_fingerprint=c;wrong_fingerprint.source.profile_fingerprint_sha256=std::string(64,'0');
     REJECT(BindFixedCompositeProfileV3(wrong_fingerprint,draft,kHash));
@@ -960,6 +980,13 @@ void AnyEntrance(){
     }
     // A name that is not the condition file's is read as itself: nothing there is nothing.
     CHECK(!detail::LoadFixedCompositeConditionAnyWith(chain.settings/"nothing.json",kHash,true));
+    // A version that nothing knows (v5), in a file whose members are all a v3 record's: the entrance reads the schema first and refuses it as an unknown
+    // schema, so the version alone is what is wrong (the first check of this function reads the same record under its own version).
+    {
+        const auto future=chain.settings/"future-condition.json";
+        WriteAll(future,Replace(chain.texts[0],"fixed-composite-condition.v3","fixed-composite-condition.v5"));
+        REJECT(detail::LoadFixedCompositeConditionAnyWith(future,kHash,true));
+    }
     // With the switch off the reader is v2's, byte for byte: the revisions folder is not looked at and a revision file is refused.
     REJECT(detail::LoadFixedCompositeConditionAnyWith(revision,kHash,false));
     CHECK(!detail::LoadFixedCompositeConditionAnyWith(legacy_name,kHash,false));
@@ -1108,13 +1135,81 @@ void ManualBeyondEnvelope(){
     std::error_code ignored;fs::remove_all(chain.settings,ignored);
 }
 
+// Condition v4 with quarter turns (#463 stage 2): the twelve placements of the tests are written and read back; today's two (A on the left, both 0 or
+// both 2) stay v3 with today's bytes; the orientation of a v4 record is the placement's one MountOrientation, or normal when there is none.
+std::string BLeftProfile(std::string text){
+    text=Replace(text,"\"schemaVersion\": \"2.0.0\"","\"schemaVersion\": \"2.1.0\"");
+    return Replace(text,"\"cameraOrder\": \"CAM-A-left-CAM-B-right\"","\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+}
+FixedCompositeV3Request PlacedRequest(const RigPlacement& p){
+    auto r=Request(BodyAt(p,RigSide::left)==RigBody::cam_a?draft:BLeftProfile(draft));
+    r.orientation=UniformMountOrientation(p).value_or(MountOrientation::normal);
+    if(!IsMountOrientationPlacement(p))r.placement=p;
+    return r;
+}
+void QuarterTurnPlacements(){
+    // Today's two placements: the request without a placement, exactly the v3 text of today (the same request as MakeAndFormat's, the orientation alone set).
+    for(const auto orientation:{MountOrientation::normal,MountOrientation::rotated_180}){
+        auto today=Request(draft);today.orientation=orientation;
+        const auto through_placement=PlacedRequest(PlacementOfMountOrientation(orientation));
+        CHECK(!through_placement.placement);
+        const auto text=FormatFixedCompositeConditionV3(Make(today));
+        CHECK(FormatFixedCompositeConditionV3(Make(through_placement))==text);
+        CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v3" && text.find("mountQuarterTurns")==std::string::npos &&
+            text.find(orientation==MountOrientation::normal?"\"mountOrientation\":\"normal\"":"\"mountOrientation\":\"rotated-180\"")!=std::string::npos);
+    }
+    // The twelve, and two whose bodies are turned one by an odd and one by an even count (the wide search cuts windows of one size for them, so
+    // they are calibrated and written like any other).
+    std::vector<RigPlacement> placements(kTwelvePlacements.begin(),kTwelvePlacements.end());
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,0,rig_turn_cases_detail::B,1));
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::B,1,rig_turn_cases_detail::A,0));
+    for(std::size_t i=0;i<placements.size();++i){
+        const auto& p=placements[i];
+        const auto c=Make(PlacedRequest(p));
+        const auto text=FormatFixedCompositeConditionV3(c);
+        const auto back=ParseFixedCompositeConditionV3(text);
+        Check(PlacementOfCondition(c)==p && PlacementOfCondition(back)==p && FormatFixedCompositeConditionV3(back)==text,
+            ("placement "+std::to_string(i)+" is written and read back").c_str());
+        CHECK(SideTurnsOfCondition(back)==SideTurnsOf(p));
+        CHECK(back.orientation==UniformMountOrientation(p).value_or(MountOrientation::normal));
+        if(IsMountOrientationPlacement(p)){
+            CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v3" && !back.placement);
+            continue;
+        }
+        CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v4" && back.placement && text.find("mountOrientation")==std::string::npos);
+        const std::string roles="\"referenceCamera\":\""+std::string(AliasAt(p,RigSide::left))+"\",\"targetCamera\":\""+std::string(AliasAt(p,RigSide::right))+"\"";
+        const std::string counts="\"mountQuarterTurns\":{\"CAM-A\":"+std::to_string(TurnsOf(p,RigBody::cam_a).Count())+",\"CAM-B\":"+
+            std::to_string(TurnsOf(p,RigBody::cam_b).Count())+"}";
+        CHECK(text.find(roles+","+counts)!=std::string::npos);
+        // A record whose orientation is not the placement's is refused by the writer and by the reader.
+        for(const auto wrong:{MountOrientation::normal,MountOrientation::rotated_180}){
+            if(wrong==back.orientation)continue;
+            auto request=PlacedRequest(p);request.orientation=wrong;
+            REJECT(Make(request));
+            auto record=back;record.orientation=wrong;
+            REJECT(ValidateFixedCompositeConditionV3(record));
+        }
+    }
+    // The one form per placement: today's two are never written as v4.
+    for(const auto orientation:{MountOrientation::normal,MountOrientation::rotated_180}){
+        auto request=Request(draft);request.orientation=orientation;request.placement=PlacementOfMountOrientation(orientation);
+        REJECT(Make(request));
+    }
+    // A count outside 0..3 in a v4 text is refused (the counts are read, never worked out from the orientation).
+    {
+        const auto text=FormatFixedCompositeConditionV3(Make(PlacedRequest(kTwelvePlacements[8])));
+        REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"mountQuarterTurns\":{\"CAM-A\":1","\"mountQuarterTurns\":{\"CAM-A\":5")));
+        REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"mountQuarterTurns\":{\"CAM-A\":1","\"mountQuarterTurns\":{\"CAM-A\":1.0")));
+    }
+}
+
 int main(int argc,char* argv[]){
     try{
         if(argc!=2)throw std::invalid_argument("expected the shared rig profile v2 fixture folder");
         const fs::path fixtures=argv[1];
         draft=ReadAll(fixtures/"calibrated-draft.json");approved=ReadAll(fixtures/"approved.json");blank=ReadAll(fixtures/"template.json");
         if(draft.empty() || approved.empty() || blank.empty())throw std::runtime_error("fixture profiles are missing");
-        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();PhotoCorrectionMember();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();
+        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();PhotoCorrectionMember();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();QuarterTurnPlacements();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

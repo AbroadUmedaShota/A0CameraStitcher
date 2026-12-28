@@ -17,6 +17,7 @@
 // them may read MatTiltLines: the two lines decide what the screen says, not what is allowed.
 
 #include "a0/m2/experimental/grid_sheet_tilt.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -192,6 +193,19 @@ inline void NoteMatTiltCapture(MatTiltRecord& record) { ++record.captures_since;
 inline void MarkMatTiltMoved(MatTiltRecord& record) {
     ++record.moves;
     if (record.last) record.stale = true;
+}
+// The record as seen with the picture turned by `turns` (#463: the camera's picture is shown upright on the screen): lean_screen_deg
+// turned by TurnVector, direction made again with MatTiltDirectionOf; nothing else changes. turns = 0 returns the record as it is
+// (words, figure, times and stale alike). The measured tilt, the state, the time the picture was taken, the stale mark and the counts
+// are the measurement's and stay; only where the lean points on the screen follows the turn. A direction that was not set (parallel)
+// stays unset.
+[[nodiscard]] inline MatTiltRecord TurnedMatTiltRecord(const MatTiltRecord& record, QuarterTurns turns) {
+    if (turns.Count() == 0 || !record.last) return record;
+    MatTiltRecord turned = record;
+    MatTiltResult& r = turned.last->result;
+    r.lean_screen_deg = TurnVector(r.lean_screen_deg, turns);
+    if (r.direction) r.direction = MatTiltDirectionOf(r.lean_screen_deg);
+    return turned;
 }
 
 // ---- the words -----------------------------------------------------------------------------------------------------------

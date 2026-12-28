@@ -450,6 +450,21 @@ void LatticeFitRobust() {
     std::cout << "fit: last step " << fit.last_step_px << " px; with a settle line of 1e-300 px the last step was " << unsettled.last_step_px << " px\n";
     Check(unsettled.ok && (unsettled.last_step_px > strict.fit_settle_px) == !unsettled.converged, "the settle line decides whether the fit converged");
     Check(unsettled.last_step_px == 0 || !unsettled.converged, "a fit still moving above the settle line is not converged");
+    // The last gate takes more of the same steps when its own did not settle the fit (#468). A fit that settled within its own steps is the same
+    // with and without them; with one step a gate, a fit that is still moving settles once the further steps are allowed.
+    auto no_more = gst::GridSheetDetectionSettings{};
+    no_more.fit_settle_extra_iterations = 0;
+    Check(det::FitLattice(pts, known.focal, start, no_more).parameters == fit.parameters, "a fit that settled within its own steps is not changed by the further steps");
+    auto one_step = gst::GridSheetDetectionSettings{};
+    one_step.fit_iterations = 1;
+    one_step.fit_settle_extra_iterations = 0;
+    const auto still_moving = det::FitLattice(pts, known.focal, start, one_step);
+    one_step.fit_settle_extra_iterations = 60;
+    const auto settled_later = det::FitLattice(pts, known.focal, start, one_step);
+    std::cout << "fit: one step a gate, last step " << still_moving.last_step_px << " px; with further steps " << settled_later.last_step_px << " px\n";
+    Check(still_moving.ok && settled_later.ok && settled_later.converged, "the further steps of the last gate settle a fit that its own steps left moving");
+    Check(still_moving.converged ? settled_later.parameters == still_moving.parameters : settled_later.last_step_px <= one_step.fit_settle_px,
+        "the further steps are taken only while the fit is still moving, and end at the settle line");
 }
 
 // The last stage run again from another lattice. The points lie on a known lattice, on one side of the principal point only (the

@@ -518,6 +518,8 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
         if(!r.outcome)break;
         const auto& outcome=*r.outcome;
         DrawRecalibrationPictures(dc,client);
+        // The same lines as the capture screen shows: the words of the sides without the alias of the body (the pipe carries no alias, and
+        // this screen says nothing that the product does not say).
         const auto display=RecalibrationDisplayLines(outcome);
         const auto& lines=display.lines;
         const size_t reasons_end=display.reasons_end;

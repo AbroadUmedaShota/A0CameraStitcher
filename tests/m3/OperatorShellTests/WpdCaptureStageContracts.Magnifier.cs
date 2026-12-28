@@ -25,6 +25,7 @@ internal static partial class WpdCaptureStageContracts
         await MagnifierJoinedWindowAsync();
         await MagnifierPerCameraWindowAsync();
         await MagnifierPlainPictureWindowAsync();
+        await MagnifierTurnedPictureAsync();
         MagnifierSources();
     }
 
@@ -462,6 +463,121 @@ internal static partial class WpdCaptureStageContracts
         WpdPictureMagnifier.Release(picture);
 
         Console.WriteLine("  wpd-magnifier a plain picture is counted from the pixels of its bitmap");
+    }
+
+    // Whether the pixel of a drawn bitmap is the red of the test picture.
+    private static bool MagnifierIsRed(BitmapSource bitmap, int x, int y)
+    {
+        var pixel = new byte[4];
+        bitmap.CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+        return pixel[2] > 200 && pixel[1] < 60 && pixel[0] < 60;
+    }
+
+    // R3 (callout): a picture drawn turned (a camera's picture in a grid turned by k quarter turns, #463) is shown turned the same way in the
+    // callout. The picture is red in its top left corner alone; with the cursor on that corner the callout shows the red where the screen
+    // shows it: top left, top right, bottom right, bottom left for k = 0, 1, 2, 3. The callout is drawn into a bitmap; nothing is sent anywhere.
+    private static async Task MagnifierTurnedPictureAsync()
+    {
+        const int width = 640;
+        const int height = 424;
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var at = (y * width + x) * 4;
+                pixels[at + 2] = x < 40 && y < 40 ? (byte)255 : (byte)0;
+                pixels[at + 3] = 255;
+            }
+        }
+
+        var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+        bitmap.Freeze();
+        string[] corners = ["top left", "top right", "bottom right", "bottom left"];
+        (int X, int Y)[] samples = [(20, 20), (214, 20), (214, 214), (20, 214)];
+        for (var k = 0; k < 4; k++)
+        {
+            var image = new Image { Source = bitmap, Stretch = Stretch.Fill };
+            var picture = new Grid { Width = width, Height = height, UseLayoutRounding = false };
+            if (k != 0)
+                picture.LayoutTransform = new RotateTransform(90.0 * k);
+            picture.Children.Add(image);
+            var surface = new Rectangle { IsHitTestVisible = false };
+            var callout = new Border
+            {
+                Width = 236,
+                Height = 236,
+                BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Gray,
+                Child = surface,
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+            };
+            var layer = new Canvas { IsHitTestVisible = false };
+            layer.Children.Add(callout);
+            var mirrored = new Border { Width = 10, Height = 10, RenderTransform = new ScaleTransform(-1, 1) };
+            var slanted = new Border { Width = 10, Height = 10, RenderTransform = new RotateTransform(45) };
+            var content = new Grid();
+            content.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = picture });
+            content.Children.Add(mirrored);
+            content.Children.Add(slanted);
+            content.Children.Add(layer);
+            var window = new Window
+            {
+                Left = -10000,
+                Top = -10000,
+                Width = 900,
+                Height = 900,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                IsHitTestVisible = false,
+                Content = content,
+            };
+            NameScope.SetNameScope(window, new NameScope());
+            window.RegisterName(WpdPictureMagnifier.CalloutName, callout);
+            try
+            {
+                window.Show();
+                await System.Windows.Threading.Dispatcher.Yield();
+                window.UpdateLayout();
+
+                Check.Equal(k, WpdPictureMagnifier.QuarterTurnsOnScreen(image, layer));
+                if (k == 0)
+                {
+                    Check.Equal(0, WpdPictureMagnifier.QuarterTurnsOnScreen(mirrored, layer));
+                    Check.Equal(0, WpdPictureMagnifier.QuarterTurnsOnScreen(slanted, layer));
+                    Check.Equal(0, WpdPictureMagnifier.QuarterTurnsOnScreen(new Border(), layer));
+                }
+
+                Check.True(WpdPictureMagnifier.Update(picture, new Point(0, 0)), $"k={k}: the callout is shown at the red corner.");
+                Check.True(surface.Fill is VisualBrush { ViewboxUnits: BrushMappingMode.Absolute } brush && ReferenceEquals(brush.Visual, image),
+                    $"k={k}: the callout is painted from the picture's own element.");
+                var visual = new DrawingVisual();
+                using (var context = visual.RenderOpen())
+                {
+                    context.DrawRectangle(surface.Fill, null, new Rect(0, 0, 234, 234));
+                }
+
+                var drawn = new RenderTargetBitmap(234, 234, 96, 96, PixelFormats.Pbgra32);
+                drawn.Render(visual);
+                for (var corner = 0; corner < corners.Length; corner++)
+                {
+                    var red = MagnifierIsRed(drawn, samples[corner].X, samples[corner].Y);
+                    Check.True(red == (corner == k), $"k={k}: the {corners[corner]} of the callout is {(red ? "red" : "not red")}.");
+                }
+
+                WpdPictureMagnifier.Release(picture);
+                Check.True(callout.Visibility == Visibility.Collapsed, $"k={k}: the callout goes when the picture lets it go.");
+            }
+            finally
+            {
+                window.Close();
+                await System.Windows.Threading.Dispatcher.Yield();
+            }
+        }
+
+        Console.WriteLine("  wpd-magnifier the callout of a turned picture is turned the same way");
     }
 
     // The sources say it as well: three pictures carry the callout, it is in the window's markup as one inert element, and the part holds no

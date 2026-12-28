@@ -30,7 +30,8 @@ namespace a0::m2::experimental::recalibration::mat {
 //   5. the matrices        documentToImage = K * (shaped grid to plane) * (that similarity), normalised to [2][2] = 1.
 //
 // Lines. The stop lines are one constant (kRecalibrationStopLines); no judgement here reads another number. An over-line or unmeasurable
-// state is a refusal code and the result carries no matrix.
+// state is a refusal code and the result carries no matrix. The tilt is the exception when the caller says so (Inputs::tilt_line_refuses
+// false): a tilt over its line is then listed in Result::over_line, the result carries its matrices, and the caller says what was found.
 
 using Mat3 = std::array<double, 9>;   // row-major, like render::Matrix3
 using Mat2 = std::array<double, 4>;   // row-major
@@ -143,6 +144,10 @@ struct Inputs {
     double nominal_cell_mm{};
     // The numbering when it is known from elsewhere (the paper's content); empty: found from the current calibration.
     std::optional<NumberChoice> choice;
+    // Whether a tilt over its line (or on its boundary) is a refusal (`findings`, no matrices), as it always was. False: such a tilt is listed in
+    // Result::over_line and the stage goes on; the caller offers what is made with that warning. A tilt that is not finite is then refused as
+    // invalid input (it is neither inside nor over a line).
+    bool tilt_line_refuses{true};
 };
 
 // The shape of a camera's grid columns, in the common grid: the 2x2 metric X^T X normalised to det 1, and two numbers that do not depend on how the
@@ -213,6 +218,9 @@ struct Matrices {
 struct Result {
     bool ok{};
     std::vector<Finding> findings;           // why not, when it is not ok (also what is only a number)
+    // The tilts over their line (tilt_exceeded, tilt_boundary, with the camera) when the line does not refuse (Inputs::tilt_line_refuses false).
+    // They do not make the result not ok. Empty when the line refuses: the same findings are then in `findings`.
+    std::vector<Finding> over_line;
     NumberingResult numbering;
     Shape shared_shape;                      // the metric S^2 of the shared shape
     Mat2 shared_root{};                      // S, the symmetric square root of the shared metric
@@ -269,8 +277,9 @@ struct Result {
 // grid. Empty with fewer than 3 samples of camera 0 or none of camera 1.
 [[nodiscard]] std::optional<Frame> FrameNearCurrent(const Inputs& inputs, const std::array<Mat3, 2>& shaped);
 
-// The whole stage. A refusal, an over-line tilt or a boundary tilt leaves `matrices` empty and says why in `findings` (all of them, the
-// tilt's first). The numbers of step 0 are filled whatever refuses.
+// The whole stage. A refusal leaves `matrices` empty and says why in `findings` (all of them, the tilt's first). An over-line tilt or a
+// boundary tilt is such a refusal while Inputs::tilt_line_refuses holds (the default); otherwise it is listed in `over_line` and the stage
+// goes on. The numbers of step 0 are filled whatever refuses.
 [[nodiscard]] Result Build(const Inputs& inputs);
 
 // ---- the lines -----------------------------------------------------------------------------------------------------------------

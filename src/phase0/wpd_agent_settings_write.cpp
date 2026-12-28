@@ -43,6 +43,15 @@ std::string Utf8(const std::wstring& text) {
     return out;
 }
 
+std::wstring Wide(const std::string& text) {
+    if (text.empty()) return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
+    return out;
+}
+
 // When the record folder cannot be resolved there is no record: nothing can be written and capture is held (as in the preview).
 class UnavailableJournal final : public D810SettingsJournal {
 public:
@@ -259,7 +268,7 @@ public:
             button(Control::ConfirmWrite, kD810ConfirmButtonLabel, controls.confirm),
             button(Control::DiscardPlan, kD810DiscardButtonLabel, controls.discard)};
         if (screen_->PanelOpen() && screen_->Panel() && screen_->PanelSerial() >= 1U && screen_->PanelSerial() <= kWpdAgentV3MaxCounter)
-            out.panel = Panel(controls);
+            out.panel = Panel(controls, cond);
         if (const auto* view = screen_->View(); view && screen_->ViewSerial() >= 1U && screen_->ViewSerial() <= kWpdAgentV3MaxCounter) {
             WpdAgentV3CameraSettingsView shown;
             shown.serial = static_cast<std::uint32_t>(screen_->ViewSerial());
@@ -480,12 +489,16 @@ private:
         stop_notice_ = std::move(stop);
     }
 
-    WpdAgentV3CameraSettingsPanel Panel(const D810SettingsControlStates& controls) const {
+    WpdAgentV3CameraSettingsPanel Panel(const D810SettingsControlStates& controls, const Conditions& cond) const {
         WpdAgentV3CameraSettingsPanel panel;
         panel.serial = static_cast<std::uint32_t>(screen_->PanelSerial());
         panel.stale = screen_->PanelStale();
         panel.title = Utf8(kD810PanelTitle);
-        for (const auto* header : kD810PanelHeaders) panel.headers.push_back(Utf8(header));
+        if (cond.a_column_word.empty() || cond.b_column_word.empty()) {
+            for (const auto* header : kD810PanelHeaders) panel.headers.push_back(Utf8(header));
+        } else {
+            for (const auto& header : D810PanelHeadersFor(Wide(cond.a_column_word), Wide(cond.b_column_word))) panel.headers.push_back(Utf8(header));
+        }
         panel.summary = Utf8(screen_->PanelSummaryText());
         const auto rows = screen_->PanelRows();
         for (std::size_t index = 0; index < rows.size(); ++index) {

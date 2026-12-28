@@ -105,6 +105,8 @@ void ValidateFixedCompositeConditionV2(const FixedCompositeConditionV2& c){
     (void)MountOrientationName(c.orientation);(void)FixedSeamOriginName(c.seam.origin);
     // Exact micrometre/DPI/pixel arithmetic and the decoded-pixel ceiling.
     render::ValidateOutputRaster(c.raster);
+    // A v2 record's region never begins before the origin of the document plane (only a v3/v4 record's range may reach beyond the sheet, #470).
+    if(c.raster.region_um.left<0 || c.raster.region_um.top<0)Reject("outputRaster region begins before the origin");
     if(!std::isfinite(c.scale_auto_correction_max_percent) || c.scale_auto_correction_max_percent<0)Reject("scaleAutoCorrectionMaxPercent is not a finite non-negative percent");
     if(c.seam.column>=c.raster.width_pixels)Reject("seam column is outside the output raster");
 }
@@ -245,7 +247,7 @@ std::optional<LoadedFixedCompositeConditionAny> fixed_composite_detail::LoadFixe
     if(!found)return {};
     const auto schema=accept_v3?SchemaOfLarge(text):FixedCompositeConditionSchemaOf(text);
     // The v3 branch: one revision file (LoadFixedCompositeConditionV3 refuses a file that is not kept as a revision).
-    if(accept_v3 && schema==kFixedCompositeConditionSchemaV3){
+    if(accept_v3 && (schema==kFixedCompositeConditionSchemaV3 || schema==kFixedCompositeConditionSchemaV4)){
         auto loaded=LoadFixedCompositeConditionV3(file,hash);
         RequireFixedCompositeBasePoseInEnvelopeV3(loaded.condition);
         return LoadedFixedCompositeConditionAny{std::move(loaded)};

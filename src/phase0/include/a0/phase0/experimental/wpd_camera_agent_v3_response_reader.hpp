@@ -966,6 +966,25 @@ namespace wpd_agent_v3_detail {
         out.af_x = *pixel_x;
         out.af_y = *pixel_y;
     }
+    if (PressHasRigLayoutSerial(*known_press)) {
+        // SwapSides, TurnCamera and TurnBoth (#463): the serial of the rigLayout answer the operator saw, the body of a TurnCamera and the
+        // direction of a turn.
+        const auto seen = ReadCount(payload.object.at("rigLayoutSerial"), 1U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return "the seen rig layout serial is out of range";
+        out.seen_rig_layout_serial = *seen;
+        if (*known_press == WpdAgentV3Press::TurnCamera) {
+            const JsonValue* alias = Member(payload, "cameraAlias", JsonKind::string);
+            if (alias == nullptr || !IsWpdAgentCameraAlias(alias->string)) return "the camera alias has the wrong shape";
+            out.camera_alias = alias->string;
+        }
+        if (*known_press != WpdAgentV3Press::SwapSides) {
+            const JsonValue* direction = Member(payload, "direction", JsonKind::string);
+            if (direction == nullptr) return "a press field has the wrong type";
+            const auto known_direction = WpdAgentV3TurnDirectionFromName(direction->string);
+            if (!known_direction.has_value()) return "a turn direction is not in the direction table";
+            out.turn_direction = *known_direction;
+        }
+    }
     return nullptr;
 }
 
@@ -1023,6 +1042,13 @@ namespace wpd_agent_v3_detail {
                 (left.direction == right.direction && left.size == right.size));
     case WpdAgentV3Press::DismissResult:
         return left.dismiss_run_id == right.dismiss_run_id;
+    case WpdAgentV3Press::SwapSides:
+        return left.seen_rig_layout_serial == right.seen_rig_layout_serial;
+    case WpdAgentV3Press::TurnCamera:
+        return left.seen_rig_layout_serial == right.seen_rig_layout_serial && left.camera_alias == right.camera_alias &&
+               left.turn_direction == right.turn_direction;
+    case WpdAgentV3Press::TurnBoth:
+        return left.seen_rig_layout_serial == right.seen_rig_layout_serial && left.turn_direction == right.turn_direction;
     }
     return false;
 }
@@ -2473,6 +2499,10 @@ namespace wpd_agent_v3_detail {
         response.payload = std::move(originals);
         break;
     }
+    // The answer to rigLayout (#463) is read by ParseWpdAgentV3RigLayoutResponse (wpd_camera_agent_v3_rig_layout.hpp), not here: its
+    // success code is not in the table above, so this case is not reached.
+    case WpdAgentV3Operation::RigLayout:
+        return violation("the rigLayout answer is read by its own reader");
     }
     result.ok = true;
     result.verdict = WpdAgentV3ReaderVerdict::Valid;

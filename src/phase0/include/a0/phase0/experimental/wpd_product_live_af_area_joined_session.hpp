@@ -33,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace a0::phase0::experimental {
@@ -90,7 +91,7 @@ std::optional<ProductLiveAfAreaJoinedShown> ProductLiveAfAreaJoinedShownOf(Stage
     if constexpr (requires { stage2.ShownCompositeGeometry(); }) {
         const auto shown = stage2.ShownCompositeGeometry();
         if (!shown || !shown->plan) return std::nullopt;
-        auto geometry = LiveCompositeGeometryOf(*shown->plan);
+        auto geometry = LiveCompositeGeometryOf(*shown->plan, shown->placement);
         if (!geometry || shown->width != geometry->output_width || shown->height != geometry->output_height) return std::nullopt;
         return ProductLiveAfAreaJoinedShown{shown->frame_number, shown->placement_serial, shown->width, shown->height, std::move(*geometry)};
     } else {
@@ -98,14 +99,27 @@ std::optional<ProductLiveAfAreaJoinedShown> ProductLiveAfAreaJoinedShownOf(Stage
     }
 }
 
-// The camera of the index-th alias (the order of hello): visit(index, fn) calls fn(camera, mode) as VisitProductLiveAfAreaCamera does, and says
-// whether it found the camera.
+// The camera of the side `index` of the picture (0 the one drawn at the left, 1 the one at the right): visit(index, fn) calls fn(camera, mode) as
+// VisitProductLiveAfAreaCamera does, and says whether it found the camera. The alias of a side comes from the placement of the picture
+// (AliasAt); it must be one of `aliases` (the order of hello). With the camera A at the left this is aliases[index], as before.
 template<class Stage2>
-auto ProductLiveAfAreaJoinedVisitor(Stage2& stage2, const std::vector<std::string>& aliases) {
-    return [&stage2, &aliases](std::size_t index, auto&& fn) -> bool {
-        if (index >= aliases.size()) return false;
-        return VisitProductLiveAfAreaCamera(stage2, aliases[index], fn);
+auto ProductLiveAfAreaJoinedVisitor(Stage2& stage2, const std::vector<std::string>& aliases,
+    const a0::m2::experimental::RigPlacement& placement = {}) {
+    return [&stage2, &aliases, placement](std::size_t index, auto&& fn) -> bool {
+        if (index >= aliases.size() || index > 1) return false;
+        const std::string alias(a0::m2::experimental::AliasAt(placement, a0::m2::experimental::SideOfSlot(index)));
+        if (std::ranges::find(aliases, alias) == aliases.end()) return false;
+        return VisitProductLiveAfAreaCamera(stage2, alias, fn);
     };
+}
+
+// The side of the picture that the camera `alias` stands on, as an index (0 the left, 1 the right). A name that is not a rig camera keeps the
+// index of its row (the order of hello).
+[[nodiscard]] inline std::size_t ProductLiveAfAreaJoinedSideIndex(const a0::m2::experimental::RigPlacement& placement,
+    std::string_view alias, std::size_t row_index) {
+    const auto body = a0::m2::experimental::RigBodyOfAlias(alias);
+    if (!body || !a0::m2::experimental::IsValidPlacement(placement)) return row_index;
+    return a0::m2::experimental::SlotOf(a0::m2::experimental::SideOf(placement, *body));
 }
 
 // One press on the merged picture. `visit(index, fn)` gives the camera of that index (0 is the one drawn at the left, 1 the one at the right).
@@ -201,7 +215,9 @@ inline std::wstring ProductLiveAfAreaJoinedNote(const ProductLiveAfAreaJoinedCam
 inline std::optional<WpdAgentV3AfRect> ProductLiveAfAreaJoinedRect(const ProductLiveAfAreaJoinedShown& shown, std::size_t index,
     const WpdAgentV3AfAreaCamera& row) {
     if (!row.reported || row.frame_width < 1 || row.frame_height < 1) return std::nullopt;
-    const auto rect = LiveCompositeRectOfJpegRect(shown.geometry, index == 0 ? LiveCompositeSide::First : LiveCompositeSide::Second,
+    // `index` is the row of the camera (the order of hello); its side comes from the placement of the picture.
+    const std::size_t side = ProductLiveAfAreaJoinedSideIndex(shown.geometry.placement, row.alias, index);
+    const auto rect = LiveCompositeRectOfJpegRect(shown.geometry, side == 0 ? LiveCompositeSide::First : LiveCompositeSide::Second,
         row.reported->x, row.reported->y, row.reported->width, row.reported->height, row.frame_width, row.frame_height);
     if (!rect || rect->x + rect->width > shown.width || rect->y + rect->height > shown.height) return std::nullopt;
     return WpdAgentV3AfRect{rect->x, rect->y, rect->width, rect->height};
@@ -257,13 +273,15 @@ inline WpdAgentV3AfAreaJoinedAnswer BuildProductLiveAfAreaJoinedAnswer(const std
         WpdAgentV3AfAreaJoinedCamera camera;
         camera.alias = row.alias;
         if (shown) camera.reported = ProductLiveAfAreaJoinedRect(*shown, index, row);
+        // The record of the last press is kept by side (0 the left): the camera's own part of it is the one of the side it stands on.
+        const std::size_t side = shown ? ProductLiveAfAreaJoinedSideIndex(shown->geometry.placement, row.alias, index) : index;
         greens.push_back(camera.reported);
         // A mark only goes with an outline that is shown: both come from the same header.
         if (camera.reported && index < focus_marks.size()) camera.focus_mark = focus_marks[index];
         camera.line = row.line;
         // The sentence of the press about this camera (it is not in the camera's own row): shown for as long as the red outline would be.
-        if (note_shown && !record.moved && index < record.cameras.size()) {
-            const auto note = ProductLiveAfAreaSentence(ProductLiveAfAreaJoinedNote(record.cameras[index], index));
+        if (note_shown && !record.moved && side < record.cameras.size()) {
+            const auto note = ProductLiveAfAreaSentence(ProductLiveAfAreaJoinedNote(record.cameras[side], side));
             if (!note.empty()) camera.line = note;
         }
         camera.reason = row.click_allowed ? std::string{} : row.click_reason;
@@ -315,8 +333,8 @@ ProductLiveAfAreaPress ReserveProductLiveAfAreaJoined(Stage2& stage2, const std:
     if (!shown) return ProductLiveAfAreaPress::Refused;
     const auto now = ProductLiveFocusTurn::Clock::now();
     ProductLiveAfAreaJoinedRecord next;
-    const auto press = ReserveProductLiveAfAreaJoinedCore(ProductLiveAfAreaJoinedVisitor(stage2, aliases), *shown, click, owns_writer_lease,
-        now, next);
+    const auto press = ReserveProductLiveAfAreaJoinedCore(ProductLiveAfAreaJoinedVisitor(stage2, aliases, shown->geometry.placement), *shown,
+        click, owns_writer_lease, now, next);
     if (press != ProductLiveAfAreaPress::Refused) {
         std::lock_guard lock(state.mutex);
         state.record = next;

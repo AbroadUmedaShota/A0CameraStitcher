@@ -1725,10 +1725,12 @@ internal static class WpdCompositeStageContracts
 
         // The lease is let go in three places, and each is named: the constructor's failure path, the SDK Agent's own close steps
         // (there is none on the WPD route) and the end of the closing.
+        // The release at the end of the closing is one of the closing's clean-up steps (#465): the step holds nothing else, and the
+        // closing is marked complete right after it.
         Check.Equal(3, Count(window, "_sessionLease?.Dispose()"));
         Check.Equal(1, Regex.Matches(window, @"_liveViewFramePump\.Dispose\(\);\s*_sessionLease\?\.Dispose\(\);\s*throw;").Count);
         Check.Equal(1, Regex.Matches(window, @"ReleaseExclusiveLease: \(\) => _sessionLease\?\.Dispose\(\),").Count);
-        var finalRelease = Regex.Matches(window, @"_sessionLease\?\.Dispose\(\);\s*_shutdownComplete = true;");
+        var finalRelease = Regex.Matches(window, @"_sessionLease\?\.Dispose\(\);\s*return Task\.CompletedTask;\s*\}\);\s*_shutdownComplete = true;");
         Check.Equal(1, finalRelease.Count);
 
         // In the closing itself, the window waits for the Agent to end (and goes no further when it is not confirmed) before the
@@ -1740,7 +1742,7 @@ internal static class WpdCompositeStageContracts
         var guard = Regex.Matches(closing, @"if \(!await ShutdownWpdLiveStageAsync\(\)\)\s*\{\s*return;\s*\}");
         Check.Equal(1, guard.Count);
         Check.Equal(1, Count(window, "await ShutdownWpdLiveStageAsync()"));
-        var finalAt = closingAt + Regex.Match(closing, @"_sessionLease\?\.Dispose\(\);\s*_shutdownComplete = true;").Index;
+        var finalAt = closingAt + Regex.Match(closing, @"_sessionLease\?\.Dispose\(\);\s*return Task\.CompletedTask;\s*\}\);\s*_shutdownComplete = true;").Index;
         Check.True(closingAt + guard[0].Index < finalAt, "the Agent is ended before the lease at the end of the closing is let go");
         Check.Equal(finalRelease[0].Index, finalAt);
         Check.True(
