@@ -169,6 +169,8 @@ struct LiveRuntimeSetup {
     // Which camera stands on each side (empty: the order of today, camera A on the left), copied into the runtime's configuration. Only the names
     // of the cameras in the lines of the log are read from it; the machine of the position above (`placement`) is a different thing.
     std::optional<a0::m2::experimental::RigPlacement> rig_placement;
+    // The condition given is one made in memory for a placement that is not the condition's own (#463). False: the condition as it was read.
+    bool provisional{false};
 };
 // The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
 // a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
@@ -178,6 +180,10 @@ struct LiveRuntimeSetup {
     if(setup.design)config.design=*setup.design;
     config.base_pose=loaded.condition.base_pose;
     config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
+    // #471: a revision that keeps a position set by hand. A host that draws a placement that is not the condition's own gives a condition made
+    // in memory for it, and says so (`provisional`): that one is nobody's kept position.
+    config.position_kept_by_hand=!setup.provisional &&
+        loaded.condition.revision.change.kind==a0::m2::experimental::FixedCompositeRevisionKind::manual_adjustment;
     config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
     config.turns=setup.turns;

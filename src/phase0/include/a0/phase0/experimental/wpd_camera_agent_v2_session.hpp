@@ -911,6 +911,8 @@ private:
         setup.turns=condition_->turns;
         // The cameras on each side, for the names in the line of the live position (camera A on the left writes the line of today).
         setup.rig_placement=condition_->rig.placement;
+        // A condition made in memory for a placement that is not the condition's own is nobody's kept position (#471).
+        setup.provisional=condition_->rig.provisional;
         std::optional<std::uint64_t> serial_before;
         if(placement_carry_){
             setup.placement=placement_carry_;

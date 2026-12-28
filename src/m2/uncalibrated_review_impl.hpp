@@ -201,6 +201,9 @@ CaptureRegistrationRequest RegisteredCaptureRequestOf(const StillReviewRequest& 
     // The photo correction's lower limit, when the condition carries it (no value in code: without it the position is never corrected).
     if(c.registration.photo_correction)q.photo_correction_minimum_difference_px=c.registration.photo_correction->minimum_seam_difference_px;
     q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
+    // #471: the revision in force keeps a position that a person set (kind manual-adjustment), and the capture is made with that condition
+    // itself (a condition made in memory for another placement is not the one a person kept).
+    q.condition_position_kept_by_hand=c.revision.change.kind==FixedCompositeRevisionKind::manual_adjustment && !(r.placement && r.placement->provisional);
     return q;
 }
 }

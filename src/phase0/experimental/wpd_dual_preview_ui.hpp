@@ -265,6 +265,8 @@ void PrepareLiveRuntime(){
         setup.mount=drawing.mount;
         setup.turns=drawing.arrangement.turns;
         setup.rig_placement=drawing.arrangement.placement;
+        // A condition made in memory for a placement that is not the condition's own is nobody's kept position (#471), as in the Agent's session.
+        setup.provisional=window_rig && window_rig->Provisional();
         setup.placement=live_placement_carry;
         setup.hand_check=CountedHandChecker(live_hand_check_override?live_hand_check_override:MakeWindowHandChecker(loaded));
         setup.mapping_check=live_mapping_check_override?live_mapping_check_override:MakeWindowMappingChecker(loaded);

@@ -283,6 +283,9 @@ struct LivePlacementView {
     // capture was taken and the condition did not change (#453). It says nothing about where P came from: the reader that advises a new
     // estimate also asks for source != manual.
     bool result_closed{false};
+    // The condition's own position was kept by a person as the calibration (#471, BeginSession): no estimate is asked for when a session
+    // begins or the condition changes, and the sentence of the condition's position says so.
+    bool condition_kept_by_hand{false};
 };
 
 // The pose and the surface of a mapping as `key=value` fields for a log line (ASCII, the classic locale, 17 significant digits, no negative
@@ -414,11 +417,17 @@ public:
     //    dropped as when it could not be drawn (DrawFailed): P stays, and the view says that the JPEG of that capture was made with a position
     //    the live C does not draw.
     // `live_enabled` is false when the condition has no registration.live: nothing is ever estimated, and P can still be set by a shot or by hand.
+    // `kept_by_hand` (#471): the condition's own position is one that a person kept as the calibration (the revision in force is of kind
+    // manual-adjustment). P is the condition's position as for any condition, but no estimate is asked for by the start of a session or by the
+    // change of the condition: the position that a person kept is not moved until a person asks (the button, which works as before, or a hand
+    // step). The same holds for a hand-set P of the condition before: it is dropped with its condition as before.
     // Throws std::invalid_argument for an empty sha or a base pose that is not finite.
-    void BeginSession(const std::string& condition_sha256,const a0::m2::experimental::content_registration::PoseParameters& base_pose,bool live_enabled){
+    void BeginSession(const std::string& condition_sha256,const a0::m2::experimental::content_registration::PoseParameters& base_pose,bool live_enabled,
+        bool kept_by_hand=false){
         if(condition_sha256.empty())throw std::invalid_argument("live placement: no condition");
         RequireFinite(base_pose);
         live_enabled_=live_enabled;
+        kept_by_hand_=kept_by_hand;
         capturing_=false;   // a session begins after the capture it follows (or after one that did not end with a JPEG)
         if(!configured_ || sha_!=condition_sha256){
             const bool first=!configured_;
@@ -426,7 +435,7 @@ public:
             configured_=true;sha_=condition_sha256;base_=base_pose;
             ResetPlacement();
             hand_discarded_by_condition_=hand_dropped;
-            if(live_enabled_)Ask(first?LiveEstimateAsk::start:LiveEstimateAsk::condition_changed);
+            if(live_enabled_ && !kept_by_hand_)Ask(first?LiveEstimateAsk::start:LiveEstimateAsk::condition_changed);
             return;
         }
         // The same condition: the worker of the session before is gone, so a job that was running did not finish and is asked for again.
@@ -839,6 +848,7 @@ public:
         view.beyond_envelope=beyond_envelope_;view.exceeded_components=exceeded_;
         view.outcome=outcome_;view.outcome_ask=outcome_ask_;view.last_failure=failure_;view.capture=capture_;
         view.live_enabled=live_enabled_;view.counters=counters_;
+        view.condition_kept_by_hand=kept_by_hand_;
         view.base_source=base_source_;view.hand_base=hand_base_;
         if(source_==LivePlacementSource::manual)view.hand_entered=hand_total_;
         if(HandWaits())view.hand_wanted=pending_->total;
@@ -912,6 +922,7 @@ private:
     }
 
     bool configured_{false},live_enabled_{false},capturing_{false};
+    bool kept_by_hand_{false};   // #471: the condition's own position was kept by a person (BeginSession)
     std::string sha_;
     Pose base_;
     a0::m2::experimental::RegisteredMapping placement_;

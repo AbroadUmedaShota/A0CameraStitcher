@@ -704,6 +704,11 @@ struct CaptureRegistrationRequest {
     // #437: the caller's live view takes a position corrected from the photos (StillReviewRequest::FixedCompositeRegistration has the rule for
     // setting it). False: the lower limit above is not handed to the decision (row 2) and the record carries none (PhotoCorrectionLowerLimitOf).
     bool live_takes_photo_correction{false};
+    // #471: the condition's own position was kept by a person (the revision in force is of kind manual-adjustment and the capture is made
+    // with it as it is, not with a condition made for another placement). A capture that is given that very position is then made with it:
+    // the lower limit is not handed to the decision (row 2), as when the condition carries none. A position that came from an estimate (the
+    // button of the live view) or from a hand step of the live view is not the condition's own, and is treated as before.
+    bool condition_position_kept_by_hand{false};
 };
 // How long the stages took, from remaining_ms (empty without it). For the log only: never in the report.
 struct CaptureStageMilliseconds {
@@ -781,7 +786,8 @@ struct GateSettings {
     const RegistrationLines& lines);
 // The lower limit the photo correction is given: the request's own when its caller's live view takes a corrected position, otherwise none (the
 // capture is then made as one whose condition carries no limit: row 2, no limit in the record). The only place that reads
-// live_takes_photo_correction: the decision's input and the record both take the limit from here.
+// live_takes_photo_correction: the decision's input and the record both take the limit from here. None either for a capture that is given
+// the condition's own position when a person kept that position (#471, condition_position_kept_by_hand).
 [[nodiscard]] std::optional<double> PhotoCorrectionLowerLimitOf(const CaptureRegistrationRequest& request);
 // The decision's input of a capture whose seam gate on the composite made first was measured: the position given for the request's own
 // condition, the condition's lower limit, the estimate, its candidate (level.estimate_hit), the range, the seam difference of the check, the

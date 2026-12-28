@@ -659,6 +659,10 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed, bool ph
         return text + "）" + hint;
     }
     if (view.source == LivePlacementSource::after_capture) return "Cは撮影の後の位置で描いています" + hint;
+    // #471: the condition's own position is one that a person kept as the calibration. It is not moved until a person asks.
+    if (view.condition_kept_by_hand)
+        return std::string("Cは手で合わせて校正に入れた位置で描いています") +
+            (view.live_enabled ? "。自動では動かしません。映像から合わせ直す時は［自動調整］を押してください" : "");
     return "Cは条件の位置で描いています" + hint;
 }
 }
@@ -669,7 +673,7 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed, bool ph
     // A condition that changed after a hand step: the hand-set position is gone and, when the condition has a live estimate, one estimate is asked
     // for (said in front of the rest).
     if (view.hand_discarded_by_condition)
-        text = std::string("固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。") + (view.live_enabled ? "自動調整を 1 回行います。" : "") + text;
+        text = std::string("固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。") + (view.live_enabled && !view.condition_kept_by_hand ? "自動調整を 1 回行います。" : "") + text;
     return text;
 }
 // The state sentence only when something happened to P that the person is told (#437): a pair capture holds it, a position corrected from the photos or a
