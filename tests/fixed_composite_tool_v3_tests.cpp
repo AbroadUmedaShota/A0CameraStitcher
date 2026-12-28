@@ -820,6 +820,59 @@ void HandRevision(){
         }
     }
 
+    // A position with a paper surface: a record has no surface, so its base pose is the pose that draws the same at the seam's middle on
+    // the table plane. A level paper goes into the translation whole; a slope leaves a difference along the seam, which is returned.
+    {
+        namespace d=m2::hand_revision_detail;
+        const auto& parameters=parent->profile.parameters;
+        const d::cr::PoseModel model(parameters.camera_b);
+        const auto centre_a=d::cr::PoseModel(parameters.camera_a).Centre({});
+        const auto origin=d::cr::SurfaceOriginMm(parameters.raster,parent->condition.seam.column);
+        const auto frame=d::cr::FrameOfRaster(parameters.raster);
+        const double column=parent->condition.seam.column,middle=(parameters.raster.height_pixels-1)/2.0;
+        const auto drawn_at=[&](const m2::RegisteredMapping& m){
+            return m2::hand_detail::Moved(d::cr::RegisteredHomography(model,centre_a,origin,m.pose,m.surface),frame,column,middle);
+        };
+        const auto apart=[](render::Point a,render::Point b){return std::hypot(a.x-b.x,a.y-b.y);};
+        const auto along_seam=[&](const m2::RegisteredMapping& a,const m2::RegisteredMapping& b){
+            return m2::SeamDifferencePx(model,centre_a,origin,frame,a,b,parent->condition.seam.column,parameters.raster.height_pixels);
+        };
+        CHECK(out.pose.tx_mm==pose.tx_mm && out.pose.ty_mm==pose.ty_mm && out.seam_difference_px==0);   // without a surface: the pose given
+
+        auto level=request_of(pose);level.surface.h0_mm=3.0;
+        const m2::RegisteredMapping seen{pose,level.surface,std::nullopt};
+        const auto kept=m2::MakeHandRevision(level,kHash);
+        Check(kept.refusal==m2::HandRevisionRefusal::none && kept.condition.has_value(),
+            ("hand revision with a level paper: "+std::string(m2::HandRevisionRefusalWord(kept.refusal))+" "+kept.what).c_str());
+        if(kept.condition){
+            const auto& b=kept.condition->base_pose;
+            const m2::RegisteredMapping fixed{b,{},std::nullopt};
+            CHECK(b.tx_mm==kept.pose.tx_mm && b.ty_mm==kept.pose.ty_mm);
+            CHECK(b.rz_deg==pose.rz_deg && b.rx_deg==pose.rx_deg && b.ry_deg==pose.ry_deg && b.tz_percent==pose.tz_percent);
+            CHECK(apart(drawn_at(seen),drawn_at(fixed))<1e-6);                                          // the same at the seam's middle
+            CHECK(apart(drawn_at(seen),drawn_at(m2::RegisteredMapping{pose,{},std::nullopt}))>0.5);     // the pose alone is not what was seen
+            CHECK(kept.seam_difference_px==along_seam(seen,fixed) && kept.seam_difference_px<0.5);      // a level paper is a translation
+            // What the record says was entered is measured to the kept pose.
+            const auto at=d::RelativeDisplacement(model,frame,parent->condition.base_pose,b,column,middle);
+            CHECK(kept.condition->revision.change.entered && kept.condition->revision.change.entered->seam_dx_px==at.x &&
+                kept.condition->revision.change.entered->seam_dy_px==at.y);
+        }
+        auto sloped=level;sloped.surface.slope_y=0.2;   // steep, because this test's raster is short along the seam
+        const auto tilted=m2::MakeHandRevision(sloped,kHash);
+        Check(tilted.refusal==m2::HandRevisionRefusal::none && tilted.condition.has_value(),
+            ("hand revision with a sloped paper: "+std::string(m2::HandRevisionRefusalWord(tilted.refusal))+" "+tilted.what).c_str());
+        if(tilted.condition){
+            const m2::RegisteredMapping seen_sloped{pose,sloped.surface,std::nullopt},fixed{tilted.condition->base_pose,{},std::nullopt};
+            CHECK(apart(drawn_at(seen_sloped),drawn_at(fixed))<1e-6);
+            CHECK(tilted.seam_difference_px==along_seam(seen_sloped,fixed) && tilted.seam_difference_px>kept.seam_difference_px+0.05);   // a slope is not a pose
+        }
+        auto not_a_height=level;not_a_height.surface.h0_mm=std::nan("");
+        CHECK(m2::MakeHandRevision(not_a_height,kHash).refusal==m2::HandRevisionRefusal::pose_not_finite);
+        // The base pose with a paper over it is a position to keep (the paper's height moves the picture), not "nothing to keep".
+        auto base_raised=request_of(parent->condition.base_pose);base_raised.surface.h0_mm=3.0;
+        CHECK(m2::MakeHandRevision(base_raised,kHash).refusal==m2::HandRevisionRefusal::none);
+    }
+
     // A parent with a placement (condition v4): the record keeps it.
     {
         auto placed=*parent;

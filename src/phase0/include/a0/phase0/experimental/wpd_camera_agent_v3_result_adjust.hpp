@@ -200,9 +200,12 @@ enum class KeepFailure { outside_range, not_covered, same_position, unreadable, 
     return "この並び・向きではまだ校正していないため、この位置は校正に入れられません。先に「設置・校正」で 1 回校正してください";
 }
 
-// The composite was made with a height or a slope of the paper that the photos gave: the keep takes the position only.
+// The composite was made with a slope of the paper that the live view or the photos gave. The keep puts the paper's height into the position
+// and cannot put the slope into it: said when the kept position is farther than this from the drawn one somewhere along the seam (half of
+// the smallest step of the arrows).
+inline constexpr double kKeptDifferenceSaidPx = 0.5;
 [[nodiscard]] inline std::string KeepPositionOnlyText() {
-    return "この合成は、写真から用紙の高さと傾きも合わせています。校正に入るのは位置だけなので、次の撮影では少し違って見えることがあります";
+    return "この合成は、用紙の傾きも合わせて作っています。傾きの分は校正に入らないため、つなぎ目の上や下の端は、次の撮影で少し違って見えることがあります";
 }
 
 // The amount entered so far on the result screen: the sum of the steps taken from the position that the capture's own composite was made

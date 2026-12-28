@@ -196,6 +196,7 @@ struct ReadPlaces {
         make.parent = &*in_force;
         make.profile_bytes = profile_text;
         make.pose = request.pose;
+        make.surface = request.surface;
         make.threads = request.threads;
         make.created = created;
         const auto made = m2e::MakeHandRevision(make, hash);
@@ -203,6 +204,7 @@ struct ReadPlaces {
         out.seam_dy_px = made.entered.seam_dy_px;
         out.rotation_deg = made.entered.rotation_deg;
         out.maximum_seam_displacement_px = made.maximum_seam_displacement_px;
+        out.seen_difference_px = made.seam_difference_px;
         switch (made.refusal) {
         case m2e::HandRevisionRefusal::none: break;
         case m2e::HandRevisionRefusal::nothing_to_keep: out.end = WpdAgentHandKeepEnd::nothing_to_keep; return out;

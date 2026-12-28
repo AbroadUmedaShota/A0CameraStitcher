@@ -3711,7 +3711,7 @@ private:
         // ---- The keeping of the position as the calibration (#471) ----
         std::optional<a0::m2::experimental::HandCounts> kept_delta;   // the Δ whose position the last keep placed (empty: none was kept)
         std::string kept_revision_sha256;                 // the revision that keep placed: the condition this result goes by from then on
-        bool kept_position_only{false};                   // the kept position had a surface that the revision does not carry
+        bool kept_position_only{false};                   // the kept position differs along the seam from the one that was drawn (a slope of the paper)
         std::optional<result_adjust_text::KeepFailure> keep_failure;   // the last keep that placed nothing, until the next press is taken
         // A condition known to be in force although the live session does not draw with it yet: the one the calibration read when it
         // composed this result, or the revision a keep of this result placed. It holds while the live session still says what it said then
@@ -3723,7 +3723,6 @@ private:
         std::future<WpdAgentHandKeepOutcome> worker;
         std::string run_id;
         a0::m2::experimental::HandCounts delta;
-        bool position_only{false};
     };
     struct ResultStepCheck {
         std::future<LiveHandCheck> worker;
@@ -4053,8 +4052,10 @@ private:
         return std::nullopt;
     }
 
-    // The keep of the position on the screen as the calibration (#471): the pose that the check of the last step gave (the one the preview
-    // draws and a remake composes with) becomes the base pose of the next revision of the result's condition. A worker asks the host for
+    // The keep of the position on the screen as the calibration (#471): the position that the check of the last step gave (the one the
+    // preview draws and a remake composes with: a pose and, when the capture's position had one, a paper surface) becomes the base pose of
+    // the next revision of the result's condition. The host turns a position with a surface into the pose that draws the same at the seam's
+    // middle (a record has no surface) and says how far the kept position is from the drawn one along the seam. A worker asks the host for
     // it (the read of the revision in force and of its profile, the cover check at the pose, the write through the calibration's entrance,
     // which asks again whether the parent is still in force); Tick takes its answer. Nothing of a camera is touched, and the result, its
     // versions and the amount entered stay as they are.
@@ -4071,6 +4072,7 @@ private:
         WpdAgentHandKeepRequest request;
         request.condition_sha256 = ResultConditionOf(adjust);
         request.pose = adjust.solved.pose;
+        request.surface = adjust.solved.surface;
         request.threads = ResultPreviewThreads();
         adjust.keep_failure.reset();
         adjust.step_refusal.reset();
@@ -4079,7 +4081,7 @@ private:
             keep_ = ResultKeep{std::async(std::launch::async, [keep = boundaries_.recalibration.keep_hand, request] {
                 try { return keep(request); }
                 catch (...) { return WpdAgentHandKeepOutcome{}; }
-            }), adjust.run_id, adjust.delta, !adjust.solved.surface.IsZero()};
+            }), adjust.run_id, adjust.delta};
             LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", "started"}});
         } catch (...) {
             keep_.reset();
@@ -4210,7 +4212,7 @@ private:
                 if (kept) {
                     adjust.kept_delta = ended.delta;
                     adjust.kept_revision_sha256 = outcome.revision_sha256;
-                    adjust.kept_position_only = ended.position_only;
+                    adjust.kept_position_only = outcome.seen_difference_px > result_adjust_text::kKeptDifferenceSaidPx;
                     adjust.keep_failure.reset();
                     VouchResultCondition(adjust, outcome.revision_sha256);
                 } else if (outcome.end == WpdAgentHandKeepEnd::condition_changed) {

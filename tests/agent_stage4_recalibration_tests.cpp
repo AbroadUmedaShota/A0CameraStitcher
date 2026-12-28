@@ -3591,6 +3591,39 @@ void TestKeepHandRevision() {
     const auto third = Active(folder);
     Check(third.has_value() && third->condition.revision.sequence == 3U && third->condition.revision.parent_sha256 == kept->file_sha256 &&
         third->condition.base_pose.tx_mm == second.pose.tx_mm, "keep: revision 3 follows revision 2");
+    if (!third) return;
+
+    // A position with a paper surface (an estimate fitted the paper's height): a record has no surface, so what is placed is the pose that
+    // draws the same at the seam on the table plane, not the pose that was given. A level paper leaves next to nothing along the seam.
+    auto raised = request_of(third->file_sha256, 0.75, 0.05);
+    raised.surface.h0_mm = 3.0;
+    out = product::KeepHandRevision(settings, ps::Hash(), raised, now);
+    Check(out.end == End::kept && out.sequence == 4U, "keep: a position with a paper surface is placed as the next revision");
+    const auto fourth = Active(folder);
+    Check(fourth.has_value() && fourth->condition.revision.sequence == 4U, "keep: revision 4 is in force");
+    if (!fourth) return;
+    {
+        namespace cr = m2e::content_registration;
+        const auto& parameters = fourth->profile.parameters;
+        const cr::PoseModel model(parameters.camera_b);
+        const auto centre_a = cr::PoseModel(parameters.camera_a).Centre({});
+        const auto origin = cr::SurfaceOriginMm(parameters.raster, fourth->condition.seam.column);
+        const auto frame = cr::FrameOfRaster(parameters.raster);
+        const m2e::RegisteredMapping seen{raised.pose, raised.surface, std::nullopt};
+        const m2e::RegisteredMapping placed{fourth->condition.base_pose, {}, std::nullopt};
+        const m2e::RegisteredMapping pose_alone{raised.pose, {}, std::nullopt};
+        const auto difference = [&](const m2e::RegisteredMapping& other) {
+            return m2e::SeamDifferencePx(model, centre_a, origin, frame, seen, other, fourth->condition.seam.column, parameters.raster.height_pixels);
+        };
+        const double kept_difference = difference(placed), dropped_difference = difference(pose_alone);
+        Check(kept_difference < 0.5, "keep: the revision in force draws what was seen along the seam (" + std::to_string(kept_difference) + " px)");
+        Check(dropped_difference > 4.0 * kept_difference && dropped_difference > 0.5,
+            "keep: the pose alone would not have been the position that was seen (" + std::to_string(dropped_difference) + " px)");
+        Check(out.seen_difference_px == kept_difference, "keep: the outcome says how far the kept position is from the one that was seen");
+        Check(fourth->condition.base_pose.rz_deg == raised.pose.rz_deg && fourth->condition.base_pose.rx_deg == raised.pose.rx_deg &&
+            fourth->condition.base_pose.ry_deg == raised.pose.ry_deg && fourth->condition.base_pose.tz_percent == raised.pose.tz_percent,
+            "keep: the rotation, the tilt and the height of the pose are the ones given");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

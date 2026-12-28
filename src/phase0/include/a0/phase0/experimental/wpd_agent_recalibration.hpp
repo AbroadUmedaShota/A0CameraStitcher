@@ -149,6 +149,7 @@ enum class WpdAgentHandKeepEnd {
 struct WpdAgentHandKeepRequest {
     std::string condition_sha256;                                        // WpdAgentRemakeBasis::condition_sha256 of the result
     a0::m2::experimental::content_registration::PoseParameters pose;     // the pose of the right picture that the preview drew
+    a0::m2::experimental::SurfacePlane surface{};                        // the paper surface that the preview drew with (all zero: none)
     unsigned threads{1};                                                 // of the cover check (1..256)
 };
 struct WpdAgentHandKeepOutcome {
@@ -161,6 +162,9 @@ struct WpdAgentHandKeepOutcome {
     double seam_dy_px{};
     double rotation_deg{};
     double maximum_seam_displacement_px{};
+    // How far the position that was kept is, along the seam, from the one that the preview drew (output px, SeamDifferencePx): 0 for a
+    // position without a paper surface; with one, what the slope of the paper leaves (the height goes into the kept pose).
+    double seen_difference_px{};
     // The write was begun: whatever `end` says, a revision may stand in the settings folder, and the caller reads the condition again.
     bool may_be_written{};
 };

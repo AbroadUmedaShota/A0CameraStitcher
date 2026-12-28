@@ -3965,9 +3965,10 @@ struct AdjustRig {
         const std::lock_guard lock(mutex);
         return keeps;
     }
-    void AnswerKeep(WpdAgentHandKeepEnd end, std::string revision_sha256 = {}, bool may_be_written = false) {
+    void AnswerKeep(WpdAgentHandKeepEnd end, std::string revision_sha256 = {}, bool may_be_written = false, double seen_difference_px = 0) {
         const std::lock_guard lock(mutex);
         keep_answer = {};
+        keep_answer.seen_difference_px = seen_difference_px;
         keep_answer.end = end;
         keep_answer.sequence = end == WpdAgentHandKeepEnd::kept ? 2U : 0U;
         keep_answer.revision_sha256 = std::move(revision_sha256);
@@ -4260,6 +4261,7 @@ void ResultKeepMakesThePositionTheCalibration() {
     Require(keeps.size() == 1U, "the host is asked once for one keep", "");
     Check(keeps[0].condition_sha256 == rig.condition.sha256 && keeps[0].threads >= 1U && keeps[0].threads <= 256U,
         "the host is asked on the condition that the composite was made with");
+    Check(keeps[0].surface.IsZero() && !HasRow(answer, say::KeepPositionOnlyText()), "a position on the table plane is given with no paper surface");
     Check(HasRow(answer, say::KeptText()) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true, false} && answer.revision == 1U &&
         rig.Logged("stage=keep outcome=kept"), "the screen says that the position was kept; the result and the amount stay");
 
@@ -4304,6 +4306,46 @@ void ResultKeepMakesThePositionTheCalibration() {
     answer = rig.Settle();
     Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{},
         "a keep that found another calibration in force ends the adjustment of this result");
+}
+
+// #471: a result whose position has a paper surface (an estimate fitted the paper's height). The host is given the surface with the pose:
+// it is the host that turns the two into the pose of the record. The row about the paper's slope is said only when the host says that the
+// kept position is away from the drawn one along the seam.
+void ResultKeepGivesThePaperSurface() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    AdjustRig rig(true, true, false, true);
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.mapping.surface.h0_mm = 1.25;
+    given.source = m2::ConfirmedPositionSource::auto_button;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step), "with a paper surface: a step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::kept, std::string(64, 'c'));
+    Check(!rig.Adjust(Action::Keep), "with a paper surface: a keep is taken");
+    auto answer = rig.Settle();
+    auto keeps = rig.Keeps();
+    Require(keeps.size() == 1U, "with a paper surface: the host is asked once", "");
+    Check(keeps[0].surface.h0_mm == 1.25 && keeps[0].surface.slope_x == 0.0 && keeps[0].surface.slope_y == 0.0,
+        "the host is given the paper surface of the position that was drawn, with its pose");
+    Check(HasRow(answer, say::KeptText()) && !HasRow(answer, say::KeepPositionOnlyText()),
+        "a kept position that is the drawn one along the seam is said as kept, and nothing more");
+
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "with a paper surface: a further step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::kept, std::string(64, 'd'), false, say::kKeptDifferenceSaidPx + 0.25);
+    Check(!rig.Adjust(Action::Keep), "with a paper surface: the second keep is taken");
+    answer = rig.Settle();
+    keeps = rig.Keeps();
+    Require(keeps.size() == 2U, "with a paper surface: the host is asked for the second keep", "");
+    Check(keeps[1].surface.h0_mm == 1.25, "the second keep is given the paper surface as well");
+    Check(HasRow(answer, say::KeptText()) && HasRow(answer, say::KeepPositionOnlyText()),
+        "a kept position that is away from the drawn one along the seam says that the paper's slope is not kept");
 }
 
 // #471: after a keep the adjustment follows the condition that the live session reads at its next start: the kept revision goes on, any
@@ -8412,6 +8454,7 @@ int main() {
         ResultRemakeHoldsOnlyWhatItMust();
         ResultRemakeRefusesAnotherCondition();
         ResultKeepMakesThePositionTheCalibration();
+        ResultKeepGivesThePaperSurface();
         ResultKeepFollowsTheConditionThatIsDrawn();
         CalibrationResultIsOfferedForTheHandAdjustment();
         NextCaptureReplacesTheHandAdjustment();
