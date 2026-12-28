@@ -36,7 +36,8 @@
   ],
   "sizes": [
     "fine",
-    "coarse"
+    "coarse",
+    "pixel"
   ],
   "presses": [
     "StartLive",
@@ -3536,7 +3537,7 @@
     ]
   },
   "resultAdjust": {
-    "note": "the optional operation resultAdjust and the optional press AdjustResult, the hand adjustment of the result screen (#445): the operation tells whether the adjustment is offered for the result on the screen, what the Agent is doing and which of the three buttons (a step, back to no hand amount, make the composite again) may be pressed; the press has the actions step, reset and remake. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A result made again from the saved photos has a revision (2 or more) as the last field of the result and a row of the kind revision; version 1 and a result without a composite have neither. Sentences are placeholders: the Agent makes the real ones.",
+    "note": "the optional operation resultAdjust and the optional press AdjustResult, the hand adjustment of the result screen (#445): the operation tells whether the adjustment is offered for the result on the screen, what the Agent is doing and which of the four buttons (a step, back to no hand amount, make the composite again, keep the position as the calibration, #471) may be pressed; the press has the actions step, reset, remake and keep. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A result made again from the saved photos has a revision (2 or more) as the last field of the result and a row of the kind revision; version 1 and a result without a composite have neither. Sentences are placeholders: the Agent makes the real ones.",
     "operation": "resultAdjust",
     "resultCode": "ResultAdjust",
     "press": "AdjustResult",
@@ -3560,7 +3561,7 @@
         "request": "result-adjust.request.json",
         "response": "result-adjust-idle.response.json",
         "resultCode": "ResultAdjust",
-        "note": "offered, an amount entered, all three buttons allowed"
+        "note": "offered, an amount entered; a step, the reset and the remake are allowed, the keep is not"
       },
       {
         "id": "result-adjust-state-checking",
@@ -3633,6 +3634,16 @@
         "note": "version 2 is on the screen: the amount entered is the one it was made with, so the remake is not allowed and a step and the reset are"
       },
       {
+        "id": "result-adjust-state-keep-offered",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-keep-offered.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "the position can be kept as the calibration: all four buttons are allowed and the second row names the button"
+      },
+      {
         "id": "result-adjust-unsupported",
         "operation": "resultAdjust",
         "kind": "refuse",
@@ -3681,6 +3692,16 @@
         "response": "result-adjust-press-remake.response.json",
         "resultCode": "PressAccepted",
         "note": "make the composite again from the saved photos: no direction and no size"
+      },
+      {
+        "id": "result-adjust-press-keep",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-keep.request.json",
+        "response": "result-adjust-press-keep.response.json",
+        "resultCode": "PressAccepted",
+        "note": "keep the position as the calibration: no direction and no size"
       },
       {
         "id": "result-adjust-press-step-corner",
@@ -3743,7 +3764,7 @@
         "request": "result-adjust-refuse-unknown-action.request.json",
         "response": "result-adjust-refuse-unknown-action.response.json",
         "resultCode": "UnknownPress",
-        "note": "an action that is not step, reset or remake is an unknown press"
+        "note": "an action that is not step, reset, remake or keep is an unknown press"
       },
       {
         "id": "result-adjust-refuse-unexpected-field-missing-action",

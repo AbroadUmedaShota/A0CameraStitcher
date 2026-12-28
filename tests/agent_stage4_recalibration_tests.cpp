@@ -44,6 +44,7 @@
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/recalibration_job.hpp"
 #include "a0/phase0/experimental/recalibration_mark_reader.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
@@ -1714,7 +1715,7 @@ m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3
     position.serial = 7;
     position.condition_sha256 = loaded.file_sha256;
     position.base_source = m2e::ConfirmedPositionSource::fixed_condition;
-    position.manual_entered = m2e::HandCounts{1, 0, 0};
+    position.manual_entered = m2e::HandCounts{4, 0, 0};
     return position;
 }
 
@@ -3519,6 +3520,112 @@ void TestEntranceLimitsAgreeWithReaders() {
     Check(Throws([&] { (void)rs::PublishRecalibrationMarkExclusive(settings, other, fill(kMaximumRecalibrationMarkBytes + 1)); }), "one byte more is refused");
 }
 
+// #471: the keep of a position set by hand, as the product's boundary runs it (KeepHandRevision): it reads the revision in force and its
+// profile from the settings folder, makes the next revision with the pose as its base pose and places it through the one write of a
+// revision. What it refuses writes nothing; what it places is read by the reader of the Agent's capture and of the window.
+void TestKeepHandRevision() {
+    namespace product = a0::phase0::experimental::wpd_agent_product_recalibration_detail;
+    using End = WpdAgentHandKeepEnd;
+    Sandbox sandbox;
+    const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+    (void)rs::EnsureRootFolders(records);
+    const auto folder = MakeSettingsIn(sandbox.Settings(), false);
+    const auto settings = rs::TrustedSettingsRoot::ForSameKnownFolder(records);
+    const auto parent = Active(folder);
+    Check(parent.has_value(), "keep: the settings folder has its first revision");
+    if (!parent) return;
+    const auto now = std::chrono::system_clock::now();
+    const auto request_of = [&](const std::string& condition, double tx_mm, double rz_deg) {
+        WpdAgentHandKeepRequest request;
+        request.condition_sha256 = condition;
+        request.pose = parent->condition.base_pose;
+        request.pose.tx_mm += tx_mm;
+        request.pose.rz_deg += rz_deg;
+        request.threads = 2;
+        return request;
+    };
+    const auto before = Snapshot(folder);
+
+    // What is refused writes nothing.
+    auto out = product::KeepHandRevision(settings, ps::Hash(), request_of(parent->file_sha256, 0, 0), now);
+    Check(out.end == End::nothing_to_keep && !out.may_be_written, "keep: the pose of the revision in force is nothing to keep");
+    out = product::KeepHandRevision(settings, ps::Hash(), request_of(std::string(64, 'e'), 0.25, 0), now);
+    Check(out.end == End::condition_changed && !out.may_be_written, "keep: a result of another revision than the one in force is refused");
+    out = product::KeepHandRevision(settings, ps::Hash(), request_of(std::string(), 0.25, 0), now);
+    Check(out.end == End::condition_changed && !out.may_be_written, "keep: a result that names no revision is refused");
+    out = product::KeepHandRevision(settings, ps::Hash(), request_of(parent->file_sha256, 100, 0), now);   // the pose range of these settings is 5 mm
+    Check(out.end == End::outside_range && !out.may_be_written, "keep: a pose outside the pose range is refused");
+    Check(Snapshot(folder) == before, "keep: nothing that was refused changed the settings folder");
+
+    // A small move is placed as revision 2.
+    const auto moved = request_of(parent->file_sha256, 0.25, 0.05);
+    out = product::KeepHandRevision(settings, ps::Hash(), moved, now);
+    Check(out.end == End::kept && out.sequence == 2U && out.may_be_written && !out.revision_sha256.empty(), "keep: a small move is placed as the next revision");
+    if (out.end != End::kept) return;
+    const auto kept = ReadConditionV3InForce(folder, ps::Hash());
+    Check(kept.has_value() && kept->file_sha256 == out.revision_sha256 && kept->condition.revision.sequence == 2U,
+        "keep: the reader of the capture and of the window reads the revision that was placed");
+    if (!kept) return;
+    const auto& made = kept->condition;
+    Check(made.revision.change.kind == m2e::FixedCompositeRevisionKind::manual_adjustment && made.revision.parent_sha256 == parent->file_sha256,
+        "keep: it is a hand adjustment of the revision that was in force");
+    Check(made.base_pose.tx_mm == moved.pose.tx_mm && made.base_pose.ty_mm == moved.pose.ty_mm && made.base_pose.rz_deg == moved.pose.rz_deg &&
+        made.base_pose.rx_deg == moved.pose.rx_deg && made.base_pose.ry_deg == moved.pose.ry_deg && made.base_pose.tz_percent == moved.pose.tz_percent,
+        "keep: the base pose read back is the pose that was kept, value for value");
+    Check(made.source.profile_file_sha256 == parent->condition.source.profile_file_sha256 && made.placement == parent->condition.placement,
+        "keep: the profile and the placement are the parent's");
+    Check(out.rotation_deg == moved.pose.rz_deg - parent->condition.base_pose.rz_deg && std::hypot(out.seam_dx_px, out.seam_dy_px) > 0.0,
+        "keep: the outcome says what was entered");
+    {
+        auto after = Snapshot(folder);
+        const auto name = std::string(m2e::kFixedCompositeRevisionFolderName) + "/" + m2e::FixedCompositeRevisionFileName(2);
+        Check(after.erase(name) == 1U && after == before, "keep: the one file that was added is the revision; nothing else changed");
+    }
+
+    // The result that was kept goes on from the revision that was placed; the one before is no longer in force.
+    out = product::KeepHandRevision(settings, ps::Hash(), request_of(parent->file_sha256, 0.5, 0), now);
+    Check(out.end == End::condition_changed && !out.may_be_written, "keep: the revision before is no longer the one in force");
+    const auto second = request_of(kept->file_sha256, 0.5, 0.05);
+    out = product::KeepHandRevision(settings, ps::Hash(), second, now);
+    Check(out.end == End::kept && out.sequence == 3U, "keep: a further move is placed on the revision that was kept");
+    const auto third = Active(folder);
+    Check(third.has_value() && third->condition.revision.sequence == 3U && third->condition.revision.parent_sha256 == kept->file_sha256 &&
+        third->condition.base_pose.tx_mm == second.pose.tx_mm, "keep: revision 3 follows revision 2");
+    if (!third) return;
+
+    // A position with a paper surface (an estimate fitted the paper's height): a record has no surface, so what is placed is the pose that
+    // draws the same at the seam on the table plane, not the pose that was given. A level paper leaves next to nothing along the seam.
+    auto raised = request_of(third->file_sha256, 0.75, 0.05);
+    raised.surface.h0_mm = 3.0;
+    out = product::KeepHandRevision(settings, ps::Hash(), raised, now);
+    Check(out.end == End::kept && out.sequence == 4U, "keep: a position with a paper surface is placed as the next revision");
+    const auto fourth = Active(folder);
+    Check(fourth.has_value() && fourth->condition.revision.sequence == 4U, "keep: revision 4 is in force");
+    if (!fourth) return;
+    {
+        namespace cr = m2e::content_registration;
+        const auto& parameters = fourth->profile.parameters;
+        const cr::PoseModel model(parameters.camera_b);
+        const auto centre_a = cr::PoseModel(parameters.camera_a).Centre({});
+        const auto origin = cr::SurfaceOriginMm(parameters.raster, fourth->condition.seam.column);
+        const auto frame = cr::FrameOfRaster(parameters.raster);
+        const m2e::RegisteredMapping seen{raised.pose, raised.surface, std::nullopt};
+        const m2e::RegisteredMapping placed{fourth->condition.base_pose, {}, std::nullopt};
+        const m2e::RegisteredMapping pose_alone{raised.pose, {}, std::nullopt};
+        const auto difference = [&](const m2e::RegisteredMapping& other) {
+            return m2e::SeamDifferencePx(model, centre_a, origin, frame, seen, other, fourth->condition.seam.column, parameters.raster.height_pixels);
+        };
+        const double kept_difference = difference(placed), dropped_difference = difference(pose_alone);
+        Check(kept_difference < 0.5, "keep: the revision in force draws what was seen along the seam (" + std::to_string(kept_difference) + " px)");
+        Check(dropped_difference > 4.0 * kept_difference && dropped_difference > 0.5,
+            "keep: the pose alone would not have been the position that was seen (" + std::to_string(dropped_difference) + " px)");
+        Check(out.seen_difference_px == kept_difference, "keep: the outcome says how far the kept position is from the one that was seen");
+        Check(fourth->condition.base_pose.rz_deg == raised.pose.rz_deg && fourth->condition.base_pose.rx_deg == raised.pose.rx_deg &&
+            fourth->condition.base_pose.ry_deg == raised.pose.ry_deg && fourth->condition.base_pose.tz_percent == raised.pose.tz_percent,
+            "keep: the rotation, the tilt and the height of the pose are the ones given");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 int Run(const std::string& name, void (*test)()) {
     try {
@@ -3566,6 +3673,7 @@ int main(int argc, char* argv[]) {
     Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
     Run("TestShaImplementationsAgree", TestShaImplementationsAgree);
     Run("TestEntranceLimitsAgreeWithReaders", TestEntranceLimitsAgreeWithReaders);
+    Run("TestKeepHandRevision", TestKeepHandRevision);
     Run("RunRecalibrationRowsScenes", RunRecalibrationRowsScenes);
     std::vector<std::string> summary;
     std::vector<RecalibrationJobOutcome> outcomes;

@@ -115,6 +115,7 @@ static class LiveCompositeStatusTests
     {
         "fine" => LiveHandStepSize.Fine,
         "coarse" => LiveHandStepSize.Coarse,
+        "pixel" => LiveHandStepSize.Pixel,
         _ => throw new InvalidOperationException($"The sample has an unknown step size '{name}'."),
     };
 
@@ -524,7 +525,8 @@ static class LiveCompositeStatusTests
             }
         }
 
-        Check.Equal(1 * 6 * 2, made);
+        // One movable camera, six directions and the three sizes of the sample table (coarse, fine and the smallest, #471).
+        Check.Equal(1 * 6 * 3, made);
 
         foreach (var wrong in new[] { "CAM-A", "cam-b", "Cam-B", "CAM-C", "CAM-B ", string.Empty })
         {

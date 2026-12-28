@@ -169,6 +169,8 @@ struct LiveRuntimeSetup {
     // Which camera stands on each side (empty: the order of today, camera A on the left), copied into the runtime's configuration. Only the names
     // of the cameras in the lines of the log are read from it; the machine of the position above (`placement`) is a different thing.
     std::optional<a0::m2::experimental::RigPlacement> rig_placement;
+    // The condition given is one made in memory for a placement that is not the condition's own (#463). False: the condition as it was read.
+    bool provisional{false};
 };
 // The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
 // a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
@@ -178,6 +180,10 @@ struct LiveRuntimeSetup {
     if(setup.design)config.design=*setup.design;
     config.base_pose=loaded.condition.base_pose;
     config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
+    // #471: a revision that keeps a position set by hand. A host that draws a placement that is not the condition's own gives a condition made
+    // in memory for it, and says so (`provisional`): that one is nobody's kept position.
+    config.position_kept_by_hand=!setup.provisional &&
+        loaded.condition.revision.change.kind==a0::m2::experimental::FixedCompositeRevisionKind::manual_adjustment;
     config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
     config.turns=setup.turns;
@@ -262,7 +268,7 @@ public:
     ~LiveHandLane(){if(future.valid())future.wait();}
 
     // ---- State. The window's smokes and the capture's rows read and set these by their own names; nothing here is private. ----
-    bool fine=false;   // the step switch of the window: false is the coarse step
+    LiveHandStepSize step=LiveHandStepSize::coarse;   // the step switch of the window
     // What the last press or capture said that the state row keeps saying until something replaces it (UTF-8). A notice that the screen is not drawn
     // with the position yet goes once it is (notice_until_drawn); every notice goes when a session begins.
     std::string notice;
@@ -371,15 +377,15 @@ public:
     }
     // One press of a hand button. The check is never run here. RouteLiveHandPress says whether it starts a check now or waits with the others: it waits
     // while a check runs or a run waits, and while the position that a check was given is not on the screen yet (a press that came then used to be
-    // refused as "not drawn" and was lost). `fine_step`: the size of this press (empty: the step switch). `seen_serial`: the serial of the picture that
+    // refused as "not drawn" and was lost). `size`: the size of this press (empty: the step switch). `seen_serial`: the serial of the picture that
     // the person saw (empty: the host sees the screen itself and judges nothing).
-    LiveHandPressResult Press(LiveHandButton button,std::optional<bool> fine_step=std::nullopt,std::optional<std::uint64_t> seen_serial=std::nullopt){
+    LiveHandPressResult Press(LiveHandButton button,std::optional<LiveHandStepSize> size=std::nullopt,std::optional<std::uint64_t> seen_serial=std::nullopt){
         namespace m2x=a0::m2::experimental;
         const auto runtime=Runtime();
         if(!runtime){if(host_.log)host_.log("C ui_live_hand refused=no-session");return LiveHandPressResult::no_session;}
-        const bool fine_now=fine_step?*fine_step:fine;
+        const LiveHandStepSize size_now=size?*size:step;
         static constexpr const char* names[]{"left","right","up","down","turn-counter-clockwise","turn-clockwise"};
-        const auto delta=LiveHandCountsOf(button,fine_now);
+        const auto delta=LiveHandCountsOf(button,size_now);
         if(seen_serial){
             const auto serial_now=runtime->Status().placement.serial;
             const bool stale=*seen_serial<last_non_hand_serial,ahead=*seen_serial>serial_now;
@@ -387,7 +393,7 @@ public:
                 // Nothing is added and P's serial is not changed. A picture that is older than the last change of P that no hand step made says so; a
                 // serial that P has not reached is a mistake of the one who sent it, and says the same, with another code in the log.
                 std::ostringstream line;line.imbue(std::locale::classic());
-                line<<"C ui_live_hand button="<<names[static_cast<int>(button)]<<" step="<<(fine_now?"fine":"coarse")<<" refused="<<(stale?"seen-serial-stale":"seen-serial-ahead")
+                line<<"C ui_live_hand button="<<names[static_cast<int>(button)]<<" step="<<LiveHandStepSizeCode(size_now)<<" refused="<<(stale?"seen-serial-stale":"seen-serial-ahead")
                     <<" seen_serial="<<*seen_serial<<" last_non_hand_serial="<<last_non_hand_serial<<" serial="<<serial_now<<" quality_accepted=0";
                 Log(line.str());
                 SetNotice(LiveHandSeenSerialStaleText());
@@ -406,7 +412,7 @@ public:
         context.live_running=!Stopping() && !Closing();
         const auto route=RouteLiveHandPress(context);
         std::ostringstream line;line.imbue(std::locale::classic());
-        line<<"C ui_live_hand button="<<names[static_cast<int>(button)]<<" step="<<(fine_now?"fine":"coarse")<<" delta_seam_dx_counts="<<delta.seam_dx<<" delta_seam_dy_counts="<<delta.seam_dy
+        line<<"C ui_live_hand button="<<names[static_cast<int>(button)]<<" step="<<LiveHandStepSizeCode(size_now)<<" delta_seam_dx_counts="<<delta.seam_dx<<" delta_seam_dy_counts="<<delta.seam_dy
             <<" delta_rotation_counts="<<delta.rotation<<" check_running="<<(context.busy?1:0)<<" awaiting_draw="<<((context.hand_wanted || (!context.drawn && context.hand_undrawn))?1:0)
             <<" route="<<LiveHandPressRouteCode(route);
         if(route==LiveHandPressRoute::refuse_capturing){
@@ -435,6 +441,10 @@ public:
         SetNotice({});
         Start(runtime,delta);
         return LiveHandPressResult::started;
+    }
+    // The same for a caller that chooses between the fine step and the coarse one only.
+    LiveHandPressResult Press(LiveHandButton button,bool fine,std::optional<std::uint64_t> seen_serial=std::nullopt){
+        return Press(button,std::optional<LiveHandStepSize>(fine?LiveHandStepSize::fine:LiveHandStepSize::coarse),seen_serial);
     }
     // The sum of the presses that waited is checked as one run (or, when it is 0, not checked): one line for both, in the same shape.
     void LogQueueRun(unsigned presses,const a0::m2::experimental::HandCounts& sum){

@@ -358,6 +358,9 @@ struct WpdAgentRemakeBasis {
     // its hand base, a position corrected from the photos without its record).
     std::optional<WpdAgentResultRoot> root;
     std::string condition_sha256;                      // the condition of the capture's report: a remake needs the same one in force
+    // #471: the composite was made with the condition of a placement that has no calibration of its own (CompositePlacement::provisional).
+    // No revision of that condition stands in the settings folder, so a position cannot be kept on it.
+    bool provisional{false};
     std::string prior_report_sha256;                   // the SHA-256 of the capture's report (review/uncalibrated-review.json)
     std::optional<a0::m2::experimental::ConfirmedPosition> given;   // the position the capture was given (empty: none)
     // The condition the capture composed with: the check of a hand step runs on it.
@@ -403,7 +406,8 @@ struct WpdAgentRemakeBasis {
 
 // The intent record of version `revision` (state/revision-NNNN.json, design 1.6 of the seams): written before the version is composed, never
 // read by the Agent. UTF-8, no line end, the fields in this order; the numbers of the pose and the surface as a record writes them
-// (FormatRecordNumber), the counts as integers. `shown_revision` is the version on the screen when the remake was pressed.
+// (FormatRecordNumber), the counts as integers of the smallest hand step (HandCounts). Schema v2: one count along or across the seam is
+// 1 output px; in v1 it was 4. `shown_revision` is the version on the screen when the remake was pressed.
 [[nodiscard]] inline std::string WpdAgentRevisionIntentText(const WpdAgentRemakeBasis& basis, const WpdAgentResultRoot& root,
     std::uint32_t revision, std::uint32_t shown_revision, const a0::m2::experimental::HandCounts& delta) {
     namespace m2 = a0::m2::experimental;
@@ -414,7 +418,7 @@ struct WpdAgentRemakeBasis {
     };
     const auto& pose = root.base.pose;
     const auto& surface = root.base.surface;
-    std::string text = "{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + basis.run_id + "\",\"revision\":" + std::to_string(revision) +
+    std::string text = "{\"schema\":\"a0.wpd-result-revision.v2\",\"runId\":\"" + basis.run_id + "\",\"revision\":" + std::to_string(revision) +
         ",\"shownRevision\":" + std::to_string(shown_revision) + ",\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" +
         basis.prior_report_sha256 + "\"},\"conditionSha256\":\"" + basis.condition_sha256 + "\",\"root\":{\"kind\":\"" +
         std::string(WpdAgentResultRootKindCode(root.kind)) + "\",\"baseSource\":\"" + std::string(m2::ConfirmedPositionSourceCode(root.base_source)) +

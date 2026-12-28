@@ -1130,7 +1130,7 @@ int main() {
             p.condition_sha256 = position_sha;
             if (source == ex::ConfirmedPositionSource::manual) {
                 p.base_source = ex::ConfirmedPositionSource::auto_start;
-                p.manual_entered = ex::HandCounts{3, 0, 0};
+                p.manual_entered = ex::HandCounts{12, 0, 0};
             }
             record.registration.confirmed_position = p;
             record.registration.confirmed_check = ex::ConfirmedPositionCheck{used, difference};

@@ -115,7 +115,7 @@ void GrantIsCopied() {
     grant.serial = 0xFFFFFFFFFFFFull;
     grant.source = LivePlacementSource::manual;
     grant.base_source = LivePlacementSource::after_capture;
-    grant.hand_entered = ex::HandCounts{3, -1, 4};
+    grant.hand_entered = ex::HandCounts{12, -4, 4};
     grant.condition_sha256 = std::string(64, 'e');
     const auto position = ConfirmedPositionOfGrant(grant);
     CHECK(SameBits(position.mapping, grant.mapping));
@@ -230,7 +230,7 @@ void HandPositionIsNotMovedFromThePhotos() {
         check.mapping = stepped;
         return check;
     };
-    const auto step = machine.HandStep(ex::HandCounts{3, 0, 0}, LiveHandContext{true, true}, checker);
+    const auto step = machine.HandStep(ex::HandCounts{12, 0, 0}, LiveHandContext{true, true}, checker);
     CHECK(step.outcome == LiveHandOutcome::accepted);
     machine.Committed();
     CHECK(machine.Source() == LivePlacementSource::manual);
@@ -243,7 +243,7 @@ void HandPositionIsNotMovedFromThePhotos() {
     const auto after = runtime->Status().placement;
     CHECK(!handoff.applied);
     CHECK(after.source == LivePlacementSource::manual && after.serial == before.serial && LivePlacementSameMapping(after.mapping, stepped));
-    CHECK(!after.photo_corrected_wanted && after.hand_entered && *after.hand_entered == (ex::HandCounts{3, 0, 0}));
+    CHECK(!after.photo_corrected_wanted && after.hand_entered && *after.hand_entered == (ex::HandCounts{12, 0, 0}));
 }
 } // namespace
 

@@ -2326,6 +2326,9 @@ GateSettings GateSettingsOfLevel(GeometryLevel level){
 
 std::optional<double> PhotoCorrectionLowerLimitOf(const CaptureRegistrationRequest& r){
     if(!r.live_takes_photo_correction)return std::nullopt;
+    // #471: a position that a person kept as the calibration, given as it is, is not corrected from the photos.
+    if(r.condition_position_kept_by_hand && r.confirmed_position && !r.condition_sha256.empty() &&
+        r.confirmed_position->condition_sha256==r.condition_sha256 && IsConditionPosition(*r.confirmed_position,r.base_pose))return std::nullopt;
     return r.photo_correction_minimum_difference_px;
 }
 

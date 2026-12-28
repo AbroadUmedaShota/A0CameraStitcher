@@ -393,7 +393,7 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
     };
     const auto position=[&](ConfirmedPositionSource source,const content_registration::PoseParameters& pose,const SurfacePlane& plane,const std::string& sha){
         ConfirmedPosition p;p.mapping=RegisteredMapping{pose,plane,std::nullopt};p.source=source;p.serial=4;p.condition_sha256=sha;
-        if(source==ConfirmedPositionSource::manual){p.base_source=ConfirmedPositionSource::auto_start;p.manual_entered=HandCounts{-3,1,-1};}
+        if(source==ConfirmedPositionSource::manual){p.base_source=ConfirmedPositionSource::auto_start;p.manual_entered=HandCounts{-12,4,-1};}
         return p;
     };
     const auto registration=[](const Outcome& o)->const CaptureRegistration&{return o.saved.fixed_composite_registration->registration;};
@@ -541,7 +541,7 @@ void EntranceRefusesSlopedPosition(const Settings& s){
     for(const auto source:{ConfirmedPositionSource::after_capture,ConfirmedPositionSource::auto_button,ConfirmedPositionSource::manual}){
         ConfirmedPosition sloped;sloped.mapping=RegisteredMapping{pose,SurfacePlane{0.5,0.002,0},std::nullopt};sloped.source=source;sloped.serial=4;
         sloped.condition_sha256=s.loaded.file_sha256;
-        if(source==ConfirmedPositionSource::manual){sloped.base_source=ConfirmedPositionSource::auto_start;sloped.manual_entered=HandCounts{-3,1,-1};}
+        if(source==ConfirmedPositionSource::manual){sloped.base_source=ConfirmedPositionSource::auto_start;sloped.manual_entered=HandCounts{-12,4,-1};}
         CHECK(*ConfirmedPositionV10Fault(sloped)!=0);
         const auto name="sloped-position-"+std::to_string(++counter);
         auto q=RequestFor(frames,name.c_str(),s,4);q.fixed_composite_registration->confirmed_position=sloped;

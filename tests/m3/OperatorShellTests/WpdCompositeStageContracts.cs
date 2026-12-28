@@ -211,9 +211,9 @@ internal static class WpdCompositeStageContracts
                 Check.Equal("CAM-B", rig.Agent.Steps[^1]["cameraAlias"]!.GetValue<string>());
             }
 
-            // The size of a step: both choices can be pressed, and the one picked is the one that is sent.
+            // The size of a step: every choice can be pressed, and the one picked is the one that is sent.
             var stepSize = (ListBox)window.FindName("WpdCompositeStage_StepSize");
-            Check.Equal(2, stepSize.Items.Count);
+            Check.Equal(3, stepSize.Items.Count);
             for (var index = 0; index < stepSize.Items.Count; index++)
             {
                 var item = (FrameworkElement)stepSize.ItemContainerGenerator.ContainerFromIndex(index);
@@ -222,13 +222,21 @@ internal static class WpdCompositeStageContracts
 
             var fineAt = rig.Stage.StepSizes.ToList().FindIndex(option => option.Size == LiveHandStepSize.Fine);
             var coarseAt = rig.Stage.StepSizes.ToList().FindIndex(option => option.Size == LiveHandStepSize.Coarse);
-            Check.True(fineAt >= 0 && coarseAt >= 0, "the table has both sizes");
+            var pixelAt = rig.Stage.StepSizes.ToList().FindIndex(option => option.Size == LiveHandStepSize.Pixel);
+            Check.True(fineAt >= 0 && coarseAt >= 0 && pixelAt >= 0, "the table has the three sizes");
+            Check.Equal(coarseAt, stepSize.SelectedIndex);
             stepSize.SelectedIndex = fineAt;
             await rig.Stage.PollOnceAsync();
             var beforeFine = rig.Agent.Steps.Count;
             stepButtons[0].Button.Command.Execute(stepButtons[0].Button.CommandParameter);
             await WaitForAsync(() => rig.Agent.Steps.Count == beforeFine + 1, "the fine step arrived");
             Check.Equal("fine", rig.Agent.Steps[^1]["size"]!.GetValue<string>());
+            stepSize.SelectedIndex = pixelAt;
+            await rig.Stage.PollOnceAsync();
+            var beforePixel = rig.Agent.Steps.Count;
+            stepButtons[0].Button.Command.Execute(stepButtons[0].Button.CommandParameter);
+            await WaitForAsync(() => rig.Agent.Steps.Count == beforePixel + 1, "the smallest step arrived");
+            Check.Equal("pixel", rig.Agent.Steps[^1]["size"]!.GetValue<string>());
             stepSize.SelectedIndex = coarseAt;
             Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
 
@@ -514,6 +522,16 @@ internal static class WpdCompositeStageContracts
             controls.JoinedStepSizes.Select(option => option.Text).SequenceEqual(
                 Sample("hello.response.json")["payload"]!["stepPosition"]!["sizes"]!.AsArray().Select(row => row!["text"]!.GetValue<string>())),
             "the step sizes are the Agent's words from the hello");
+
+        // The step starts at the coarse size, and a pick that the Agent does not offer falls back to the coarse size, not to the last of the table.
+        Check.True(
+            rig.Stage.StepSizes.Select(option => option.Size).SequenceEqual([LiveHandStepSize.Fine, LiveHandStepSize.Coarse, LiveHandStepSize.Pixel]),
+            "the three sizes, in the order of the table");
+        Check.Equal(LiveHandStepSize.Coarse, rig.Stage.SelectedStepSize);
+        rig.Stage.SelectedStepSize = LiveHandStepSize.Pixel;
+        Check.Equal(LiveHandStepSize.Pixel, rig.Stage.SelectedStepSize);
+        rig.Stage.SelectedStepSize = (LiveHandStepSize)99;
+        Check.Equal(LiveHandStepSize.Coarse, rig.Stage.SelectedStepSize);
     }
 
     private static async Task TheLiveViewStartsOnlyWhenAPersonPressesAndThePictureAppearsAsync()

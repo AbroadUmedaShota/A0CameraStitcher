@@ -53,6 +53,9 @@ public enum LiveHandStepSize
 {
     Fine,
     Coarse,
+
+    /// <summary>The smallest step: one pixel of the output along or across the seam.</summary>
+    Pixel,
 }
 
 /// <summary>One line of the band under the joined video. The text is the Agent's, byte for byte.</summary>

@@ -34,7 +34,7 @@ namespace a0::phase0::experimental {
 
 // What the dispatcher needs from a stage 2 session. All calls except StopAndClose() are made with the host lock held.
 //   RegisteredAliases  as in v1 (the first is the reference camera).
-//   StepSizes          the sentences of the two step sizes (hello).
+//   StepSizes          the sentences of the step sizes, in the order of the size table (hello).
 //   State              the state payload. Must not open a camera.
 //   Press              called only by the judgement of a press, after the ledger and the reference camera: true when the press is allowed
 //                      now, and then it is taken in; false when it is not allowed now, and then nothing changed.

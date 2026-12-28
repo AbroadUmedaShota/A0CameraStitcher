@@ -110,7 +110,7 @@ static class LiveCompositeStatusFromWpdV2Tests
         Check.Throws<ArgumentOutOfRangeException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello, live with { Level = [live.Level[0] with { Mark = (WpdV2LevelMark)99 }, live.Level[1]] }));
         Check.Throws<ArgumentOutOfRangeException>(() => LiveCompositeStatusFromWpdV2.ToHandStepTable(
-            hello with { Sizes = [hello.Sizes[0] with { Size = (WpdV2StepSize)99 }, hello.Sizes[1]] }));
+            hello with { Sizes = [hello.Sizes[0] with { Size = (WpdV2StepSize)99 }, hello.Sizes[1], hello.Sizes[2]] }));
         return Task.CompletedTask;
     }
 

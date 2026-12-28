@@ -858,6 +858,7 @@ internal static class WpdCameraAgentLifecycleV2Contracts
                 [
                     new WpdV2StepSizeText { Size = WpdV2StepSize.Fine, Text = "fine" },
                     new WpdV2StepSizeText { Size = WpdV2StepSize.Coarse, Text = "coarse" },
+                    new WpdV2StepSizeText { Size = WpdV2StepSize.Pixel, Text = "pixel" },
                 ],
             };
             return Task.FromResult(WpdCameraAgentReply<WpdV2HelloResult>.Accepted(_accepted));

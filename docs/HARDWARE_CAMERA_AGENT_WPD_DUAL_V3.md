@@ -52,7 +52,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
   "stage": 3,
   "cameras": ["CAM-A", "CAM-B"],
   "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar", "AutoAdjust"],
-  "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }] },
+  "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }, { "size": "pixel", "text": "1 px・0.05°" }] },
   "pressRefusals": [{ "code": "liveNotRunning", "text": "ライブは動いていません" }, "…"]
 }
 ```
@@ -693,7 +693,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
   "adjustSerial": 3,
   "entered": "手直し: …",
   "rows": ["つなぎ目が合っていない時だけ、位置を手で直して作り直せます", "この手直しは、この 1 枚だけに使います。次の撮影には使いません"],
-  "allowed": { "step": true, "reset": true, "remake": true }
+  "allowed": { "step": true, "reset": true, "remake": true, "keep": false }
 }
 ```
 
@@ -706,7 +706,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 | `adjustSerial` | 押下が送り返す番号（0〜2,147,483,647）。手直しの量・版・`status`・`available`・結果のどれかが変わった時と、矢印の確かめが終わった時（通っても断られても）に 1 進む。作り直しの経過の秒だけでは進まない |
 | `entered` | 入れた量の文（`result_adjust_text::EnteredText`）。量が無い時は「手直し: なし」。`available` が偽なら空 |
 | `rows` | Agent が作った文（16 行まで）。WPF は上から出すだけ |
-| `allowed` | `{step, reset, remake}`（この順）。各ボタンを今押せるか |
+| `allowed` | `{step, reset, remake, keep}`（この順。4 つとも必須。#471 で `keep` を足した）。各ボタンを今押せるか |
 
 `rows` の中身:
 
@@ -726,6 +726,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 - `step`: 矢印の確かめ中でなく、下の「押下を断る状態」に当たらない
 - `reset`: 上に加えて、入れた量が 0 でない
 - `remake`: 上に加えて、入れた量が、画面に出ている版を作った時の量と違い、次の版の番号が 999 以下
+- `keep`（#471）: `step` の条件に加えて、矢印の確かめと待ちが空で、Agent が改訂を書く口を持ち、結果がその並び・向きの校正で作られていて（仮の条件ではない）、入れた量が 0 でない（1 回入れた後は、入れた時の量と違う）
 
 答えが守る事（`CheckWpdAgentV3ResultAdjust`。書き手は破る答えを書かず、読み手は破る答えを不正な答えにする）:
 
@@ -758,12 +759,12 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 | 欄 | 中身 |
 | --- | --- |
-| `action` | `step`（矢印 1 刻み）・`reset`（入れた量を 0 に戻す）・`remake`（保存した 2 枚から作り直す） |
+| `action` | `step`（矢印 1 刻み）・`reset`（入れた量を 0 に戻す）・`remake`（保存した 2 枚から作り直す）・`keep`（今の位置を校正に入れる。#471） |
 | `runId` | 押した時に画面に出ていた結果の run（`resultAdjust` の `runId`） |
 | `seenAdjustSerial` | 押した時に画面に出ていた `resultAdjust` の `adjustSerial`（0〜2,147,483,647） |
-| `direction`・`size` | `step` の時だけ。`StepPosition` と同じ 6 方向（`left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw`）と 2 つの大きさ（`fine`・`coarse`）。手の数への写し方もライブの `StepPosition` と同じ |
+| `direction`・`size` | `step` の時だけ。`StepPosition` と同じ 6 方向（`left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw`）と 3 つの大きさ（`fine`・`coarse`・`pixel`。`pixel` は 1 px・0.05° の最小の刻み。表は v2 と共有、#471）。手の数への写し方もライブの `StepPosition` と同じ |
 
-- 欄の組: `step` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`・`direction`・`size`、`reset`・`remake` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`（この順）。量（px・度）は線に載せない
+- 欄の組: `step` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`・`direction`・`size`、`reset`・`remake`・`keep` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`（この順）。量（px・度）・位置・条件の SHA-256・改訂の番号は線に載せない
 - 読む順: (1) 押下の名前が表と任意の押下に無い（部品を持たない Agent）→ `UnknownPress`。(2) `action` が無い → `UnexpectedField`、文字でない → `InvalidFieldType`、3 つのどれでもない → `UnknownPress`。(3) 欄の組が `action` に合わない → `UnexpectedField`。(4) `pressId` が文字でない、`runId` が文字でないか run の形でない、`seenAdjustSerial` が範囲の外 → `InvalidFieldType`。`step` の `direction`・`size` が文字でない → `InvalidFieldType`、知らない値 → `UnknownDirection`・`UnknownStepSize`。(5) `pressId` の形 → `InvalidPressId`
 - 受けた答えは `PressAccepted` で、頼みの欄を同じ順でそのまま返す。作り直しの押下は受けた所で答え、作り直しの終わりを待たない。進みと結果は次の `resultAdjust` と `state` で読む
 - 確かめで断られた `step` も、押下としては `PressAccepted`。断りの文は次の `resultAdjust` の `rows` に出る（ライブの `StepPosition` と同じ）。量は変えず、端に丸めない
@@ -775,7 +776,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 | 順 | 状態 | 返す |
 | --- | --- | --- |
 | 1 | 準備の操作がカメラを押さえている、撮影の途中、校正の流れが断る、設定の書き込みの途中 | `captureRunning`（校正の符号をそのまま返さない） |
-| 2 | 作り直しの途中、または矢印の確かめの途中 | `captureRunning` |
+| 2 | 作り直しの途中、校正に入れている途中（`keep`）、または矢印の確かめの途中 | `captureRunning` |
 | 3 | 結果が無い、`runId` が画面の結果と違う、`available` が偽（対象外・条件が違う） | `compositeNotReady` |
 | 4 | `seenAdjustSerial` が今の `adjustSerial` と違う | `seenSerialChanged` |
 | 5 | `step` | 受ける。確かめを Agent の排他の外で始める（確かめの間は 2 に当たる） |
@@ -785,6 +786,10 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 | 7 | `remake` で、今の条件の SHA-256 が撮影の時の報告の条件と違う | `compositeNotReady`（以後 `available` は偽、`rows` は `ConditionChangedText()`） |
 | 7 | `remake` で、版のフォルダがもう在る | `compositeNotReady`（その番号は使った事にして次へ進む） |
 | 7 | `remake` を受ける | 版の番号 n を取る → 版のフォルダ `review-rNNNN` を排他で作る → 意図の記録 `state/revision-NNNN.json` を書く → 作り直しの係を起こす（期限は押した時刻から 180 秒）→ `status` を `remaking` に |
+| 8 | `keep` で、上の `allowed.keep` の条件に当たらない、または今の条件が結果の条件と違うと分かっている | `compositeNotReady`（条件が違う時は以後 `available` は偽、`rows` は `ConditionChangedText()`） |
+| 8 | `keep` を受ける | 下見で見せていた位置（確かめを通った位置）を、Agent の排他の外の係に渡す。係は、設定の置き場の有効な改訂を読み直し、結果の条件と同じである事・位置が条件の範囲の内である事・その位置で 2 台が用紙を覆う事を見てから、種類 `manual_adjustment` の改訂を 1 つ足し、読み直して確かめる。カメラへは何も送らない。`status` は `idle` のままで、途中は `allowed` が 4 つとも偽、`rows` に `KeepingText()` |
+
+校正に入れる押下の終わり（#471）: 入った時は `rows` に `KeptText()` を出し、以後この結果の条件は新しい改訂として扱う（矢印・作り直し・もう一度入れる、が続けて使える）。ライブが動いているか機体を探している途中なら、その場でレーンを始め直して新しい改訂で描く。用紙の高さと傾きも合わせた位置（ライブの推定や写真からの補正の位置）の合成だった時は、係がその位置を、台の面の上でつなぎ目の真ん中が同じに描かれる姿勢に直してから改訂にする（改訂は用紙の面を持たない。高さの分は位置に入り、傾きの分は入らない）。入れた位置が描いていた位置からつなぎ目に沿って 0.5 px を超えて離れる所がある時だけ、`rows` に `KeepPositionOnlyText()` も出す。入らなかった時は `rows` に `KeepFailedText(f)` を出し、何も変えない。係が「条件が替わった」と答えた時は `available` を偽にして `ConditionChangedText()` を出す。どの終わりでも `adjustSerial` は進む。古い番号の `keep` は `seenSerialChanged`（`remake` と同じ、いちばん新しい番号だけ受ける）。
 
 作り直しの終わり: 成功した時は、結果と `seamView` の答えを新しい版に替え、`revision` を n にし、`status` を `idle` に戻す。失敗した時は `status` を `failed` にし、`rows` に失敗の文を出す。前の版・版のフォルダ・意図の記録は残し、版の番号は使い直さない。期限の 180 秒を過ぎても合成は保存し、警告を出す（出力は止めない）。作り直しの記録の形と置き場は `docs/WPD_STILL_REVIEW.md` の「結果の画面での作り直し」と書式の文書の 4.16。
 
@@ -859,7 +864,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
   - 選ばなかった形: 「`resultAdjust` に捨てた数の欄を足す」は、読み手が欄の過不足を拒む（`ReadExactObject`）ため、古い画面が断りの答えを読めなくなる。足すなら任意の操作と `hello` の旗（`readSendsEnded`・`resultPreview` の形）が要るが、その形では数を文に合わせるために画面が数を足して文を作ることになり、画面が文を作らない決まり（ADR-0050 の (f)）に合わない。`rows` に新しい種類の行を足す形（`liveRows` の形）は、`resultAdjust` の `rows` に種類が無いので使えない
 - 番号: Agent は `adjustSerial` のほかに、基準の番号（basis）を持つ。basis は、結果が替わった時・作り直しの始まりと終わり（書けなかった時を含む）・［元に戻す］の時・校正が変わった時に、`adjustSerial` を 1 進めてその値を写す（版が替わるのは作り直しの終わり、手直しの提供が無くなるのは校正が変わった時）。`step` と `reset` は `basis ≤ seenAdjustSerial ≤ adjustSerial` なら受け、外なら `seenSerialChanged`。`remake` は今のまま `seenAdjustSerial` が `adjustSerial` と等しい時だけ受ける（画面で見ていた量で作るため）。basis は線に載せない
 - 判定の 2 行目（確かめの途中）: `step` は上の待ちの規則に替わる。確かめているか待ちがある間の `reset`・`remake` は今のまま `captureRunning`
-- `allowed`: `step` は待ちが 10 個未満なら確かめの途中でも真。`reset` と `remake` は確かめと待ちが空の時だけ真（`reset` は量が 0 でない時、`remake` は量と版の番号の条件も今のまま）
+- `allowed`: `step` は待ちが 10 個未満なら確かめの途中でも真。`reset`・`remake`・`keep` は確かめと待ちが空の時だけ真（`reset` は量が 0 でない時、`remake` は量と版の番号の条件も今のまま、`keep` は上の `allowed` の条件）
 - 下見ができても `adjustSerial` は進めない（進めると［作り直す］が `seenSerialChanged` で断られるため）。下見は自分の番号 `previewSerial` を持つ（次の節）
 
 ### 結果の画面の手直しの下見（任意の操作。#446）
@@ -2087,7 +2092,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 22. `MoveAfAreaJoined`（任意）の答え: `PressAccepted` は送った 6 つの欄（`seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y`）をそのまま返す。`PressNotAllowed` の `code` は `AutoFocus` と同じ 4 つのどれか。数の範囲と画素が絵の中にある事は、要求の側で `InvalidFieldType`
 23. `afAreaMarks`（任意）: 項目は `cameras` だけで、`hello` の `cameras` と同じ順・同じ数。1 台の項目が 3 つ（`alias`・`frameNumber`・`focusMark`）。`frameNumber` は 0〜2,147,483,647 で、0 ⇔ `focusMark` が `null`
 24. `resultAdjust`（任意）: 項目が 8 つ（`runId`・`revision`・`available`・`status`・`adjustSerial`・`entered`・`rows`・`allowed`）で、「結果の画面の手直し」の「答えが守る事」の 6 つを満たす
-25. `AdjustResult`（任意）の答え: `PressAccepted` は送った欄を同じ順でそのまま返す（`press`・`pressId` の後に、`step` は 5 つ、`reset`・`remake` は 3 つ）。`PressNotAllowed` の `code` は `captureRunning`・`seenSerialChanged`・`compositeNotReady` のどれか
+25. `AdjustResult`（任意）の答え: `PressAccepted` は送った欄を同じ順でそのまま返す（`press`・`pressId` の後に、`step` は 5 つ、`reset`・`remake`・`keep` は 3 つ）。`PressNotAllowed` の `code` は `captureRunning`・`seenSerialChanged`・`compositeNotReady` のどれか
 26. 結果の `revision`: 欄の組が「9 項目」「9 項目 + `oneCamera`」「9 項目 + `revision`」のどれか。`revision` は 2〜999 で、`kind` が `composite` の時だけ
 27. `resultPreview`（任意、#446）: 項目が 6 つ（`runId`・`revision`・`previewSerial`・`status`・`rows`・`crop`）で、「結果の画面の手直しの下見」の「答えが守る事」の 7 つを満たす。加えて、`crop` の `slot` と `previewSerial` は依頼の値と同じ（違えば不正な答え）
 28. `compositeOverlap`（任意、#454）: 項目が 7 つ（`frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`・`first`・`end`）で、どれも整数か整数の配列。`frameNumber` は 1〜2,147,483,647、`placementSerial` は 0〜2,147,483,647、`width`・`height` は 1〜1024、`seamColumn < width`。`first`・`end` の長さは `height` で（数を確かめてから読む）、全行で `0 ≤ first ≤ seamColumn < end ≤ width`。断りとして受けるのは、共通の断り・`UnsupportedOperation`・`CompositeFrameUnavailable`・`CompositeFrameTooLarge` だけ

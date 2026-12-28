@@ -22,8 +22,13 @@
 //                    taken from (the one made when the boundaries are made; no other root is made for it). No root then: no record
 //  provisional       (#463) the condition of a placement that is not the condition's own, made in memory with the raster and the seam
 //                    that the job makes its revisions with
+//  keep_hand         (#471) the keeping of a position set by hand as the calibration: the revision in force is read with the reader of
+//                    read_condition, its profile from the same root, the record is made by the library (MakeHandRevision) and written by the
+//                    one write of a revision of the sinks (PublishWpdAgentRevision). The root is made again at each use, as for the
+//                    confirmation. No root: nothing is kept
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/m2/experimental/hand_revision.hpp"
 #include "a0/m2/experimental/recalibration_grid_reading.hpp"
 #include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
@@ -47,6 +52,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -158,6 +164,76 @@ struct ReadPlaces {
     return parts;
 }
 
+// The keeping of a position set by hand as the calibration (#471), under `settings`. The parent is the condition in force as the capture reads
+// it (ReadConditionV3InForce), and it must be the condition that the result was made with; its profile is read from the same folder and held
+// to the SHA-256 that the record names. The record is the library's (MakeHandRevision: the pose bit for bit, the parent's identity, the pose
+// range and the cover at the pose). The write is the one write of a revision (PublishWpdAgentRevision), which reads the revision in force once
+// more and places the record only as its next one, and the revision in force is read back before "kept" is said. Never throws: what fails
+// after the write was begun is write_failed with may_be_written.
+[[nodiscard]] inline WpdAgentHandKeepOutcome KeepHandRevision(const record_store::TrustedSettingsRoot& settings,
+    const a0::m2::experimental::FixedCompositeSha256& hash, const WpdAgentHandKeepRequest& request,
+    std::chrono::system_clock::time_point created) noexcept {
+    namespace m2e = a0::m2::experimental;
+    WpdAgentHandKeepOutcome out;
+    try {
+        const auto in_force = ReadConditionV3InForce(settings.Path(), hash);
+        if (!in_force) {
+            out.end = WpdAgentHandKeepEnd::no_revision;
+            return out;
+        }
+        if (request.condition_sha256.empty() || in_force->file_sha256 != request.condition_sha256) {
+            out.end = WpdAgentHandKeepEnd::condition_changed;
+            return out;
+        }
+        const auto profile = recalibration_job_detail::ReadPlainFile(settings.Path() / in_force->condition.source.profile_file,
+            m2e::kMaximumFixedCompositeProfileBytes);
+        if (!profile || recalibration_job_detail::Sha(hash, *profile) != in_force->condition.source.profile_file_sha256) {
+            out.end = WpdAgentHandKeepEnd::profile_unreadable;
+            return out;
+        }
+        const std::string profile_text(profile->begin(), profile->end());
+        m2e::HandRevisionRequest make;
+        make.parent = &*in_force;
+        make.profile_bytes = profile_text;
+        make.pose = request.pose;
+        make.surface = request.surface;
+        make.threads = request.threads;
+        make.created = created;
+        const auto made = m2e::MakeHandRevision(make, hash);
+        out.seam_dx_px = made.entered.seam_dx_px;
+        out.seam_dy_px = made.entered.seam_dy_px;
+        out.rotation_deg = made.entered.rotation_deg;
+        out.maximum_seam_displacement_px = made.maximum_seam_displacement_px;
+        out.seen_difference_px = made.seam_difference_px;
+        switch (made.refusal) {
+        case m2e::HandRevisionRefusal::none: break;
+        case m2e::HandRevisionRefusal::nothing_to_keep: out.end = WpdAgentHandKeepEnd::nothing_to_keep; return out;
+        case m2e::HandRevisionRefusal::outside_envelope: out.end = WpdAgentHandKeepEnd::outside_range; return out;
+        case m2e::HandRevisionRefusal::not_covered: out.end = WpdAgentHandKeepEnd::not_covered; return out;
+        case m2e::HandRevisionRefusal::pose_not_finite:
+        case m2e::HandRevisionRefusal::record_refused: out.end = WpdAgentHandKeepEnd::record_refused; return out;
+        }
+        if (!made.condition) {
+            out.end = WpdAgentHandKeepEnd::record_refused;
+            return out;
+        }
+        out.end = WpdAgentHandKeepEnd::write_failed;
+        out.may_be_written = true;
+        const std::string text = PublishWpdAgentRevision(settings, hash, *made.condition);
+        out.sequence = made.condition->revision.sequence;
+        out.revision_sha256 = hash(std::vector<unsigned char>(text.begin(), text.end()));
+        // Read back as the capture reads it, as the confirmation of a calibration does: "kept" is said only when the revision in force now is
+        // the one just written. Otherwise the end stays write_failed with may_be_written.
+        const auto written = ReadConditionV3InForce(settings.Path(), hash);
+        if (!written || written->file_sha256 != out.revision_sha256) return out;
+        out.end = WpdAgentHandKeepEnd::kept;
+        return out;
+    } catch (...) {
+        if (!out.may_be_written) out.end = WpdAgentHandKeepEnd::record_refused;
+        return out;
+    }
+}
+
 }   // namespace wpd_agent_product_recalibration_detail
 
 [[nodiscard]] inline WpdAgentRecalibrationBoundaries MakeWpdAgentProductRecalibrationBoundaries(
@@ -200,6 +276,15 @@ struct ReadPlaces {
     }
     // The placement of the two cameras (#463): under the root just made, the one the job's folder is taken from.
     boundaries.rig_layout = product::RigLayoutPartsOf(rig_layout_root, hash);
+    // The keeping of a position set by hand (#471). The root is made at the press, as the confirmation's is; one that cannot be made keeps
+    // nothing.
+    boundaries.keep_hand = [records, hash](const WpdAgentHandKeepRequest& request) -> WpdAgentHandKeepOutcome {
+        try {
+            return product::KeepHandRevision(product::SettingsRootOf(records), hash, request, std::chrono::system_clock::now());
+        } catch (...) {
+            return WpdAgentHandKeepOutcome{};
+        }
+    };
     boundaries.hash = hash;
     boundaries.computation.measure_grid = m2e::recalibration::ReadMatGrid;
     boundaries.lifetime_permits = [expires]() { return expires - WpdAgentStillClock::now() > kWpdAgentRecalibrationLifetimeNeed; };

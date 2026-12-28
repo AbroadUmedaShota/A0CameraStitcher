@@ -150,6 +150,7 @@ public static class LiveCompositeStatusFromWpdV2
         {
             WpdV2StepSize.Fine => LiveHandStepSize.Fine,
             WpdV2StepSize.Coarse => LiveHandStepSize.Coarse,
+            WpdV2StepSize.Pixel => LiveHandStepSize.Pixel,
         };
     }
 
@@ -207,6 +208,7 @@ public static class LiveCompositeStatusFromWpdV2
         {
             LiveHandStepSize.Fine => WpdV2StepSize.Fine,
             LiveHandStepSize.Coarse => WpdV2StepSize.Coarse,
+            LiveHandStepSize.Pixel => WpdV2StepSize.Pixel,
         };
     }
 

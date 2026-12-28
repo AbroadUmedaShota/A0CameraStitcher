@@ -20,6 +20,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace ex=a0::m2::experimental;
@@ -1300,7 +1301,7 @@ void StageFailures(){
 ex::ConfirmedPosition Position(ex::ConfirmedPositionSource source,const cr::PoseParameters& pose,const ex::SurfacePlane& plane={},const std::string& sha=fx::Hex64('7')){
     ex::ConfirmedPosition p;
     p.mapping=ex::RegisteredMapping{pose,plane,std::nullopt};p.source=source;p.serial=9;p.condition_sha256=sha;
-    if(source==ex::ConfirmedPositionSource::manual){p.base_source=ex::ConfirmedPositionSource::auto_button;p.manual_entered=ex::HandCounts{3,-1,4};}
+    if(source==ex::ConfirmedPositionSource::manual){p.base_source=ex::ConfirmedPositionSource::auto_button;p.manual_entered=ex::HandCounts{12,-4,4};}
     return p;
 }
 const cr::PoseParameters kPositionPose{0.15,-0.05,0.1,0.75,-0.25,0.1};
@@ -1370,7 +1371,7 @@ void ConfirmedValues(){
     CHECK(invalid([](ex::ConfirmedPosition& q){q.condition_sha256="abc";}));
     CHECK(invalid([](ex::ConfirmedPosition& q){q.condition_sha256=std::string(64,'G');}));
     CHECK(invalid([](ex::ConfirmedPosition& q){q.base_source=ex::ConfirmedPositionSource::auto_start;}));         // a base without a hand step
-    CHECK(invalid([](ex::ConfirmedPosition& q){q.manual_entered=ex::HandCounts{1,0,0};}));                       // an amount without a hand step
+    CHECK(invalid([](ex::ConfirmedPosition& q){q.manual_entered=ex::HandCounts{4,0,0};}));                       // an amount without a hand step
     CHECK(invalid([](ex::ConfirmedPosition& q){q.source=ex::ConfirmedPositionSource::manual;}));                 // a hand step without its base and amount
     auto hand=Position(ex::ConfirmedPositionSource::manual,kPositionPose);
     CHECK(!Throws([&]{ex::ValidateConfirmedPosition(hand);}));
@@ -1560,7 +1561,7 @@ void ConfirmedReport(){
         const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
         CHECK(ReportTextV9(back)==text);
         const auto& q=*back.registration.confirmed_position;
-        const ex::HandCounts entered{3,-1,4};
+        const ex::HandCounts entered{12,-4,4};
         CHECK(q.source==ex::ConfirmedPositionSource::manual && q.base_source==ex::ConfirmedPositionSource::auto_button && q.manual_entered && *q.manual_entered==entered);
         CHECK(back.registration.confirmed_check->seam_difference_px==1.5);
         CHECK(text.find("\"baseSource\":\"auto-button\"")!=std::string::npos &&
@@ -1581,6 +1582,16 @@ void ConfirmedReport(){
             if(!ok)std::cerr<<"  accepted a changed report: "<<from<<" -> "<<to<<'\n';
             Check(ok,"a changed v9 report is refused",line);
         };
+        // A whole pixel that is not a multiple of 4 px is an amount too (the smallest step is 1 px), and it is written back as it was read.
+        for(const auto& [from,to,counts]:std::vector<std::tuple<std::string,std::string,ex::HandCounts>>{
+                {"\"seamDxPx\":12","\"seamDxPx\":13",{13,-4,4}},{"\"seamDyPx\":-4","\"seamDyPx\":-1",{12,-1,4}}}){
+            const auto one_px=changed(from,to);
+            const bool reads=Reads(one_px);
+            CHECK(reads);
+            if(!reads)continue;
+            const auto read=ex::ReadFixedCompositeRegistrationReport(one_px,kHash);
+            CHECK(read.registration.confirmed_position->manual_entered==std::optional<ex::HandCounts>(counts) && ReportTextV9(read)==one_px);
+        }
 #define REJECTED9(a,b) rejected(a,b,__LINE__)
         REJECTED9("\"referenceCamera\":\"CAM-A\"","\"referenceCamera\":\"CAM-B\"");
         REJECTED9("\"targetCamera\":\"CAM-B\"","\"targetCamera\":\"CAM-A\"");
@@ -1588,9 +1599,11 @@ void ConfirmedReport(){
         REJECTED9("\"source\":\"manual\"","\"source\":\"auto-button\"");                    // an amount and a base without a hand step
         REJECTED9("\"baseSource\":\"auto-button\"","\"baseSource\":\"manual\"");
         REJECTED9("\"baseSource\":\"auto-button\"","\"baseSource\":null");
-        REJECTED9("\"seamDxPx\":12","\"seamDxPx\":13");
+        // The amounts are whole counts: 1 px along the seam and across it, 0.05 degrees. Parts of a pixel and a turn that is no multiple of 0.05 are refused.
+        REJECTED9("\"seamDxPx\":12","\"seamDxPx\":12.5");
         REJECTED9("\"seamDyPx\":-4","\"seamDyPx\":-4.5");
         REJECTED9("\"rotationDeg\":0.20000000000000001","\"rotationDeg\":0.20000000000000002");
+        REJECTED9("\"rotationDeg\":0.20000000000000001","\"rotationDeg\":0.070000000000000007");
         REJECTED9("\"manualEntered\":{\"seamDxPx\":12,\"seamDyPx\":-4,\"rotationDeg\":0.20000000000000001}","\"manualEntered\":null");
         REJECTED9("\"manualEntered\":{\"seamDxPx\":12,","\"manualEntered\":{\"extra\":1,\"seamDxPx\":12,");
         REJECTED9("\"used\":true","\"used\":false");
@@ -1693,7 +1706,7 @@ void ConfirmedReport(){
         o.confirmed_position->source="manual";o.confirmed_position->base_source="after-capture";o.confirmed_position->manual_entered=std::array<double,3>{-12,4,-0.20000000000000001};
         o.confirmed_check=fx::ReportV8Options::ConfirmedCheckSpec{true,2.5};
         CHECK(message(fx::ReportV9Text(o)).rfind("report v9: derived fields",0)==0);
-        o.confirmed_position->manual_entered=std::array<double,3>{-11,4,-0.2};   // not whole counts of the smallest step
+        o.confirmed_position->manual_entered=std::array<double,3>{-11.5,4,-0.2};   // not whole counts (a count is 1 px)
         CHECK(message(fx::ReportV9Text(o)).rfind("report v9: position hand amounts",0)==0);
         o.confirmed_position->manual_entered=std::array<double,3>{-12,4,-0.20000000000000001};
     }
@@ -3217,7 +3230,7 @@ void ReportV11(){
     {
         auto by_hand=RecordOfRow(12,lambda);
         by_hand.registration.confirmed_position->source=ex::ConfirmedPositionSource::manual;
-        by_hand.registration.confirmed_position->base_source=ex::ConfirmedPositionSource::auto_button;by_hand.registration.confirmed_position->manual_entered=ex::HandCounts{3,-1,4};
+        by_hand.registration.confirmed_position->base_source=ex::ConfirmedPositionSource::auto_button;by_hand.registration.confirmed_position->manual_entered=ex::HandCounts{12,-4,4};
         ex::DeriveSavedFixedCompositeRegistration(by_hand,kHash);
         CHECK(!WriterRefusal(by_hand).empty());
         auto beyond=RecordOfRow(12,lambda);beyond.registration.surface.plane.h0_mm=100;ex::DeriveSavedFixedCompositeRegistration(beyond,kHash);
@@ -3542,6 +3555,28 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         CHECK(ex::PhotoCorrectionLowerLimitOf(r)==std::optional<double>(kMadeUpLowerLimit));
         CHECK(outcome(x)=="corrected" && c.level.level==ex::GeometryLevel::photo_corrected && c.photo_correction && c.photo_correction->minimum_difference_px==std::optional<double>(kMadeUpLowerLimit));
         recorded(x,r,__LINE__);
+    }
+    // #471: the condition's own position was kept by a person as the calibration, and the capture is given exactly that position: no lower
+    // limit is taken, so the position is not corrected from the photos (the record carries no limit and no corrected mapping), also for a
+    // caller that takes a corrected position. Any other position, a position of another condition and a condition that was not kept by hand
+    // take the limit as before.
+    {
+        auto own=given(ex::ConfirmedPositionSource::fixed_condition,truth);own.live_takes_photo_correction=true;
+        own.confirmed_position->condition_sha256=own.condition_sha256;
+        CHECK(ex::IsConditionPosition(*own.confirmed_position,own.base_pose));
+        CHECK(ex::PhotoCorrectionLowerLimitOf(own)==std::optional<double>(kMadeUpLowerLimit));
+        own.condition_position_kept_by_hand=true;
+        CHECK(!ex::PhotoCorrectionLowerLimitOf(own).has_value());
+        const auto x=run(own);
+        const auto& p=x.prepared.capture.photo_correction;
+        CHECK(p && !p->minimum_difference_px && !p->corrected_mapping && !p->remade_gate && x.prepared.capture.level.level!=ex::GeometryLevel::photo_corrected);
+        recorded(x,own,__LINE__);
+        auto moved=given(ex::ConfirmedPositionSource::after_capture,far);moved.live_takes_photo_correction=true;moved.condition_position_kept_by_hand=true;
+        CHECK(ex::PhotoCorrectionLowerLimitOf(moved)==std::optional<double>(kMadeUpLowerLimit));
+        auto foreign=own;foreign.confirmed_position->condition_sha256=fx::Hex64('9');
+        CHECK(ex::PhotoCorrectionLowerLimitOf(foreign)==std::optional<double>(kMadeUpLowerLimit));
+        auto none=request;none.live_takes_photo_correction=true;none.condition_position_kept_by_hand=true;
+        CHECK(ex::PhotoCorrectionLowerLimitOf(none)==std::optional<double>(kMadeUpLowerLimit));
     }
     CHECK(range_compared>0);
 }

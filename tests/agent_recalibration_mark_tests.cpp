@@ -1092,7 +1092,8 @@ public:
             return loaded;
         };
         b.compose_pair = [](const WpdAgentCalibrationShot&, const std::optional<m2e::LoadedFixedCompositeConditionV3>&,
-                             WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&) -> WpdAgentV3Result {
+                             WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&,
+                             std::optional<WpdAgentRemakeBasis>&) -> WpdAgentV3Result {
             throw std::logic_error("no composite is made in these scenes");
         };
         b.settings_read_folder = fs::path("unread-settings-folder");
@@ -1562,7 +1563,7 @@ public:
     explicit FakeStage2(FakeLive& live) : live_(live) {}
     std::vector<std::string> RegisteredAliases() { return kAliases; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() {
-        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}};
     }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         WpdAgentV2StatePayload state;

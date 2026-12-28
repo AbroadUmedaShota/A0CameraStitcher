@@ -265,6 +265,8 @@ void PrepareLiveRuntime(){
         setup.mount=drawing.mount;
         setup.turns=drawing.arrangement.turns;
         setup.rig_placement=drawing.arrangement.placement;
+        // A condition made in memory for a placement that is not the condition's own is nobody's kept position (#471), as in the Agent's session.
+        setup.provisional=window_rig && window_rig->Provisional();
         setup.placement=live_placement_carry;
         setup.hand_check=CountedHandChecker(live_hand_check_override?live_hand_check_override:MakeWindowHandChecker(loaded));
         setup.mapping_check=live_mapping_check_override?live_mapping_check_override:MakeWindowMappingChecker(loaded);
@@ -3519,7 +3521,7 @@ bool CheckButtonLayoutAt(int width,int height,const std::function<void(bool)>& c
     bool made=true;
     for(int i=0;i<2;++i){for(int j=0;j<3;++j)made=make(focus_buttons[i][j],labels[j]) && made;made=make(capture_buttons[i],i==0?L"Aを撮影・保存":L"Bを撮影・保存") && made;}
     for(int j=0;j<5;++j)made=make(merge_buttons[j],merge_labels[j]) && made;
-    for(int i=0;i<kPreviewHandButtonCount;++i)made=make(hand_buttons[i],i==kPreviewHandStep?HandStepLabel(false):HandButtonLabel(i)) && made;
+    for(int i=0;i<kPreviewHandButtonCount;++i)made=make(hand_buttons[i],i==kPreviewHandStep?HandStepLabel(LiveHandStepSize::coarse):HandButtonLabel(i)) && made;
     made=make(pair_button,L"両台撮影 → 仮Merge保存") && make(review_button,L"撮影結果を見る") && make(inspect_button,L"拡大確認・再Merge") &&
         make(session_button,L"ライブ停止") && make(seam_button,L"継ぎ目の線を表示",BS_AUTOCHECKBOX) && make(settings_button,L"両台の設定を読む") && made;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
@@ -4228,7 +4230,7 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
         {std::lock_guard lock(merged.mutex);
             merged.decided=true;merged.mode=PreviewCMode::fixed_composite;merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);
             merged.pixels=Pixels{4,4,std::vector<unsigned char>(64,90)};merged.source_a=merged.source_b=Clock::now();merged.rendered_revision=merged.revision;}
-        stopping=false;hand_fine=false;
+        stopping=false;hand_step=LiveHandStepSize::coarse;
         hand_checks_running=0;hand_checks_total=0;hand_checks_peak=0;
         lines.clear();
         check(live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()));
@@ -4277,7 +4279,7 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
         for(const char step:script){
             switch(step){
             case 'p':
-                if(next<presses.size()){hand_fine=presses[next].fine;PressLiveHand(presses[next].button);++next;}
+                if(next<presses.size()){hand_step=presses[next].fine?LiveHandStepSize::fine:LiveHandStepSize::coarse;PressLiveHand(presses[next].button);++next;}
                 break;
             case 'k':check(in_flight());break;
             case 'b':bake();break;
@@ -5548,11 +5550,11 @@ int RunLiveCUiSmoke(){
     check(wait_for(picture_ready) && wait_for(hand_settled));
     {
         check(HandControlsInLayout() && live_runtime->Status().placement.source==LivePlacementSource::fixed_condition);
-        check(!hand_fine && std::wstring(HandStepLabel(hand_fine)).find(L"粗い")!=std::wstring::npos);
+        check(hand_step==LiveHandStepSize::coarse && std::wstring(HandStepLabel(hand_step))==L"刻み: 粗い（12 px・0.2°）");
         click_hand(kPreviewHandStep);
-        check(hand_fine && GetWindowTextLength(hand_buttons[kPreviewHandStep])>0);
+        check(hand_step==LiveHandStepSize::fine && GetWindowTextLength(hand_buttons[kPreviewHandStep])>0);
         std::wstring label(64,L'\0');label.resize(GetWindowTextW(hand_buttons[kPreviewHandStep],label.data(),64));
-        check(label==HandStepLabel(true));
+        check(label==HandStepLabel(LiveHandStepSize::fine));
         const auto serial=live_runtime->Status().placement.serial;
         const auto single_began=Clock::now();
         click_hand(kPreviewHandRight);
@@ -5573,9 +5575,22 @@ int RunLiveCUiSmoke(){
         status=live_runtime->Status();
         check(status.placement.source==LivePlacementSource::fixed_condition && !status.placement.hand_entered && !status.placement.base_source && status.placement.hand_returned &&
             contains(status.state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました") && !contains(status.state_text,"撮影の後の自動調整"));
-        // a step that the cover check refuses (a very long way) is refused with its sentence and the position stays: the amount is added until the real check says no
+        // the switch goes on to the smallest step: one press is 1 px, and the press back comes to exactly 0 as well
         click_hand(kPreviewHandStep);
-        check(!hand_fine);
+        label.assign(64,L'\0');label.resize(GetWindowTextW(hand_buttons[kPreviewHandStep],label.data(),64));
+        check(hand_step==LiveHandStepSize::pixel && label==L"刻み: 最小（1 px・0.05°）");
+        click_hand(kPreviewHandRight);
+        check(wait_for(hand_settled));
+        status=live_runtime->Status();
+        check(status.placement.hand_entered && *status.placement.hand_entered==LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::pixel) &&
+            contains(status.state_text,"左右 右へ 1 px・上下 0 px・回り 0°"));
+        click_hand(kPreviewHandLeft);
+        check(wait_for(hand_settled));
+        status=live_runtime->Status();
+        check(status.placement.source==LivePlacementSource::fixed_condition && !status.placement.hand_entered && status.placement.hand_returned);
+        // a step that the cover check refuses (a very long way) is refused with its sentence and the position stays: the amount is added until the real check says no
+        click_hand(kPreviewHandStep);   // the switch comes round to the coarse step
+        check(hand_step==LiveHandStepSize::coarse);
         int accepted_presses=0;
         for(int i=0;i<40;++i){
             const auto before=live_runtime->Status().placement.serial;
@@ -5973,7 +5988,7 @@ int RunLiveCUiSmoke(){
     finish();
 
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);DestroyWindow(window);
-    hand_buttons={};hand_fine=false;live_hand_check_override=nullptr;SetLiveNotice({});
+    hand_buttons={};hand_step=LiveHandStepSize::coarse;live_hand_check_override=nullptr;SetLiveNotice({});
     fixed_source={};live_runtime.reset();live_estimator_override=nullptr;live_design_override.reset();stopping=true;
     CheckButtonLayouts([&](bool ok){check(ok);}); // #437: the buttons at the width of a narrow screen and at a wide one
     Log("live_c_ui_checks="+std::to_string(checks)+" failures="+std::to_string(failures)+" camera_operations=0");return failures?1:0;

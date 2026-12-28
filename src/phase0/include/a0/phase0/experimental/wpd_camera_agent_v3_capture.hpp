@@ -1127,6 +1127,7 @@ struct RemakePreviewCall {
         basis.run_id = request.id.Str();
         basis.root = ResultRootOf(record, request.setup);
         basis.condition_sha256 = record.condition_sha256;
+        basis.provisional = request.setup.composite_placement && request.setup.composite_placement->provisional;
         basis.prior_report_sha256 = saved.report_sha256;
         basis.given = record.registration.confirmed_position;
         basis.condition = std::shared_ptr<const m2::LoadedFixedCompositeConditionV3>(first,
@@ -1996,11 +1997,14 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
 // wpd_agent_still_capture_detail::Compose as a pair capture (so the same photo correction and the same result rows), on the two verified
 // originals of `shot`, into the review folder of its run. No camera. `io.verified_review` gets the record (the desk hands it to the live view
 // on the host thread). The result's run id is the shot's. `seam_view`: the answer to seamView of the composite, made by the same Compose as
-// for a pair capture; empty when no composite was saved.
+// for a pair capture; empty when no composite was saved. `remake` (#471): when given, set to what the hand adjustment of the result needs
+// of the saved composite, made by Compose as for a pair capture (the same basis: the same remake, preview and check of a step).
 [[nodiscard]] inline WpdAgentV3Result ComposeCalibrationPair(const WpdAgentCalibrationShot& shot, const WpdAgentStillCaptureSetup& setup,
-    WpdAgentStillClock::time_point deadline, const WpdAgentStillCaptureBoundaries& io, std::optional<WpdAgentV3SeamView>& seam_view) {
+    WpdAgentStillClock::time_point deadline, const WpdAgentStillCaptureBoundaries& io, std::optional<WpdAgentV3SeamView>& seam_view,
+    std::optional<WpdAgentRemakeBasis>* remake = nullptr) {
     using namespace wpd_agent_still_capture_detail;
     seam_view.reset();
+    if (remake) remake->reset();
     if (!shot.run || shot.end == WpdAgentCalibrationShotEnd::failed)
         throw std::logic_error("a calibration pair without its verified originals cannot be composed");
     const auto id = records::RunId::Check(shot.run->Path().filename().string());
@@ -2028,9 +2032,10 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     WpdAgentStillCaptureRequest request{*id, {shot.originals[0].alias, shot.originals[1].alias}, shot.registration_digest, deadline, setup,
         WpdAgentCapturePurpose::calibration_decided};
     try {
-        Compose(request, *shot.run, pair, result, seam_view, io);
+        Compose(request, *shot.run, pair, result, seam_view, io, remake);
     } catch (...) {
         seam_view.reset();
+        if (remake) remake->reset();
         AppendRows(result, ResultReason::SaveUnavailable);
     }
     AddOriginalsAsShotRow(result, setup.composite_placement);
@@ -2045,9 +2050,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
 // compose the Agent runs.
 [[nodiscard]] inline WpdAgentV3Result ComposeDecidedCalibrationPair(const WpdAgentCalibrationShot& shot,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
-    std::optional<WpdAgentV3SeamView>& seam_view) {
+    std::optional<WpdAgentV3SeamView>& seam_view, std::optional<WpdAgentRemakeBasis>& remake) {
     WpdAgentStillCaptureBoundaries io;
-    return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used_condition), deadline, io, seam_view);
+    return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used_condition), deadline, io, seam_view, &remake);
 }
 
 } // namespace a0::phase0::experimental

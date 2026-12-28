@@ -58,7 +58,8 @@ WpdAgentRecalibrationBoundaries RowsBoundaries(std::vector<std::string>& log) {
     boundaries.read_mark = [] { return RecalibrationMarkState::not_calibrated; };
     boundaries.read_condition = [] { return std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>{}; };
     boundaries.compose_pair = [](const WpdAgentCalibrationShot&, const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>&,
-                                  WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&) -> WpdAgentV3Result {
+                                  WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&,
+                                  std::optional<WpdAgentRemakeBasis>&) -> WpdAgentV3Result {
         throw std::logic_error("no composite is made in these scenes");
     };
     boundaries.settings_read_folder = std::filesystem::path("unread-settings-folder");

@@ -305,11 +305,44 @@ enum class LiveHandButton { left, right, up, down, turn_counter_clockwise, turn_
 inline constexpr int kLiveHandSeamDxScreenSign = -1;     // screen right = sign * counts along the seam
 inline constexpr int kLiveHandSeamDyScreenSign = -1;     // screen down = sign * counts across it
 inline constexpr int kLiveHandRotationScreenSign = -1;   // screen clockwise = sign * counts about the axis
-// The counts of one press: 12 px and 4 px along and across the seam, 0.2 and 0.05 degrees about the axis (`fine` picks the small step).
-[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, bool fine) {
+// The size of one press: 12 px, 4 px or 1 px along and across the seam, 0.2, 0.05 or 0.05 degrees about the axis.
+enum class LiveHandStepSize { coarse, fine, pixel };
+// The name of a size in the log ("step=").
+[[nodiscard]] inline const char* LiveHandStepSizeCode(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return "coarse";
+    case LiveHandStepSize::fine: return "fine";
+    case LiveHandStepSize::pixel: return "pixel";
+    }
+    return "unknown";
+}
+// The word of a size on the screen (UTF-8), without its amounts.
+[[nodiscard]] inline std::string LiveHandStepSizeWord(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return "粗い";
+    case LiveHandStepSize::fine: return "細かい";
+    case LiveHandStepSize::pixel: return "最小";
+    }
+    return {};
+}
+// What one press of a switch that goes round the sizes picks next: coarse, fine, pixel and coarse again.
+[[nodiscard]] inline LiveHandStepSize NextLiveHandStepSize(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return LiveHandStepSize::fine;
+    case LiveHandStepSize::fine: return LiveHandStepSize::pixel;
+    case LiveHandStepSize::pixel: return LiveHandStepSize::coarse;
+    }
+    return LiveHandStepSize::coarse;
+}
+// The counts of one press. A size that is not one of the three gives no counts (never the counts of another size).
+[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, LiveHandStepSize size) {
     namespace ex = a0::m2::experimental;
-    const std::int32_t seam = fine ? ex::kHandFineSeamCounts : ex::kHandCoarseSeamCounts;
-    const std::int32_t turn = fine ? ex::kHandFineRotationCounts : ex::kHandCoarseRotationCounts;
+    std::int32_t seam = 0, turn = 0;
+    switch (size) {
+    case LiveHandStepSize::coarse: seam = ex::kHandCoarseSeamCounts; turn = ex::kHandCoarseRotationCounts; break;
+    case LiveHandStepSize::fine: seam = ex::kHandFineSeamCounts; turn = ex::kHandFineRotationCounts; break;
+    case LiveHandStepSize::pixel: seam = ex::kHandPixelSeamCounts; turn = ex::kHandPixelRotationCounts; break;
+    }
     switch (button) {
     case LiveHandButton::right: return {seam * kLiveHandSeamDxScreenSign, 0, 0};
     case LiveHandButton::left: return {-seam * kLiveHandSeamDxScreenSign, 0, 0};
@@ -319,6 +352,10 @@ inline constexpr int kLiveHandRotationScreenSign = -1;   // screen clockwise = s
     case LiveHandButton::turn_counter_clockwise: return {0, 0, -turn * kLiveHandRotationScreenSign};
     }
     return {};
+}
+// The same for a caller that chooses between the fine step and the coarse one only.
+[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, bool fine) {
+    return LiveHandCountsOf(button, fine ? LiveHandStepSize::fine : LiveHandStepSize::coarse);
 }
 // The amounts entered so far as the picture of B moves on C: to the right, downward, clockwise. Pixels are the JPEG's, degrees are degrees.
 struct LiveHandScreenMove { double right_px{}, down_px{}, clockwise_deg{}; };
@@ -622,6 +659,10 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed, bool ph
         return text + "）" + hint;
     }
     if (view.source == LivePlacementSource::after_capture) return "Cは撮影の後の位置で描いています" + hint;
+    // #471: the condition's own position is one that a person kept as the calibration. It is not moved until a person asks.
+    if (view.condition_kept_by_hand)
+        return std::string("Cは手で合わせて校正に入れた位置で描いています") +
+            (view.live_enabled ? "。自動では動かしません。映像から合わせ直す時は［自動調整］を押してください" : "");
     return "Cは条件の位置で描いています" + hint;
 }
 }
@@ -632,7 +673,7 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed, bool ph
     // A condition that changed after a hand step: the hand-set position is gone and, when the condition has a live estimate, one estimate is asked
     // for (said in front of the rest).
     if (view.hand_discarded_by_condition)
-        text = std::string("固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。") + (view.live_enabled ? "自動調整を 1 回行います。" : "") + text;
+        text = std::string("固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。") + (view.live_enabled && !view.condition_kept_by_hand ? "自動調整を 1 回行います。" : "") + text;
     return text;
 }
 // The state sentence only when something happened to P that the person is told (#437): a pair capture holds it, a position corrected from the photos or a

@@ -826,38 +826,38 @@ void HandStepOnTheRuntime(){
     CHECK(rig.runtime->DrawnWithPlacement(Drawn(rig)));
     const auto jobs=rig.jobs.size();
     // The press: accepted, and P is not moved until it has been drawn.
-    auto result=rig.runtime->HandStep(H(3,0,0),Drawn(rig),true);
-    CHECK(result.outcome==LiveHandOutcome::accepted && result.total==H(3,0,0) && !result.withdrew_estimate);
+    auto result=rig.runtime->HandStep(H(12,0,0),Drawn(rig),true);
+    CHECK(result.outcome==LiveHandOutcome::accepted && result.total==H(12,0,0) && !result.withdrew_estimate);
     auto status=rig.runtime->Status();
-    CHECK(SameNine(status.placement.mapping,estimated.mapping) && status.placement.serial==estimated.serial && status.placement.hand_wanted==H(3,0,0));
-    CHECK(rig.hand_checks.size()==1 && SameNine(rig.hand_checks[0].first,estimated.mapping) && rig.hand_checks[0].second==H(3,0,0));
+    CHECK(SameNine(status.placement.mapping,estimated.mapping) && status.placement.serial==estimated.serial && status.placement.hand_wanted==H(12,0,0));
+    CHECK(rig.hand_checks.size()==1 && SameNine(rig.hand_checks[0].first,estimated.mapping) && rig.hand_checks[0].second==H(12,0,0));
     const auto held=rig.runtime->CurrentPlan();
     // A press before the one before it was drawn: the sum of both, solved from the same base.
-    CHECK(rig.runtime->HandStep(H(1,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
-    CHECK(rig.hand_checks.size()==2 && SameNine(rig.hand_checks[1].first,estimated.mapping) && rig.hand_checks[1].second==H(4,0,0));
+    CHECK(rig.runtime->HandStep(H(4,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+    CHECK(rig.hand_checks.size()==2 && SameNine(rig.hand_checks[1].first,estimated.mapping) && rig.hand_checks[1].second==H(16,0,0));
     auto pass=rig.Pass();
     CHECK(!pass.job_ran && pass.rebaked && rig.jobs.size()==jobs && rig.runtime->CurrentPlan()!=held);
     status=rig.runtime->Status();
-    const auto by_hand=SolvedByHand(estimated.mapping,H(4,0,0));
+    const auto by_hand=SolvedByHand(estimated.mapping,H(16,0,0));
     CHECK(status.placement.source==LivePlacementSource::manual && SameNine(status.placement.mapping,by_hand) && status.placement.serial==estimated.serial+1);
-    CHECK(status.placement.hand_entered==H(4,0,0) && status.placement.base_source==LivePlacementSource::auto_start && !status.placement.hand_wanted);
+    CHECK(status.placement.hand_entered==H(16,0,0) && status.placement.base_source==LivePlacementSource::auto_start && !status.placement.hand_wanted);
     CHECK(rig.runtime->CurrentPlan() && SameNine(rig.runtime->CurrentPlan()->live->baked,by_hand));   // what C draws is P itself, to the bit
     CHECK(rig.runtime->DrawnWithPlacement(Drawn(rig)) && !rig.runtime->DrawnWithPlacement(held));
     CHECK(Contains(rig.LogText(),"C live_placement serial="+std::to_string(status.placement.serial)+" source=manual "+LivePlacementFields(by_hand)+" condition_sha256="+kSha+
-        " drawn=1 "+LivePlacementCameraFields()+" base_source=auto-start "+LivePlacementManualFields(H(4,0,0))+" quality_accepted=0"));
-    CHECK(Contains(rig.LogText(),"C live_hand_step result=accepted delta_seam_dx_counts=1"));
+        " drawn=1 "+LivePlacementCameraFields()+" base_source=auto-start "+LivePlacementManualFields(H(16,0,0))+" quality_accepted=0"));
+    CHECK(Contains(rig.LogText(),"C live_hand_step result=accepted delta_seam_dx_counts=4"));
     // The screen was not drawn with P (the plan that was drawn before the bake): the press is refused, and so is a press while Live is stopped.
     const auto before=rig.runtime->Status().placement;
-    CHECK(rig.runtime->HandStep(H(1,0,0),held,true).outcome==LiveHandOutcome::refused_not_drawn);
-    CHECK(rig.runtime->HandStep(H(1,0,0),Drawn(rig),false).outcome==LiveHandOutcome::refused_stopped);
-    CHECK(rig.runtime->HandStep(H(1,0,0),nullptr,true).outcome==LiveHandOutcome::refused_not_drawn);
+    CHECK(rig.runtime->HandStep(H(4,0,0),held,true).outcome==LiveHandOutcome::refused_not_drawn);
+    CHECK(rig.runtime->HandStep(H(4,0,0),Drawn(rig),false).outcome==LiveHandOutcome::refused_stopped);
+    CHECK(rig.runtime->HandStep(H(4,0,0),nullptr,true).outcome==LiveHandOutcome::refused_not_drawn);
     CHECK(rig.runtime->HandStep(H(),Drawn(rig),true).outcome==LiveHandOutcome::refused_zero);
     status=rig.runtime->Status();
     CHECK(status.placement.serial==before.serial && SameNine(status.placement.mapping,before.mapping) && !status.placement.hand_wanted && rig.hand_checks.size()==2);
     CHECK(Contains(rig.LogText(),"C live_hand_step result=not-drawn") && Contains(rig.LogText(),"C live_hand_step result=stopped"));
     // The sum comes back to 0: P goes back to the estimate it was, with its source, and no hand mark stays; nothing is checked for it.
     const auto checked=rig.hand_checks.size();
-    result=rig.runtime->HandStep(H(-4,0,0),Drawn(rig),true);
+    result=rig.runtime->HandStep(H(-16,0,0),Drawn(rig),true);
     CHECK(result.outcome==LiveHandOutcome::accepted && result.returned_to_base && rig.hand_checks.size()==checked);
     pass=rig.Pass();
     CHECK(pass.rebaked);
@@ -884,7 +884,7 @@ void HandStepWithdrawsTheEstimateOnTheRuntime(){
         ConnectTestChecks(rig);
         rig.runtime->PublishBase(rig.plan);
         CHECK(rig.runtime->Status().placement.activity==LivePlacementActivity::requested);
-        const auto result=rig.runtime->HandStep(H(3,0,0),rig.runtime->BasePlan(),true);
+        const auto result=rig.runtime->HandStep(H(12,0,0),rig.runtime->BasePlan(),true);
         CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate);
         rig.script={Estimate(Pose{0.9,0,0,0,0,0})};
         for(int k=0;k<5;++k)(void)rig.Pass();
@@ -906,7 +906,7 @@ void HandStepWithdrawsTheEstimateOnTheRuntime(){
         LiveHandResult during{};
         rig.estimator=[&](const LiveJob& job,const render::BgrImage&,const render::BgrImage&){
             rig.jobs.push_back(job);
-            during=rig.runtime->HandStep(H(3,0,0),drawn,true);
+            during=rig.runtime->HandStep(H(12,0,0),drawn,true);
             return Estimate(Pose{0.9,0,0,0,0,0});
         };
         const auto pass=rig.Pass();
@@ -947,18 +947,18 @@ void HandStepWinsOverTheEstimateThatIsChecked(){
             if(answer==Answer::refuse){out.status=LiveHandCheck::Status::refused_envelope;out.exceeded={"position"};return out;}
             out.status=LiveHandCheck::Status::accepted;out.mapping=SolvedByHand(base,total);return out;
         };
-        const auto result=rig.runtime->HandStep(H(3,0,0),Drawn(rig),true);
+        const auto result=rig.runtime->HandStep(H(12,0,0),Drawn(rig),true);
         CHECK(inside==1 && inner.job_ran && inner.accept==LiveAcceptKind::applied);
         // While the press was checked, the estimate's position was not baked and P did not move.
         CHECK(!inner.rebaked && rig.runtime->CurrentPlan()==held && rig.runtime->Status().placement.serial==before.serial);
         if(answer==Answer::accept){
-            CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && result.total==H(3,0,0));
+            CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && result.total==H(12,0,0));
             const auto pass=rig.Pass();
             CHECK(!pass.job_ran && pass.rebaked);
             const auto status=rig.runtime->Status();
-            const auto by_hand=SolvedByHand(before.mapping,H(3,0,0));
+            const auto by_hand=SolvedByHand(before.mapping,H(12,0,0));
             CHECK(status.placement.source==LivePlacementSource::manual && status.placement.base_source==LivePlacementSource::auto_start && SameNine(status.placement.mapping,by_hand));
-            CHECK(status.placement.serial==before.serial+1 && status.placement.hand_entered==H(3,0,0) && status.placement.counters.placed==before.counters.placed);
+            CHECK(status.placement.serial==before.serial+1 && status.placement.hand_entered==H(12,0,0) && status.placement.counters.placed==before.counters.placed);
             CHECK(status.placement.activity==LivePlacementActivity::idle && rig.runtime->CurrentPlan() && SameNine(rig.runtime->CurrentPlan()->live->baked,by_hand));
             CHECK(!SameNine(rig.runtime->CurrentPlan()->live->baked,estimated) && !Contains(rig.LogText(),"source=auto-button"));
             // Nothing moves the hand position afterwards.
@@ -1015,7 +1015,7 @@ void HandStepWinsOverTheEstimateThatIsBaked(){
     int calls=0;
     const std::function<bool()> stop=[&]{
         if(++calls==4){   // before the job (1), after it (2), before the bake (3), in the bake (4)
-            press=std::thread([&]{result=rig.runtime->HandStep(H(3,0,0),held,true);});
+            press=std::thread([&]{result=rig.runtime->HandStep(H(12,0,0),held,true);});
             entered_future.wait();
         }
         return false;
@@ -1029,7 +1029,7 @@ void HandStepWinsOverTheEstimateThatIsBaked(){
     CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate);
     CHECK(rig.Pass().rebaked);
     const auto status=rig.runtime->Status();
-    const auto by_hand=SolvedByHand(before.mapping,H(3,0,0));
+    const auto by_hand=SolvedByHand(before.mapping,H(12,0,0));
     CHECK(status.placement.source==LivePlacementSource::manual && SameNine(status.placement.mapping,by_hand) && status.placement.serial==before.serial+1);
     CHECK(rig.runtime->CurrentPlan() && SameNine(rig.runtime->CurrentPlan()->live->baked,by_hand) && !SameNine(rig.runtime->CurrentPlan()->live->baked,estimated));
     CHECK(status.placement.counters.placed==before.counters.placed && !Contains(rig.LogText(),"source=auto-button"));
@@ -1053,7 +1053,7 @@ void PIsDrawnBeforeTheEstimate(){
         // Until P is drawn: a pair capture and a hand press are refused, and nothing changes.
         const auto before=next.runtime->Status().placement;
         CHECK(next.runtime->BeginCapture(next.runtime->BasePlan()).admission==LiveCaptureAdmission::not_drawn);
-        CHECK(next.runtime->HandStep(H(3,0,0),next.runtime->BasePlan(),true).outcome==LiveHandOutcome::refused_not_drawn);
+        CHECK(next.runtime->HandStep(H(12,0,0),next.runtime->BasePlan(),true).outcome==LiveHandOutcome::refused_not_drawn);
         CHECK(next.runtime->Status().placement.serial==before.serial && !next.runtime->Status().placement.capturing);
         next.script={Estimate(Pose{0.1,0,0,0.5,0,0})};
         const auto pass=next.Pass();
@@ -1071,7 +1071,7 @@ void PIsDrawnBeforeTheEstimate(){
         next.ready=false;   // no pair of frames: the estimate waits
         const auto pass=next.Pass();
         CHECK(!pass.job_ran && pass.rebaked && next.runtime->DrawnWithPlacement(Drawn(next)));
-        CHECK(next.runtime->HandStep(H(3,0,0),Drawn(next),true).outcome==LiveHandOutcome::accepted);
+        CHECK(next.runtime->HandStep(H(12,0,0),Drawn(next),true).outcome==LiveHandOutcome::accepted);
         next.ready=true;next.script={Estimate(Pose{0.1,0,0,0.5,0,0})};
         for(int k=0;k<5;++k)(void)next.Pass();
         CHECK(next.jobs.empty() && next.runtime->Status().placement.source==LivePlacementSource::manual && next.runtime->Status().placement.counters.jobs==carried.Counters().jobs);
@@ -1138,7 +1138,7 @@ void CaptureFreezesTheRuntime(){
     ConnectTestChecks(rig);
     rig.PlaceFirst(Pose{0.3,-0.2,0.5,1.5,-1.0,0.0});
     const auto drawn_p=rig.runtime->Status().placement;
-    CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);   // waits to be drawn
+    CHECK(rig.runtime->HandStep(H(12,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);   // waits to be drawn
     const auto wanted=rig.runtime->PlacementMachine().WantedSerial();
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     const auto begin=rig.runtime->BeginCapture(Drawn(rig));
@@ -1151,7 +1151,7 @@ void CaptureFreezesTheRuntime(){
     auto status=rig.runtime->Status();
     CHECK(rig.jobs.size()==jobs && SameNine(status.placement.mapping,drawn_p.mapping) && status.placement.serial==drawn_p.serial && !status.placement.hand_wanted);
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::capturing);
-    CHECK(rig.runtime->HandStep(H(1,0,0),Drawn(rig),true).outcome==LiveHandOutcome::refused_capturing);
+    CHECK(rig.runtime->HandStep(H(4,0,0),Drawn(rig),true).outcome==LiveHandOutcome::refused_capturing);
     CHECK(rig.runtime->BeginCapture(Drawn(rig)).admission==LiveCaptureAdmission::already_capturing);
     CHECK(Contains(rig.LogText(),"C live_capture_request admission=accepted serial="+std::to_string(drawn_p.serial)+" source=auto-start dropped_pending=1"));
     // No JPEG: P is free, and the request that was kept runs once.
@@ -1171,14 +1171,14 @@ void CaptureFreezesTheRuntime(){
     CHECK(Contains(rig.LogText(),"C live_placement_after_capture serial="+std::to_string(now.serial)+" level=confirmed before_source=auto-button") && Contains(rig.LogText(),"seam_difference_px=0.5 "));
     for(int k=0;k<20;++k){const auto idle=rig.Pass();CHECK(!idle.job_ran && !idle.rebaked);}
     // A hand position stays by hand when the JPEG fell to the condition's position.
-    CHECK(rig.runtime->HandStep(H(0,3,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+    CHECK(rig.runtime->HandStep(H(0,12,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
     (void)rig.Pass();
     const auto hand=rig.runtime->Status().placement;
     const auto hand_grant=rig.runtime->BeginCapture(Drawn(rig)).grant;
-    CHECK(hand_grant && hand_grant->source==LivePlacementSource::manual && hand_grant->hand_entered==H(0,3,0) && hand_grant->base_source==LivePlacementSource::auto_button);
+    CHECK(hand_grant && hand_grant->source==LivePlacementSource::manual && hand_grant->hand_entered==H(0,12,0) && hand_grant->base_source==LivePlacementSource::auto_button);
     CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{},{},std::nullopt},"G4",kSha,std::nullopt,hand_grant->serial));
     status=rig.runtime->Status();
-    CHECK(status.placement.source==LivePlacementSource::manual && SameNine(status.placement.mapping,hand.mapping) && status.placement.serial==hand.serial && status.placement.hand_entered==H(0,3,0));
+    CHECK(status.placement.source==LivePlacementSource::manual && SameNine(status.placement.mapping,hand.mapping) && status.placement.serial==hand.serial && status.placement.hand_entered==H(0,12,0));
     CHECK(!rig.Pass().rebaked && SameNine(rig.runtime->CurrentPlan()->live->baked,hand.mapping));   // the live view is still at the hand position
 }
 
@@ -1195,7 +1195,7 @@ void CaptureDuringTheBakeKeepsP(){
         const auto drawn_p=rig.runtime->Status().placement;
         const auto held=rig.runtime->CurrentPlan();
         CHECK(held && SameNine(held->live->baked,drawn_p.mapping));
-        if(by_hand)CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        if(by_hand)CHECK(rig.runtime->HandStep(H(12,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
         else{
             CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
             rig.script={Estimate(Pose{0.31,-0.2,0.5,1.0,-1.0,0.0})};
@@ -1248,7 +1248,7 @@ void BakeOfPFailedRefusesHandAndCapture(){
     const auto before=rig.runtime->Status().placement;
     for(const auto& drawn:{Drawn(rig),rig.runtime->BasePlan()}){
         CHECK(!rig.runtime->DrawnWithPlacement(drawn));
-        CHECK(rig.runtime->HandStep(H(3,0,0),drawn,true).outcome==LiveHandOutcome::refused_not_drawn);
+        CHECK(rig.runtime->HandStep(H(12,0,0),drawn,true).outcome==LiveHandOutcome::refused_not_drawn);
         const auto begin=rig.runtime->BeginCapture(drawn);
         CHECK(begin.admission==LiveCaptureAdmission::not_drawn && !begin.grant);
     }
@@ -1283,7 +1283,7 @@ void TableAfterTheCaptureIsStillP(){
     CHECK(rig.runtime->DrawnWithPlacement(old_table));
     const auto pass=rig.Pass();
     CHECK(!pass.rebaked && rig.runtime->CurrentPlan()==old_table);
-    CHECK(rig.runtime->HandStep(H(3,0,0),old_table,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1);
+    CHECK(rig.runtime->HandStep(H(12,0,0),old_table,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1);
 }
 
 // Fourteen presses of the buttons (the two step sizes, along, across and about the axis) that come in every phase of the drawing of the position before
@@ -1390,7 +1390,7 @@ void PressBeforeAnEstimateIsDrawnIsNotStackedOnIt(){
     context.hand_undrawn=false;   // no check of the window was accepted: the window did not give P this position
     context.bake_failed=rig.runtime->Status().bake_failed;context.capturing=placed.capturing;context.live_running=true;
     CHECK(RouteLiveHandPress(context)==LiveHandPressRoute::start);   // not queue: the press is not held to be added on top of the estimate
-    CHECK(rig.runtime->HandStep(H(3,0,0),old_table,true).outcome==LiveHandOutcome::refused_not_drawn);
+    CHECK(rig.runtime->HandStep(H(12,0,0),old_table,true).outcome==LiveHandOutcome::refused_not_drawn);
     CHECK(rig.hand_checks.empty() && Contains(rig.LogText(),"C live_hand_step result=not-drawn"));
     // the picture is drawn with the estimate: P is the estimate, with no hand mark, and the press left nothing behind
     const auto drawn=Drawn(rig);
@@ -1400,7 +1400,7 @@ void PressBeforeAnEstimateIsDrawnIsNotStackedOnIt(){
     for(int k=0;k<5;++k)(void)rig.Pass();
     CHECK(rig.hand_checks.empty() && !rig.runtime->Status().placement.hand_entered && SameNine(rig.runtime->Status().placement.mapping,placed.mapping));
     // a press made against the picture that is drawn now is entered, on the estimate
-    CHECK(rig.runtime->HandStep(H(3,0,0),drawn,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1 && SameNine(rig.hand_checks.back().first,placed.mapping));
+    CHECK(rig.runtime->HandStep(H(12,0,0),drawn,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1 && SameNine(rig.hand_checks.back().first,placed.mapping));
 }
 
 // A stop that comes while a job runs: the job did not estimate anything for this session (the request stays, and the next start continues it once),
@@ -1773,11 +1773,11 @@ void PhotoCorrectionIsDropped(){
         if(!Usable(rig)){Check(false,"plan");return;}
         ConnectTestChecks(rig);
         rig.PlaceFirst(kEstimatePose);
-        CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        CHECK(rig.runtime->HandStep(H(12,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
         const auto before=rig.runtime->PlacementMachine();
         rig.runtime->DropWaitingCorrection("worker-start-failed");
         const auto after=rig.runtime->PlacementMachine();
-        CHECK(after.View().hand_wanted==H(3,0,0) && after.WantedSerial()==before.WantedSerial() && NineBits(after.Wanted(),before.Wanted()));
+        CHECK(after.View().hand_wanted==H(12,0,0) && after.WantedSerial()==before.WantedSerial() && NineBits(after.Wanted(),before.Wanted()));
         CHECK(!after.View().photo_corrected_not_drawn && rig.Lines("C live_photo_correction_dropped")==0);
     }
     // (iii) nothing waits
@@ -1830,11 +1830,11 @@ void PhotoCorrectionIsDropped(){
         ConnectTestChecks(rig);
         rig.PlaceFirst(kEstimatePose);
         const auto before=rig.runtime->Status().placement;
-        CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        CHECK(rig.runtime->HandStep(H(12,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
         (void)rig.Pass();
-        CHECK(rig.runtime->HandStep(H(0,1,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        CHECK(rig.runtime->HandStep(H(0,4,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
         (void)rig.Pass();
-        CHECK(rig.runtime->Status().placement.source==LivePlacementSource::manual && rig.runtime->Status().placement.hand_entered==H(3,1,0));
+        CHECK(rig.runtime->Status().placement.source==LivePlacementSource::manual && rig.runtime->Status().placement.hand_entered==H(12,4,0));
         const auto checked=rig.hand_checks.size();
         const auto back=rig.runtime->ReturnToAutomatic(Drawn(rig),true);
         CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base && rig.hand_checks.size()==checked);
@@ -1842,7 +1842,7 @@ void PhotoCorrectionIsDropped(){
         const auto status=rig.runtime->Status().placement;
         CHECK(NineBits(status.mapping,before.mapping) && status.source==LivePlacementSource::auto_start && status.serial==before.serial+3 && !status.hand_entered && status.hand_returned);
         CHECK(rig.runtime->CurrentPlan() && NineBits(rig.runtime->CurrentPlan()->live->baked,before.mapping));
-        CHECK(Contains(rig.LogText(),"C live_return_to_automatic result=accepted delta_seam_dx_counts=-3 delta_seam_dy_counts=-1 delta_rotation_counts=0 total_seam_dx_counts=0 "
+        CHECK(Contains(rig.LogText(),"C live_return_to_automatic result=accepted delta_seam_dx_counts=-12 delta_seam_dy_counts=-4 delta_rotation_counts=0 total_seam_dx_counts=0 "
             "total_seam_dy_counts=0 total_rotation_counts=0 returned_to_base=1 "));
         // Nothing was entered by hand now: refused, and nothing changes.
         const auto zero=rig.runtime->ReturnToAutomatic(Drawn(rig),true);

@@ -83,7 +83,7 @@ public static class WpdCameraAgentProtocolV2
         Array.AsReadOnly(["left", "right", "up", "down", "rotateCcw", "rotateCw"]);
 
     /// <summary>The size table of <c>hello</c>, in its fixed order. Case matters.</summary>
-    public static IReadOnlyList<string> StepSizeNames { get; } = Array.AsReadOnly(["fine", "coarse"]);
+    public static IReadOnlyList<string> StepSizeNames { get; } = Array.AsReadOnly(["fine", "coarse", "pixel"]);
 
     public static class ResultCodes
     {
@@ -175,6 +175,7 @@ public enum WpdV2StepSize
 {
     Fine,
     Coarse,
+    Pixel,
 }
 
 public enum WpdV2CompositeStatus

@@ -1011,11 +1011,12 @@ void BandTexts(const fs::path& folder) {
             "position after a step: " + label);
         CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted");
         Expect(HandNotice(State(agent)) == LiveHandSeenSerialStaleText(), "the stale sentence: " + label);
-        // The two sizes of a step are said by the functions of the buttons.
+        // The three sizes of a step are said by the functions of the buttons.
         std::string raw;
         const auto hello = Hello(agent, &raw);
-        Expect(hello.has_value() && hello->sizes.size() == 2 && hello->sizes[0].text == AgentStepSizeText(true) && hello->sizes[1].text == AgentStepSizeText(false) &&
-            hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）", "the sizes of a step: " + label);
+        Expect(hello.has_value() && hello->sizes.size() == 3 && hello->sizes[0].text == AgentStepSizeText(LiveHandStepSize::fine) &&
+            hello->sizes[1].text == AgentStepSizeText(LiveHandStepSize::coarse) && hello->sizes[2].text == AgentStepSizeText(LiveHandStepSize::pixel) &&
+            hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）" && hello->sizes[2].text == "最小（1 px・0.05°）", "the sizes of a step: " + label);
         StopAndWait(agent);
         state = State(agent);
         Expect(RowText(state, "status") == kAgentCompositeLiveStoppedText, "a stopped Live: " + label);

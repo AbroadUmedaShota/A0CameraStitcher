@@ -286,7 +286,7 @@ struct Pair {
     void Release(){a.ReleaseChecks();b.ReleaseChecks();}
     bool WaitEntered(int count){const bool first=a.WaitEntered(count);return b.WaitEntered(count) && first;}
     void Move(){a.MoveMachine();b.MoveMachine();}
-    void PressBoth(LiveHandButton button,bool fine=false){lane.fine=fine;old.hand_fine=fine;(void)lane.Press(button);old.PressLiveHand(button);}
+    void PressBoth(LiveHandButton button,bool fine=false){lane.step=fine?LiveHandStepSize::fine:LiveHandStepSize::coarse;old.hand_fine=fine;(void)lane.Press(button);old.PressLiveHand(button);}
     void AdvanceBoth(){lane.Advance();old.AdvanceLiveHand();}
     void BakeDraw(){Settle();a.Bake();b.Bake();a.Draw();b.Draw();}
     void Stopping(bool value){a.screen.stopping=value;b.screen.stopping=value;}
@@ -355,7 +355,7 @@ std::string RunScript(unsigned seed,unsigned length,std::string& trace,bool with
         case 'p':{
             const auto button=kButtons[rng.Next(6)];
             const bool fine=rng.Next(2)==1;
-            pair.lane.fine=fine;pair.old.hand_fine=fine;
+            pair.lane.step=fine?LiveHandStepSize::fine:LiveHandStepSize::coarse;pair.old.hand_fine=fine;
             (void)pair.lane.Press(button);pair.old.PressLiveHand(button);
             break;}
         case 'a':pair.Settle();pair.lane.Advance();pair.old.AdvanceLiveHand();break;
@@ -620,6 +620,46 @@ void PressesThatAddUpToNothing(){
     CHECK(HasLine(s.screen.lines,"C ui_live_hand_queue_run presses=2") && HasLine(s.screen.lines,"sum_is_zero=1"));
     CHECK(s.entered.load()==1);
 }
+// The smallest step (1 px): the step switch at it and the size given with the press enter the same count and say the same word in the log. Four of them
+// are one fine step, and the way back is the position before the first press.
+void TheSmallestStep(){
+    LaneRun run;
+    auto& s=run.session;auto& lane=run.lane;
+    CHECK(lane.step==LiveHandStepSize::coarse);   // the switch starts at the coarse step
+    const auto start=s.screen.runtime->Status().placement;
+    const auto entered=[&]{return s.screen.runtime->Status().placement.hand_entered;};
+    const auto settle=[&]{WaitReady(lane.future);lane.Advance();s.Bake();s.Draw();lane.Advance();};
+    const auto line_of=[&](std::size_t from){return s.screen.lines.size()>from?s.screen.lines[from]:std::string();};
+    const auto one=LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::pixel);
+    CHECK(one==H(-1,0,0));
+    lane.step=LiveHandStepSize::pixel;
+    auto before=s.screen.lines.size();
+    CHECK(lane.Press(LiveHandButton::right)==LiveHandPressResult::started);
+    CHECK(Contains(line_of(before),"button=right step=pixel delta_seam_dx_counts=-1 delta_seam_dy_counts=0 delta_rotation_counts=0 "));
+    settle();
+    CHECK(entered()==std::optional<ex::HandCounts>(one));
+    // The size of the press is used and the switch is not read.
+    lane.step=LiveHandStepSize::coarse;
+    before=s.screen.lines.size();
+    CHECK(lane.Press(LiveHandButton::right,LiveHandStepSize::pixel,s.screen.runtime->Status().placement.serial)==LiveHandPressResult::started);
+    CHECK(Contains(line_of(before),"button=right step=pixel delta_seam_dx_counts=-1 "));
+    settle();
+    for(int i=0;i<2;++i){CHECK(lane.Press(LiveHandButton::right,LiveHandStepSize::pixel)==LiveHandPressResult::started);settle();}
+    CHECK(entered()==std::optional<ex::HandCounts>(LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::fine)));
+    for(int i=0;i<4;++i){CHECK(lane.Press(LiveHandButton::left,LiveHandStepSize::pixel)==LiveHandPressResult::started);settle();}
+    const auto back=s.screen.runtime->Status().placement;
+    CHECK(!back.hand_entered && back.source==start.source && back.mapping.pose.tx_mm==start.mapping.pose.tx_mm && back.mapping.pose.ty_mm==start.mapping.pose.ty_mm &&
+        back.mapping.pose.rz_deg==start.mapping.pose.rz_deg);
+    // The three sizes in one waiting sum: 12 px, 4 px and 1 px to the right are 17 px.
+    s.HoldChecks();
+    const int entered_now=s.entered.load();
+    CHECK(lane.Press(LiveHandButton::up,LiveHandStepSize::pixel)==LiveHandPressResult::started);
+    CHECK(s.WaitEntered(entered_now+1));
+    for(const auto size:{LiveHandStepSize::coarse,LiveHandStepSize::fine,LiveHandStepSize::pixel})CHECK(lane.Press(LiveHandButton::right,size)==LiveHandPressResult::queued);
+    CHECK(lane.queued==H(-17,0,0) && lane.queued_presses==3);
+    s.ReleaseChecks();
+    WaitReady(lane.future);lane.Advance();(void)lane.Drain();
+}
 // A refused check takes what waited with it, and the sentence says how many.
 void ARefusedCheckTakesWhatWaited(){
     LaneRun run;
@@ -844,7 +884,7 @@ void SeenSerial(){
     WaitReady(lane.future);lane.Advance();
     CHECK(lane.queued_presses==1);
     // The size of one press can be given: the step switch is not read.
-    lane.fine=false;
+    lane.step=LiveHandStepSize::coarse;
     s.Bake();s.Draw();lane.Advance();WaitReady(lane.future);lane.Advance();
     const auto before=s.screen.lines.size();
     s.Bake();s.Draw();
@@ -1274,17 +1314,17 @@ void TheChecks(){
     LiveCoverGate gate;LiveHandCheckCounters counters;
     const auto base=s.screen.runtime->Status().placement.mapping;
     const auto hand=MakeLiveHandChecker(s.condition,gate,2);
-    const auto small=hand(base,H(2,0,0));
+    const auto small=hand(base,H(8,0,0));
     CHECK(small.status==LiveHandCheck::Status::accepted && small.seam_covered && small.output_covered);
     CHECK(gate.entered.load()==1 && gate.inside.load()==0 && gate.peak.load()==1 && gate.waiting.load()==0);
     // Far beyond the envelope: refused by the envelope, with the code of the component that went over.
-    const auto far=hand(base,H(10000,0,0));
+    const auto far=hand(base,H(40000,0,0));
     CHECK(far.status==LiveHandCheck::Status::refused_envelope && !far.exceeded.empty());
     CHECK(gate.entered.load()==2);
     // The same answers as the check of the confirmed position itself, which the factory turns into the runtime's form.
     ex::HandStepInput input;
     input.parameters=&s.condition.profile.parameters;input.seam_column=s.condition.condition.seam.column;input.base_pose=s.condition.condition.base_pose;
-    input.envelope=s.condition.condition.registration.envelope;input.hand_base=base;input.total=H(10000,0,0);input.threads=2;
+    input.envelope=s.condition.condition.registration.envelope;input.hand_base=base;input.total=H(40000,0,0);input.threads=2;
     const auto direct=ex::CheckHandStep(input);
     CHECK(direct.status==ex::HandStepStatus::refused_envelope);
     std::vector<std::string> direct_codes;
@@ -1296,7 +1336,7 @@ void TheChecks(){
     // The counts: a check around a check counts how many run at once, at most, and in all.
     int answers=0;
     const auto counted=CountedLiveHandChecker([&](const ex::RegisteredMapping& b,const ex::HandCounts& t){++answers;return StubCheck(b,t);},counters);
-    (void)counted(base,H(1,0,0));(void)counted(base,H(2,0,0));
+    (void)counted(base,H(4,0,0));(void)counted(base,H(8,0,0));
     CHECK(answers==2 && counters.total.load()==2 && counters.peak.load()==1 && counters.running.load()==0);
     CHECK(!CountedLiveHandChecker(LiveHandChecker{},counters));
     // The gate holds a check inside it while the other waits.
@@ -1410,6 +1450,7 @@ int main(int argc,char* argv[]){
         step("burst");Burst();
         step("a press while a check runs");PressWhileACheckRuns();
         step("presses that add up to nothing");PressesThatAddUpToNothing();
+        step("the smallest step");TheSmallestStep();
         step("a refused check");ARefusedCheckTakesWhatWaited();
         step("not drawn in time");NotDrawnInTime();
         step("live stops");LiveStopsWhilePressesWait();

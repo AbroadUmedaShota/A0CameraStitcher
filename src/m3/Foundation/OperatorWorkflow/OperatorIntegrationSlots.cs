@@ -50,6 +50,8 @@ public static class OperatorIntegrationSlots
 
     public const string StepCoarseLabel = "粗い";
 
+    public const string StepPixelLabel = "最小";
+
     /// <summary>
     /// Each placeholder decision is always a block with its reason. No path permits one yet.
     /// </summary>

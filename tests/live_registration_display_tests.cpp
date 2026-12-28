@@ -541,23 +541,36 @@ void PlacementTexts(){
 // window smoke; here the table is held to its own words.
 void HandTexts(){
     using ex::HandCounts;
-    // The six buttons, two sizes: the counts, and the direction that the sentence names for the same counts.
+    // The six buttons, three sizes: the counts, and the direction that the sentence names for the same counts.
     const std::vector<std::pair<LiveHandButton,const char*>> buttons{{LiveHandButton::right,"左右 右へ"},{LiveHandButton::left,"左右 左へ"},{LiveHandButton::down,"上下 下へ"},
         {LiveHandButton::up,"上下 上へ"},{LiveHandButton::turn_clockwise,"回り 時計回りに"},{LiveHandButton::turn_counter_clockwise,"回り 反時計回りに"}};
     for(const auto& button:buttons){
-        for(const bool fine:{false,true}){
-            const auto counts=LiveHandCountsOf(button.first,fine);
+        for(const auto size:{LiveHandStepSize::coarse,LiveHandStepSize::fine,LiveHandStepSize::pixel}){
+            const auto counts=LiveHandCountsOf(button.first,size);
             const bool turn=button.first==LiveHandButton::turn_clockwise || button.first==LiveHandButton::turn_counter_clockwise;
             const int amount=std::abs(turn?counts.rotation:counts.seam_dx+counts.seam_dy);
-            CHECK(amount==(turn?(fine?1:4):(fine?1:3)));                         // 12 px = 3, 4 px = 1, 0.2 degrees = 4, 0.05 degrees = 1
+            // 12 px = 12, 4 px = 4, 1 px = 1, 0.2 degrees = 4, 0.05 degrees = 1 (the smallest step turns as the fine one)
+            CHECK(amount==(size==LiveHandStepSize::coarse?(turn?4:12):size==LiveHandStepSize::fine?(turn?1:4):1));
             CHECK((counts.seam_dx!=0)+(counts.seam_dy!=0)+(counts.rotation!=0)==1);   // one axis at a time
             CHECK(Contains(LiveHandMovesText(counts),button.second));
         }
+        // The choice between two sizes gives the counts of the fine step and of the coarse one.
+        CHECK(LiveHandCountsOf(button.first,true)==LiveHandCountsOf(button.first,LiveHandStepSize::fine) &&
+            LiveHandCountsOf(button.first,false)==LiveHandCountsOf(button.first,LiveHandStepSize::coarse));
+        // A size that is none of the three enters nothing (never the counts of another size).
+        CHECK(LiveHandCountsOf(button.first,static_cast<LiveHandStepSize>(99)).IsZero());
     }
+    // The names and the words of the sizes, and what the switch picks next: coarse, fine, smallest and coarse again.
+    CHECK(std::string(LiveHandStepSizeCode(LiveHandStepSize::coarse))=="coarse" && std::string(LiveHandStepSizeCode(LiveHandStepSize::fine))=="fine" &&
+        std::string(LiveHandStepSizeCode(LiveHandStepSize::pixel))=="pixel" && std::string(LiveHandStepSizeCode(static_cast<LiveHandStepSize>(99)))=="unknown");
+    CHECK(LiveHandStepSizeWord(LiveHandStepSize::coarse)=="粗い" && LiveHandStepSizeWord(LiveHandStepSize::fine)=="細かい" && LiveHandStepSizeWord(LiveHandStepSize::pixel)=="最小");
+    CHECK(NextLiveHandStepSize(LiveHandStepSize::coarse)==LiveHandStepSize::fine && NextLiveHandStepSize(LiveHandStepSize::fine)==LiveHandStepSize::pixel &&
+        NextLiveHandStepSize(LiveHandStepSize::pixel)==LiveHandStepSize::coarse);
     // Opposite buttons cancel exactly in counts (the sum comes back to exactly 0 whatever the order).
     for(const auto& pair:std::vector<std::pair<LiveHandButton,LiveHandButton>>{{LiveHandButton::right,LiveHandButton::left},{LiveHandButton::down,LiveHandButton::up},
         {LiveHandButton::turn_clockwise,LiveHandButton::turn_counter_clockwise}})
-        for(const bool fine:{false,true})CHECK(ex::AddHandCounts(LiveHandCountsOf(pair.first,fine),LiveHandCountsOf(pair.second,fine)).IsZero());
+        for(const auto size:{LiveHandStepSize::coarse,LiveHandStepSize::fine,LiveHandStepSize::pixel})
+            CHECK(ex::AddHandCounts(LiveHandCountsOf(pair.first,size),LiveHandCountsOf(pair.second,size)).IsZero());
     // The screen's own signs: right, down and clockwise are positive; the constants of the table are what the window smoke checks against a drawing.
     {
         const auto right=LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::right,false)),down=LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::down,true));
@@ -572,14 +585,26 @@ void HandTexts(){
         const auto right_coarse=LiveHandCountsOf(LiveHandButton::right,false),right_fine=LiveHandCountsOf(LiveHandButton::right,true);
         const auto down_coarse=LiveHandCountsOf(LiveHandButton::down,false),down_fine=LiveHandCountsOf(LiveHandButton::down,true);
         const auto turn_coarse=LiveHandCountsOf(LiveHandButton::turn_clockwise,false),turn_fine=LiveHandCountsOf(LiveHandButton::turn_clockwise,true);
-        CHECK(right_coarse.seam_dx==-3 && right_coarse.seam_dy==0 && right_coarse.rotation==0 && right_fine.seam_dx==-1 && right_fine.seam_dy==0 && right_fine.rotation==0);
-        CHECK(down_coarse.seam_dx==0 && down_coarse.seam_dy==-3 && down_coarse.rotation==0 && down_fine.seam_dx==0 && down_fine.seam_dy==-1 && down_fine.rotation==0);
+        CHECK(right_coarse.seam_dx==-12 && right_coarse.seam_dy==0 && right_coarse.rotation==0 && right_fine.seam_dx==-4 && right_fine.seam_dy==0 && right_fine.rotation==0);
+        CHECK(down_coarse.seam_dx==0 && down_coarse.seam_dy==-12 && down_coarse.rotation==0 && down_fine.seam_dx==0 && down_fine.seam_dy==-4 && down_fine.rotation==0);
         CHECK(turn_coarse.seam_dx==0 && turn_coarse.seam_dy==0 && turn_coarse.rotation==-4 && turn_fine.seam_dx==0 && turn_fine.seam_dy==0 && turn_fine.rotation==-1);
+        CHECK(LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::pixel)==(HandCounts{-1,0,0}) && LiveHandCountsOf(LiveHandButton::down,LiveHandStepSize::pixel)==(HandCounts{0,-1,0}) &&
+            LiveHandCountsOf(LiveHandButton::turn_clockwise,LiveHandStepSize::pixel)==(HandCounts{0,0,-1}));
     }
     // The sum as a sentence: zero is 0, the three parts are always there, and a degree has two decimals.
     CHECK(LiveHandMovesText({})=="左右 0 px・上下 0 px・回り 0°");
     CHECK(LiveHandMovesText(ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::right,false),LiveHandCountsOf(LiveHandButton::turn_clockwise,true)))=="左右 右へ 12 px・上下 0 px・回り 時計回りに 0.05°");
     CHECK(LiveHandMovesText(ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::up,true),LiveHandCountsOf(LiveHandButton::turn_counter_clockwise,false)))=="左右 0 px・上下 上へ 4 px・回り 反時計回りに 0.20°");
+    CHECK(LiveHandMovesText(LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::pixel))=="左右 右へ 1 px・上下 0 px・回り 0°");
+    CHECK(LiveHandMovesText(ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::up,LiveHandStepSize::pixel),LiveHandCountsOf(LiveHandButton::turn_counter_clockwise,LiveHandStepSize::pixel)))==
+        "左右 0 px・上下 上へ 1 px・回り 反時計回りに 0.05°");
+    // 12, 4 and 1 px to the right are 17 px, and 1 px back is 16 px.
+    {
+        auto sum=ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::coarse),LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::fine));
+        sum=ex::AddHandCounts(sum,LiveHandCountsOf(LiveHandButton::right,LiveHandStepSize::pixel));
+        CHECK(LiveHandMovesText(sum)=="左右 右へ 17 px・上下 0 px・回り 0°");
+        CHECK(LiveHandMovesText(ex::AddHandCounts(sum,LiveHandCountsOf(LiveHandButton::left,LiveHandStepSize::pixel)))=="左右 右へ 16 px・上下 0 px・回り 0°");
+    }
     // The scale: one live pixel is so many pixels of the JPEG, and a value that cannot be one says nothing.
     CHECK(Contains(LiveHandScaleText(11.5),"ライブの 1 画素は撮影の約 11.5 画素") && Contains(LiveHandScaleText(11.5),"拡大確認・再Merge"));
     CHECK(LiveHandScaleText(0).empty() && LiveHandScaleText(kNaN).empty() && LiveHandScaleText(-3).empty());
@@ -770,7 +795,7 @@ void HandTexts(){
     CHECK(!Contains(LivePlacementStateText(view),"［自動調整］"));
     view.live_enabled=true;
     // A hand position that waits to be drawn, an estimate asked for, a capture that holds the position, a bake that failed.
-    view.hand_wanted=ex::HandCounts{1,0,0};
+    view.hand_wanted=ex::HandCounts{4,0,0};
     CHECK(Contains(LivePlacementStateText(view),"手で直した位置を描いています…") && one_line(LivePlacementStateText(view)));
     view.hand_wanted.reset();
     view.activity=LivePlacementActivity::requested;view.ask=LiveEstimateAsk::button;
@@ -841,7 +866,7 @@ void StateTextFollowsMachine(){
     // A check that accepts and moves B in proportion to the counts, so that no result is the condition's own position.
     const LiveHandChecker checker=[](const ex::RegisteredMapping& hand_base,const ex::HandCounts& total){
         LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;
-        check.mapping.pose.tx_mm+=0.05*total.seam_dx;check.mapping.pose.ty_mm+=0.05*total.seam_dy;check.mapping.pose.rz_deg+=0.01*total.rotation;
+        check.mapping.pose.tx_mm+=0.0125*total.seam_dx;check.mapping.pose.ty_mm+=0.0125*total.seam_dy;check.mapping.pose.rz_deg+=0.01*total.rotation;
         return check;
     };
     const auto started=[&]{LivePlacementMachine machine;machine.BeginSession(sha,base,true);return machine;};
@@ -1054,7 +1079,7 @@ void PhotoCorrectionTexts(){
             said.push_back(LiveReturnToAutomaticText(answer(outcome)));
         // P by hand, back to automatic once (the return waits to be drawn), then the button again: refused as zero, and said as "returning".
         const LiveHandChecker checker=[](const ex::RegisteredMapping& hand_base,const ex::HandCounts& total){
-            LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;check.mapping.pose.tx_mm+=0.05*total.seam_dx;return check;
+            LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;check.mapping.pose.tx_mm+=0.0125*total.seam_dx;return check;
         };
         auto hand=started();
         CHECK(hand.HandStep(LiveHandCountsOf(LiveHandButton::right,false),LiveHandContext{true,true},checker).outcome==LiveHandOutcome::accepted);
@@ -1140,7 +1165,7 @@ void PlacementEventTexts(){
     const ex::content_registration::PoseParameters base{0.1,-0.2,0.3,1.0,-2.0,0.4};
     const LiveHandChecker checker=[](const ex::RegisteredMapping& hand_base,const ex::HandCounts& total){
         LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;
-        check.mapping.pose.tx_mm+=0.05*total.seam_dx;check.mapping.pose.ty_mm+=0.05*total.seam_dy;check.mapping.pose.rz_deg+=0.01*total.rotation;
+        check.mapping.pose.tx_mm+=0.0125*total.seam_dx;check.mapping.pose.ty_mm+=0.0125*total.seam_dy;check.mapping.pose.rz_deg+=0.01*total.rotation;
         return check;
     };
     const auto started=[&](bool live){LivePlacementMachine machine;machine.BeginSession(sha,base,live);return machine;};

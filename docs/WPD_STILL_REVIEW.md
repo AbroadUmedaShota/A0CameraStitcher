@@ -936,7 +936,7 @@ pairs\<runId>\
 
 - 版のフォルダ: 名前は `review-r` と 4 桁の版の番号（2〜999）。`review\`・`review-fallback\` と同じ所に並ぶ。作るのは記録の置き場の入口 `CreateRevisionReviewExclusive`（`src/phase0/record_store/agent_records.cpp`。番号は `ReviewRevisionNumber`、道は `RevisionReviewPath`）だけで、空のフォルダを排他で作る。もう在れば作らず、その版の作り直しを断る（番号は使った事にして次へ進む）。`RunPart` の列挙は増やしていない
 - 版の番号: 結果ごとに 1 つずつ増え、使い直さない。失敗した版のフォルダと意図の記録も残す。報告の無い合成の扱いは、撮影の合成と同じ決まり（`RemoveReportlessComposite`）に従う
-- 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v1`）
+- 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v2`）
 - 書き手（`WriteUncalibratedStillReview`）に渡す物: 版の位置（`fixed_composite_registration` の `confirmed_position`）と、版 1 の報告の絶対の道とその SHA-256（`StillReviewRequest::prior_stages`）。期限は押した時刻から 180 秒で、過ぎても合成と報告は保存し、警告を出す
 - 書き手が親（版 1 の報告）と照らす物: schema が v11、v12、v13 のどれか、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
 - 推定はやり直さない: 推定の段 1〜3（粗の段・細の段と当てはめ・層 2・折り目の当て直し）は版 1 の報告から写し（`PrepareCaptureRegistrationFromPrior`）、段 4〜5（段の選び・合成）とゲートを回す。撮影の道と作り直しの道は段 4〜5 を同じ関数（`FinishFromStages`）で回す

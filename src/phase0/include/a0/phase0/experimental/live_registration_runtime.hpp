@@ -273,6 +273,8 @@ public:
         LiveTrackerDesign design{kLiveTrackerDesignDraft};   // the estimator's connection reads it; the lines of the follow-up and of holding are not used
         a0::m2::experimental::content_registration::PoseParameters base_pose;   // p_b of the condition
         bool live_enabled{false};                                               // the condition has registration.live
+        // #471: the condition's own position was kept by a person as the calibration (LivePlacementMachine::BeginSession's kept_by_hand).
+        bool position_kept_by_hand{false};
         bool photo_correction_offered{false};                                   // the condition has registration.photo_correction (said by the sentence of an undecided position)
         a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
         std::string condition_sha256;                                           // the file that this session was read from (not empty)
@@ -297,7 +299,7 @@ public:
         const bool correction_waited=machine_.PendingIsPhotoCorrection();
         const std::uint64_t waited_serial=machine_.WantedSerial();
         const bool same_condition=machine_.Configured() && machine_.ConditionSha256()==config_.condition_sha256;
-        machine_.BeginSession(config_.condition_sha256,config_.base_pose,config_.live_enabled);
+        machine_.BeginSession(config_.condition_sha256,config_.base_pose,config_.live_enabled,config_.position_kept_by_hand);
         orientation_a_=CameraOrientationOfCalibratedA(profile_.camera_a,a0::m2::experimental::SideTurnsOr(config_.turns,config_.mount).left);
         std::optional<std::string> dropped;
         {

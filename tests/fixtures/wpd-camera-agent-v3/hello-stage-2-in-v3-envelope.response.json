@@ -36,6 +36,10 @@
         {
           "size": "coarse",
           "text": "12 px・0.2°"
+        },
+        {
+          "size": "pixel",
+          "text": "1 px・0.05°"
         }
       ]
     }

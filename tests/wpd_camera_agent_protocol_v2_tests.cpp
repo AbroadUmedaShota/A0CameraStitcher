@@ -1192,7 +1192,7 @@ void TestRequestStages() {
         ExpectRefused(std::string("direction '") + bad + "'",
                       StepReq("\"CAM-B\"", std::string("\"") + bad + "\"", "\"fine\"", "0"), R::UnknownDirection, "r-1");
     }
-    for (const char* bad : {"medium", "Fine", "COARSE", "", "fine "}) {
+    for (const char* bad : {"medium", "Fine", "COARSE", "", "fine ", "Pixel", "pixels", "smallest"}) {
         ExpectRefused(std::string("size '") + bad + "'",
                       StepReq("\"CAM-B\"", "\"left\"", std::string("\"") + bad + "\"", "0"), R::UnknownStepSize, "r-1");
     }
@@ -1204,16 +1204,20 @@ void TestRequestStages() {
         ExpectRefused("press id before alias", Req("\"r-1\"", "\"press\"", Serialize(payload)), R::InvalidPressId, "r-1");
     }
 
-    // All six directions and both sizes are read, in the table order.
+    // All six directions and all three sizes are read, in the table order.
     {
         std::size_t index = 0;
         for (const char* direction : {"left", "right", "up", "down", "rotateCcw", "rotateCw"}) {
-            const WpdAgentV2RequestParse parsed = ParseWpdAgentV2Request(
-                StepReq("\"CAM-B\"", std::string("\"") + direction + "\"", "\"coarse\"", "3"), kAliases);
-            CheckNamed(parsed.ok && parsed.request.direction == kWpdAgentV2Directions[index] &&
-                           parsed.request.size == WpdAgentV2StepSize::Coarse && parsed.request.seen_serial == 3U &&
-                           parsed.request.camera_alias == "CAM-B" && parsed.request.press_id == kPressId,
-                       "directions", direction);
+            std::size_t size_index = 0;
+            for (const char* size : {"fine", "coarse", "pixel"}) {
+                const WpdAgentV2RequestParse parsed = ParseWpdAgentV2Request(
+                    StepReq("\"CAM-B\"", std::string("\"") + direction + "\"", std::string("\"") + size + "\"", "3"), kAliases);
+                CheckNamed(parsed.ok && parsed.request.direction == kWpdAgentV2Directions[index] &&
+                               parsed.request.size == kWpdAgentV2StepSizes[size_index] && parsed.request.seen_serial == 3U &&
+                               parsed.request.camera_alias == "CAM-B" && parsed.request.press_id == kPressId,
+                           "directions and sizes", std::string(direction) + " " + size);
+                ++size_index;
+            }
             ++index;
         }
     }
@@ -1737,7 +1741,7 @@ WpdAgentV2HelloPayload GoodHello() {
     WpdAgentV2HelloPayload hello;
     hello.cameras = kAliases;
     hello.movable_cameras = {"CAM-B"};
-    hello.sizes = {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+    hello.sizes = {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}};
     return hello;
 }
 
@@ -1941,8 +1945,11 @@ void TestBuilders() {
     hello_refused([](auto& h) { h.movable_cameras = {"CAM-A"}; }, "the movable camera is the reference camera");
     hello_refused([](auto& h) { h.movable_cameras.clear(); }, "no movable cameras for two cameras");
     hello_refused([](auto& h) { h.movable_cameras = {"CAM-B", "CAM-C"}; }, "movable cameras that are not cameras");
-    hello_refused([](auto& h) { h.sizes.pop_back(); }, "one size");
+    hello_refused([](auto& h) { h.sizes.pop_back(); }, "the smallest size missing");
+    hello_refused([](auto& h) { h.sizes.erase(h.sizes.begin() + 1, h.sizes.end()); }, "one size");
+    hello_refused([](auto& h) { h.sizes.push_back(h.sizes.back()); }, "a size too many");
     hello_refused([](auto& h) { std::swap(h.sizes[0], h.sizes[1]); }, "sizes in another order");
+    hello_refused([](auto& h) { std::swap(h.sizes[1], h.sizes[2]); }, "the smallest size before the coarse one");
     hello_refused([](auto& h) { h.sizes[0].text.clear(); }, "an empty amount text");
     {
         // A one camera rig has no movable camera; that is not a violation.
@@ -2388,7 +2395,7 @@ void TestNamesAndConstants() {
     for (const auto direction : kWpdAgentV2Directions) {
         Check(WpdAgentV2DirectionFromName(WpdAgentV2DirectionName(direction)) == direction, "direction name round trip");
     }
-    Check(kWpdAgentV2Directions.size() == 6U && kWpdAgentV2StepSizes.size() == 2U && kWpdAgentV2Presses.size() == 3U,
+    Check(kWpdAgentV2Directions.size() == 6U && kWpdAgentV2StepSizes.size() == 3U && kWpdAgentV2Presses.size() == 3U,
           "table sizes");
     for (const auto size : kWpdAgentV2StepSizes) {
         Check(WpdAgentV2StepSizeFromName(WpdAgentV2StepSizeName(size)) == size, "step size name round trip");

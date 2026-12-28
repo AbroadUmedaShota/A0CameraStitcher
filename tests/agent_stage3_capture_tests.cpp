@@ -126,7 +126,7 @@ class RestartStage final {
 public:
     explicit RestartStage(RestartCounts& counts) : counts_(counts) {}
     std::vector<std::string> RegisteredAliases() { return {"CAM-A", "CAM-B"}; }
-    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}}; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         WpdAgentV2StatePayload state;
         for (const auto* alias : {"CAM-A", "CAM-B"}) {
@@ -317,7 +317,7 @@ void PhotoCorrectedCaptureRestartsLive() {
         auto pose = loaded.condition.base_pose;
         pose.ty_mm += 0.25;
         const m2::RegisteredMapping stepped{pose, m2::SurfacePlane{}, std::nullopt};
-        const auto step = machine.HandStep(m2::HandCounts{0, 3, 0}, LiveHandContext{true, true},
+        const auto step = machine.HandStep(m2::HandCounts{0, 12, 0}, LiveHandContext{true, true},
             [&](const m2::RegisteredMapping&, const m2::HandCounts&) {
                 LiveHandCheck check;
                 check.status = LiveHandCheck::Status::accepted;
@@ -1217,7 +1217,7 @@ void RegistrationRowsFollowTheEstimateButton() {
         position.condition_sha256 = position_condition;
         if (source == m2::ConfirmedPositionSource::manual) {
             position.base_source = m2::ConfirmedPositionSource::auto_start;
-            position.manual_entered = m2::HandCounts{3, 0, 0};
+            position.manual_entered = m2::HandCounts{12, 0, 0};
         }
         return position;
     };
@@ -3289,13 +3289,13 @@ void ResultRootFollowsTheCapturesPosition() {
     hand.mapping = given_mapping;
     hand.source = Source::manual;
     hand.base_source = Source::auto_start;
-    hand.manual_entered = m2::HandCounts{2, -1, 3};
+    hand.manual_entered = m2::HandCounts{8, -4, 3};
     hand.serial = 9;
     manual.registration.confirmed_position = hand;
     Check(!capture_detail::ResultRootOf(manual, setup), "a position set by hand without the hand base has no root");
     setup.hand_base = hand_base;
     root = capture_detail::ResultRootOf(manual, setup);
-    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{2, -1, 3} &&
+    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{8, -4, 3} &&
         root->base_source == Source::auto_start, "row 2: the hand base, the capture's count and the base's source");
     manual.registration.confirmed_position->base_source = Source::manual;
     Check(!capture_detail::ResultRootOf(manual, setup), "a hand base whose own source is manual has no root");
@@ -3341,31 +3341,31 @@ void ResultRootFollowsTheCapturesPosition() {
     basis.condition_sha256 = std::string(64, 'b');
     basis.prior_report_sha256 = std::string(64, 'e');
     basis.given = hand;
-    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, -1, 3}, Source::auto_start};
-    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-2, 1, -3}, given_mapping);
+    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{8, -4, 3}, Source::auto_start};
+    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-8, 4, -3}, given_mapping);
     Check(position.source == Source::auto_start && same(position.mapping, hand_base) && !position.manual_entered && !position.base_source &&
         position.serial == 9U && position.condition_sha256 == basis.condition_sha256, "a total of 0 is the base with its own source");
     position = WpdAgentRemakePositionOf(basis, hand_root, {}, given_mapping);
     Check(position.source == Source::manual && position.base_source == Source::auto_start &&
-        position.manual_entered == m2::HandCounts{2, -1, 3} && same(position.mapping, given_mapping),
+        position.manual_entered == m2::HandCounts{8, -4, 3} && same(position.mapping, given_mapping),
         "a delta of 0 on a hand root is the capture's own hand position");
     bool refused = false;
     try {
         const WpdAgentResultRoot edge{WpdAgentResultRootKind::hand, hand_base,
             m2::HandCounts{std::numeric_limits<std::int32_t>::max(), 0, 0}, Source::auto_start};
-        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{1, 0, 0}, given_mapping);
+        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{4, 0, 0}, given_mapping);
     } catch (const std::out_of_range&) {
         refused = true;
     }
     Check(refused, "a total out of the range of the counts is refused, never rounded to the end");
 
     // The intent record: one line, the fields in order, the counts of the root, the delta and the total.
-    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{1, 0, 0});
-    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
+    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{4, 0, 0});
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
         intent.find("\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" + basis.prior_report_sha256 + "\"}") != std::string::npos &&
         intent.find("\"kind\":\"hand\",\"baseSource\":\"auto-start\"") != std::string::npos &&
-        intent.find("\"delta\":{\"seamDx\":1,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
-        intent.find("\"total\":{\"seamDx\":3,\"seamDy\":-1,\"rotation\":3}") != std::string::npos &&
+        intent.find("\"delta\":{\"seamDx\":4,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
+        intent.find("\"total\":{\"seamDx\":12,\"seamDy\":-4,\"rotation\":3}") != std::string::npos &&
         intent.back() == '}' && intent.find('\n') == std::string::npos, "the intent record says the version, its root and its amounts");
 
     // The log lines of #445 name no run, no path and no measured position.
@@ -3446,7 +3446,7 @@ std::vector<std::string> NamesIn(const fs::path& folder) {
     return names;
 }
 
-// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.25 mm and 0.05 degree a count),
+// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.0625 mm and 0.05 degree a count),
 // a larger one is outside the envelope.
 LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base, const m2::HandCounts& total) {
     LiveHandCheck check;
@@ -3457,11 +3457,11 @@ LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base,
     }
     check.status = LiveHandCheck::Status::accepted;
     check.mapping = m2::RegisteredMapping{base.pose, base.surface, std::nullopt};
-    check.mapping.pose.tx_mm += 0.25 * total.seam_dx;
+    check.mapping.pose.tx_mm += 0.0625 * total.seam_dx;
     check.mapping.pose.rz_deg += 0.05 * total.rotation;
     return check;
 }
-LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(3, base, total); }
+LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(12, base, total); }
 
 // The shade a fake preview draws for a position (#446): 1 for the root's own position, 2 + the total along the seam otherwise, so that the
 // picture of a crop tells which Δ it was drawn for.
@@ -3524,7 +3524,7 @@ struct AdjustRig {
     std::optional<WpdAgentV3Result> before_composite;          // the result of the last capture before its composite was added
     RowList made_rows;                                        // the rows of the result the last capture made
     // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
-    std::int32_t step_limit{3};
+    std::int32_t step_limit{12};
     bool check_hold{false};                                   // a check waits while this is set
     bool checking{false};                                     // a check waits now
     std::vector<m2::HandCounts> checked;
@@ -3539,10 +3539,15 @@ struct AdjustRig {
     std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
     // The clock of the session (#453): a test moves it by hand.
     WpdAgentStillClock::time_point clock_now{WpdAgentStillClock::now()};
+    // The keep of a position as the calibration (#471): a stand-in for the host that reads and writes nothing. The requests it was given, in
+    // order, and what it answers next.
+    std::vector<WpdAgentHandKeepRequest> keeps;
+    WpdAgentHandKeepOutcome keep_answer;
     std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
 
     // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449; WpdAgentStage3Boundaries::hold_live_for_result).
-    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false) {
+    // `with_keep`: the Agent was given the keep of a position as the calibration (#471).
+    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false, bool with_keep = false) {
         const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
         const auto profile = synthetic::ReadText(fixture);
         Check(!profile.empty(), "the synthetic rig profile fixture is available");
@@ -3572,7 +3577,7 @@ struct AdjustRig {
             boundaries.result_hand_checker = [this](const m2::LoadedFixedCompositeConditionV3&) {
                 ++checkers;
                 return LiveHandChecker{[this](const m2::RegisteredMapping& base, const m2::HandCounts& total) {
-                    std::int32_t limit = 3;
+                    std::int32_t limit = 12;
                     {
                         std::unique_lock lock(mutex);
                         checked.push_back(total);
@@ -3587,6 +3592,13 @@ struct AdjustRig {
             };
         }
         if (with_preview) boundaries.result_preview_encoder = ShadeJpeg;
+        if (with_keep) {
+            boundaries.recalibration.keep_hand = [this](const WpdAgentHandKeepRequest& request) {
+                const std::lock_guard lock(mutex);
+                keeps.push_back(request);
+                return keep_answer;
+            };
+        }
         boundaries.freeze_capture = [this](AdjustStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
             WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
             WpdAgentStillCaptureJob job;
@@ -3848,7 +3860,8 @@ struct AdjustRig {
             const bool checking = std::ranges::any_of(answer.rows, [](const std::string& row) {
                 return row.starts_with(result_adjust_text::CheckingText());
             });
-            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking) return answer;
+            const bool keeping = std::ranges::find(answer.rows, result_adjust_text::KeepingText()) != answer.rows.end();
+            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking && !keeping) return answer;
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
         throw std::runtime_error("the result screen did not settle");
@@ -3946,6 +3959,21 @@ struct AdjustRig {
     }
 
     [[nodiscard]] fs::path RunPath() const { return last_run.value().Path(); }
+
+    // The requests the stand-in of the keep was given so far (#471).
+    std::vector<WpdAgentHandKeepRequest> Keeps() {
+        const std::lock_guard lock(mutex);
+        return keeps;
+    }
+    void AnswerKeep(WpdAgentHandKeepEnd end, std::string revision_sha256 = {}, bool may_be_written = false, double seen_difference_px = 0) {
+        const std::lock_guard lock(mutex);
+        keep_answer = {};
+        keep_answer.seen_difference_px = seen_difference_px;
+        keep_answer.end = end;
+        keep_answer.sequence = end == WpdAgentHandKeepEnd::kept ? 2U : 0U;
+        keep_answer.revision_sha256 = std::move(revision_sha256);
+        keep_answer.may_be_written = may_be_written;
+    }
 };
 
 bool HasRow(const WpdAgentV3ResultAdjust& answer, const std::string& row) {
@@ -4055,7 +4083,7 @@ void ResultRemakeWritesOnlyItsOwnVersion() {
     Check(shown && shown->revision == 3U && std::ranges::any_of(shown->rows, [](const auto& row) { return row.kind == "revision"; }),
         "the state's result is version 3 and says so");
     const auto intent3 = synthetic::ReadText(run / "state" / "revision-0003.json");
-    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + run_id +
+    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",\"runId\":\"" + run_id +
         "\",\"revision\":3,\"shownRevision\":1,") &&
         intent3.find("\"delta\":{\"seamDx\":" + std::to_string(coarse.seam_dx) + ",\"seamDy\":0,\"rotation\":0}") != std::string::npos,
         "the intent record of version 3 is written before it is made");
@@ -4075,7 +4103,7 @@ void ResultRemakeWritesOnlyItsOwnVersion() {
         const auto& hand = rig.positions[0];
         const auto& back = rig.positions[1];
         Check(hand.source == Source::manual && hand.base_source == Source::auto_button && hand.manual_entered == coarse &&
-            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.25 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
+            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.0625 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
             "version 3 was made with the solved hand position, its total and the root's source");
         Check(back.source == Source::auto_button && !back.manual_entered && LivePlacementSameMapping(back.mapping, rig.base),
             "version 4 was made with the root's base and source");
@@ -4199,6 +4227,222 @@ void ResultRemakeRefusesAnotherCondition() {
 }
 
 // The next capture's result replaces the hand adjustment: its own root, nothing entered, version 1. A capture with no root is not offered.
+bool SamePose(const m2::content_registration::PoseParameters& left, const m2::content_registration::PoseParameters& right) {
+    return left.rx_deg == right.rx_deg && left.ry_deg == right.ry_deg && left.rz_deg == right.rz_deg && left.tx_mm == right.tx_mm &&
+        left.ty_mm == right.ty_mm && left.tz_percent == right.tz_percent;
+}
+
+// #471: the position that the hand amount gives is kept as the calibration. The host is asked on the condition of the result with the pose
+// that a remake composes with, the screen says what came of it, and the adjustment goes on from the revision that was placed.
+void ResultKeepMakesThePositionTheCalibration() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    AdjustRig rig(true, true, false, true);
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    Check(answer.available && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText(true)} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false, false},
+        "with nothing entered nothing can be kept, and the scope row names the keep");
+    Check(rig.Adjust(Action::Keep) == Code::CompositeNotReady && rig.Keeps().empty(), "a keep with nothing entered is refused and the host is not asked");
+
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    answer = rig.Settle();
+    Check(answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true, true}, "the position that was entered can be kept");
+    Check(rig.StepOn(answer.adjust_serial - 1U, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine, Action::Keep) == Code::SeenSerialChanged &&
+        rig.Keeps().empty(), "a keep pressed on an older answer is refused");
+
+    const std::string kept_sha(64, 'c');
+    rig.AnswerKeep(End::kept, kept_sha);
+    Check(!rig.Adjust(Action::Keep), "a keep is taken");
+    answer = rig.Settle();
+    auto keeps = rig.Keeps();
+    Require(keeps.size() == 1U, "the host is asked once for one keep", "");
+    Check(keeps[0].condition_sha256 == rig.condition.sha256 && keeps[0].threads >= 1U && keeps[0].threads <= 256U,
+        "the host is asked on the condition that the composite was made with");
+    Check(keeps[0].surface.IsZero() && !HasRow(answer, say::KeepPositionOnlyText()), "a position on the table plane is given with no paper surface");
+    Check(HasRow(answer, say::KeptText()) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true, false} && answer.revision == 1U &&
+        rig.Logged("stage=keep outcome=kept"), "the screen says that the position was kept; the result and the amount stay");
+
+    // The live session still draws with the condition of the capture (Live View reads the new revision at its next start): the revision
+    // that was placed is known to be in force, so the composite is still made again, with the pose that was kept.
+    Check(!rig.Adjust(Action::Remake), "a remake is taken after the keep");
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(answer.revision == 2U && rig.positions.size() == 1U && SamePose(rig.positions.back().mapping.pose, keeps[0].pose),
+            "the remake composes with the pose that was kept");
+    }
+    Check(HasRow(answer, say::KeptText()) && !answer.allowed.keep, "the amount on the screen is still the one that was kept");
+
+    // A further step is kept on the revision that the first keep placed. A keep that places nothing says why and can be pressed again.
+    // (A turn: the rig's check takes at most one coarse step along the seam.)
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a further step is taken");
+    answer = rig.Settle();
+    Check(answer.allowed.keep && !HasRow(answer, say::KeptText()), "another amount can be kept");
+    rig.AnswerKeep(End::outside_range);
+    Check(!rig.Adjust(Action::Keep), "the second keep is taken");
+    answer = rig.Settle();
+    keeps = rig.Keeps();
+    Require(keeps.size() == 2U, "the host is asked for the second keep", "");
+    Check(keeps[1].condition_sha256 == kept_sha && !SamePose(keeps[1].pose, keeps[0].pose), "the second keep goes on the revision of the first, with the new pose");
+    Check(HasRow(answer, say::KeepFailedText(say::KeepFailure::outside_range)) && answer.allowed.keep && answer.available,
+        "a pose outside the range is said and the adjustment goes on");
+    rig.AnswerKeep(End::write_failed, {}, true);
+    Check(!rig.Adjust(Action::Keep), "the third keep is taken");
+    answer = rig.Settle();
+    Check(HasRow(answer, say::KeepFailedText(say::KeepFailure::may_be_written)), "a write that stopped half way says that the calibration may have changed");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCcw, WpdAgentV2StepSize::Fine), "a step back is taken");
+    answer = rig.Settle();
+    Check(!HasRow(answer, say::KeepFailedText(say::KeepFailure::may_be_written)) && HasRow(answer, say::KeptText()) && !answer.allowed.keep,
+        "the next press takes the failure off; back on the amount that was kept there is nothing to keep");
+
+    // The host finds another revision in force: the adjustment of this result is over, as after a remake that found it.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::condition_changed);
+    Check(!rig.Adjust(Action::Keep), "the keep is taken");
+    answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{},
+        "a keep that found another calibration in force ends the adjustment of this result");
+}
+
+// #471: a result whose position has a paper surface (an estimate fitted the paper's height). The host is given the surface with the pose:
+// it is the host that turns the two into the pose of the record. The row about the paper's slope is said only when the host says that the
+// kept position is away from the drawn one along the seam.
+void ResultKeepGivesThePaperSurface() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    AdjustRig rig(true, true, false, true);
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.mapping.surface.h0_mm = 1.25;
+    given.source = m2::ConfirmedPositionSource::auto_button;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    // The root that the capture leaves is what the hand adjustment starts from: the position with its paper surface.
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::confirmed, given.mapping, {}, m2::ConfirmedPositionSource::auto_button};
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step), "with a paper surface: a step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::kept, std::string(64, 'c'));
+    Check(!rig.Adjust(Action::Keep), "with a paper surface: a keep is taken");
+    auto answer = rig.Settle();
+    auto keeps = rig.Keeps();
+    Require(keeps.size() == 1U, "with a paper surface: the host is asked once", "");
+    Check(keeps[0].surface.h0_mm == 1.25 && keeps[0].surface.slope_x == 0.0 && keeps[0].surface.slope_y == 0.0,
+        "the host is given the paper surface of the position that was drawn, with its pose");
+    Check(HasRow(answer, say::KeptText()) && !HasRow(answer, say::KeepPositionOnlyText()),
+        "a kept position that is the drawn one along the seam is said as kept, and nothing more");
+
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "with a paper surface: a further step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::kept, std::string(64, 'd'), false, say::kKeptDifferenceSaidPx + 0.25);
+    Check(!rig.Adjust(Action::Keep), "with a paper surface: the second keep is taken");
+    answer = rig.Settle();
+    keeps = rig.Keeps();
+    Require(keeps.size() == 2U, "with a paper surface: the host is asked for the second keep", "");
+    Check(keeps[1].surface.h0_mm == 1.25, "the second keep is given the paper surface as well");
+    Check(HasRow(answer, say::KeptText()) && HasRow(answer, say::KeepPositionOnlyText()),
+        "a kept position that is away from the drawn one along the seam says that the paper's slope is not kept");
+}
+
+// #471: after a keep the adjustment follows the condition that the live session reads at its next start: the kept revision goes on, any
+// other revision ends it. Without the keep nothing of the screen changes.
+void ResultKeepFollowsTheConditionThatIsDrawn() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    {
+        AdjustRig plain;
+        (void)plain.Capture();
+        Check(!plain.Adjust(Action::Step), "a step is taken");
+        const auto answer = plain.Settle();
+        Check(answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()} && !answer.allowed.keep &&
+            plain.Adjust(Action::Keep) == Code::CompositeNotReady, "an Agent without the keep offers none and refuses its press");
+    }
+    AdjustRig rig(true, true, false, true);
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    const std::string kept_sha(64, 'c');
+    rig.AnswerKeep(End::kept, kept_sha);
+    Check(!rig.Adjust(Action::Keep), "a keep is taken");
+    (void)rig.Settle();
+
+    auto kept = rig.condition;
+    kept.sha256 = kept_sha;
+    if (kept.source.loaded_v3) kept.source.loaded_v3->file_sha256 = kept_sha;
+    rig.in_force = kept;
+    Check(!rig.Adjust(Action::Remake), "with the kept revision drawn a remake is taken");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a further step is taken");
+    Check(rig.Settle().allowed.keep, "another amount can be kept on the kept revision");
+
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    if (other.source.loaded_v3) other.source.loaded_v3->file_sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(rig.Adjust(Action::Keep) == Code::CompositeNotReady && rig.Keeps().size() == 1U && rig.Logged("stage=keep outcome=refused reason=condition_changed"),
+        "with another revision drawn a keep is refused and the host is not asked");
+    const auto answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()}, "the screen says the calibration changed");
+}
+
+// #471: the composite of a decided calibration is offered for the hand adjustment with the basis that came with it. The live session still
+// draws with the condition of before the calibration; the condition that the calibration read when it composed says which one is in force.
+void CalibrationResultIsOfferedForTheHandAdjustment() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    const std::string written(64, 'b');
+    const auto shown = [&](AdjustRig& rig, std::string_view run, WpdAgentCapturePurpose purpose, std::string in_force) {
+        auto made = rig.Captured(records::RunId::Check(run).value());
+        made.remake->condition_sha256 = written;   // the composite was made with the revision that the calibration wrote
+        rig.session->ShowCalibrationResult(std::move(made.result), purpose, std::move(made.seam_view), std::move(made.remake), std::move(in_force));
+    };
+    {
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-1", WpdAgentCapturePurpose::calibration_decided, written);
+        auto answer = rig.Settle();
+        Check(answer.available && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText(true)} && answer.allowed.step,
+            "the composite of a decided calibration is offered");
+        Check(!rig.Adjust(Action::Step), "a step is taken on it");
+        answer = rig.Settle();
+        Check(answer.allowed.remake && answer.allowed.keep, "its position can be made again and kept");
+        Check(!rig.Adjust(Action::Remake), "a remake is taken while the live session still holds the condition of before");
+        Check(rig.Settle().revision == 2U, "version 2 of the calibration's composite is shown");
+        rig.AnswerKeep(End::kept, std::string(64, 'c'));
+        Check(!rig.Adjust(Action::Keep), "a keep is taken");
+        answer = rig.Settle();
+        const auto keeps = rig.Keeps();
+        Check(keeps.size() == 1U && keeps[0].condition_sha256 == written && HasRow(answer, say::KeptText()),
+            "the keep goes on the revision that the calibration wrote");
+    }
+    {
+        // A composite that was not made with the condition read as the one in force (the shot's own condition was kept): the live session
+        // is asked as for a pair capture, and it draws with another condition.
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-2", WpdAgentCapturePurpose::calibration_decided, std::string(64, 'd'));
+        Check(rig.Settle().available && !rig.Adjust(Action::Step), "it is offered and a step is taken");
+        (void)rig.Settle();
+        Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && !rig.Settle().available, "a remake finds another condition drawn");
+    }
+    {
+        // A drawing pair that only a deadline or a hold stopped is not a decided calibration: nothing is offered and nothing is said.
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-3", WpdAgentCapturePurpose::calibration_drawing, written);
+        const auto answer = rig.Settle();
+        Check(!answer.available && answer.rows.empty() && rig.Adjust(Action::Step) == Code::CompositeNotReady,
+            "the result of a calibration shot is not offered");
+    }
+}
+
 void NextCaptureReplacesTheHandAdjustment() {
     using Action = WpdAgentV3ResultAdjustAction;
     using Code = WpdAgentV3PressCode;
@@ -4214,12 +4458,12 @@ void NextCaptureReplacesTheHandAdjustment() {
     // The next capture was given a position set by hand: its root is that position's base and count.
     m2::RegisteredMapping hand_base = rig.base;
     hand_base.pose.ty_mm += 0.25;
-    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, 0, 0}, Source::fixed_condition};
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{8, 0, 0}, Source::fixed_condition};
     m2::ConfirmedPosition given;
-    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{2, 0, 0}).mapping;
+    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{8, 0, 0}).mapping;
     given.source = Source::manual;
     given.base_source = Source::fixed_condition;
-    given.manual_entered = m2::HandCounts{2, 0, 0};
+    given.manual_entered = m2::HandCounts{8, 0, 0};
     given.serial = 6;
     given.condition_sha256 = rig.condition.sha256;
     rig.next_given = given;
@@ -4241,7 +4485,7 @@ void NextCaptureReplacesTheHandAdjustment() {
         const std::lock_guard lock(rig.mutex);
         const auto& position = rig.positions.back();
         Check(position.source == Source::manual && position.base_source == Source::fixed_condition &&
-            position.manual_entered == m2::AddHandCounts(m2::HandCounts{2, 0, 0}, fine) && position.serial == 6U &&
+            position.manual_entered == m2::AddHandCounts(m2::HandCounts{8, 0, 0}, fine) && position.serial == 6U &&
             position.condition_sha256 == rig.condition.sha256, "the hand amount is counted from the capture's own count");
     }
 
@@ -4410,6 +4654,59 @@ void ResultStepsPressedQuicklyAllEnter() {
     m2::HandCounts eleven = two;
     for (int i = 0; i < 11; ++i) eleven = m2::AddHandCounts(eleven, right);
     Check(answer.entered == say::EnteredText(eleven), "the eleven steps that were taken are entered, the refused one is not");
+}
+
+// The three sizes of a step on the result screen: each enters its own amount (12 px, 4 px and 1 px to the right), and a turn of the smallest size is the
+// fine one's. Four smallest steps are one fine step, the way back is nothing entered, and a remake is made with the pixels that were entered and
+// writes them in its intent record.
+void ResultStepSizesEnterTheirOwnAmounts() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Direction = WpdAgentV2Direction;
+    using Size = WpdAgentV2StepSize;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto step = [&](Direction direction, Size size) {
+        Check(!rig.Adjust(Action::Step, direction, size), "a step is taken");
+        return rig.Settle().entered;
+    };
+    const auto reset = [&] {
+        Check(!rig.Adjust(Action::Reset), "reset is taken");
+        Check(rig.Settle().entered == say::EnteredText({}), "nothing is entered after the reset");
+    };
+    const std::array sizes{std::pair{Size::Coarse, LiveHandStepSize::coarse}, std::pair{Size::Fine, LiveHandStepSize::fine},
+        std::pair{Size::Pixel, LiveHandStepSize::pixel}};
+    for (const auto& [size, counted] : sizes) {
+        Check(step(Direction::Right, size) == say::EnteredText(LiveHandCountsOf(LiveHandButton::right, counted)), "a step to the right enters its size");
+        reset();
+        Check(step(Direction::RotateCw, size) == say::EnteredText(LiveHandCountsOf(LiveHandButton::turn_clockwise, counted)), "a turn enters its size");
+        reset();
+    }
+    Check(step(Direction::Right, Size::Pixel) == "手直し: 左右 右へ 1 px・上下 0 px・回り 0°", "the smallest step is 1 px");
+    for (int i = 0; i < 2; ++i) (void)step(Direction::Right, Size::Pixel);
+    const auto four = step(Direction::Right, Size::Pixel);
+    Check(four == say::EnteredText(LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::fine)), "four smallest steps are one fine step");
+    for (int i = 0; i < 3; ++i) (void)step(Direction::Left, Size::Pixel);
+    Check(step(Direction::Left, Size::Pixel) == say::EnteredText({}), "the way back is nothing entered");
+
+    // 4 px and 1 px to the right: the remake is given 5 px, and its intent record says it in counts of 1 px.
+    (void)step(Direction::Right, Size::Fine);
+    (void)step(Direction::Right, Size::Pixel);
+    Check(!rig.Adjust(Action::Remake), "the remake starts");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+    const auto five = m2::AddHandCounts(LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::fine),
+        LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::pixel));
+    Check(five == m2::HandCounts{-5, 0, 0}, "5 px to the right are five counts");
+    const auto intent = synthetic::ReadText(rig.RunPath() / "state" / "revision-0002.json");
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",") &&
+        intent.find("\"delta\":{\"seamDx\":-5,\"seamDy\":0,\"rotation\":0}") != std::string::npos, "the intent record has the amount in pixels");
+    const std::lock_guard lock(rig.mutex);
+    Check(rig.positions.size() == 1U && rig.positions.back().manual_entered == five, "version 2 is made with 5 px");
 }
 
 // T-P6 2: a step that the check refuses, or whose sum leaves the range of the counts, drops every step that waits behind it, says how many,
@@ -5573,7 +5870,7 @@ void DrawingSwapRowFollowsAClosedResult() {
     rig.counts.view->source = Source::manual;
     Check(swap().empty(), "a position set by hand gets no row: the button would replace it");
     rig.counts.view->source = Source::auto_button;
-    rig.counts.view->hand_wanted = m2::HandCounts{1, 0, 0};
+    rig.counts.view->hand_wanted = m2::HandCounts{4, 0, 0};
     Check(swap().empty(), "a hand position that waits to be drawn gets no row");
     rig.counts.view->hand_wanted.reset();
     Check(swap().size() == 1U, "the row is back when nothing waits");
@@ -8158,9 +8455,14 @@ int main() {
         ResultRemakeWritesOnlyItsOwnVersion();
         ResultRemakeHoldsOnlyWhatItMust();
         ResultRemakeRefusesAnotherCondition();
+        ResultKeepMakesThePositionTheCalibration();
+        ResultKeepGivesThePaperSurface();
+        ResultKeepFollowsTheConditionThatIsDrawn();
+        CalibrationResultIsOfferedForTheHandAdjustment();
         NextCaptureReplacesTheHandAdjustment();
         ResultAdjustIsAnOptionalPart();
         ResultStepsPressedQuicklyAllEnter();
+        ResultStepSizesEnterTheirOwnAmounts();
         ResultStepRefusedDropsTheStepsBehindIt();
         ResultStepsPressedBeforeTheRefusalWasSeenAreCounted();
         ResultPreviewDrawsTheNewestDelta();

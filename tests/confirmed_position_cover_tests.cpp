@@ -198,7 +198,7 @@ int main(int argc,char* argv[]){
                 in.envelope.position_mm=1e9;in.envelope.rotation_deg=1e9;in.envelope.tilt_deg=1e9;in.envelope.height_percent=1e9;
                 in.hand_base=m2::RegisteredMapping{};
                 const auto verdict_of=[&](const m2::HandCounts& total,unsigned threads){auto q=in;q.total=total;q.threads=threads;return m2::CheckHandStep(q);};
-                for(const auto& unit:{m2::HandCounts{1,0,0},m2::HandCounts{-1,0,0},m2::HandCounts{0,1,0},m2::HandCounts{0,-1,0},m2::HandCounts{0,0,4},m2::HandCounts{0,0,-4}}){
+                for(const auto& unit:{m2::HandCounts{4,0,0},m2::HandCounts{-4,0,0},m2::HandCounts{0,4,0},m2::HandCounts{0,-4,0},m2::HandCounts{0,0,4},m2::HandCounts{0,0,-4}}){
                     const auto times=[&](int k){return m2::HandCounts{unit.seam_dx*k,unit.seam_dy*k,unit.rotation*k};};
                     int k=1;
                     while(k<4096 && verdict_of(times(k),1).status==m2::HandStepStatus::accepted)k*=2;
@@ -236,7 +236,7 @@ int main(int argc,char* argv[]){
                 CHECK(estimate.rfind("invalid_argument: ",0)==0 && captured==estimate);
                 m2::HandStepInput in;in.parameters=&parameters;in.seam_column=outputs[0].seam;
                 in.envelope.position_mm=1;in.envelope.rotation_deg=1;in.envelope.tilt_deg=1;in.envelope.height_percent=1;
-                in.hand_base=bad;in.total=m2::HandCounts{1,0,0};
+                in.hand_base=bad;in.total=m2::HandCounts{4,0,0};
                 bool refused=false;try{(void)m2::CheckHandStep(in);}catch(const std::invalid_argument&){refused=true;}
                 CHECK(refused);
             }
@@ -246,7 +246,7 @@ int main(int argc,char* argv[]){
                 CHECK(Exact([&]{return m2::RegisteredMappingCoverOfCapturedFrames(parameters,m2::RegisteredMapping{},outputs[0].seam,m2::kSeamBlendDesign,frame_a,frame_b,threads);})=="invalid_argument: registered mapping cover: thread count must be 1..256");
                 m2::HandStepInput in;in.parameters=&parameters;in.seam_column=outputs[0].seam;
                 in.envelope.position_mm=1;in.envelope.rotation_deg=1;in.envelope.tilt_deg=1;in.envelope.height_percent=1;
-                in.total=m2::HandCounts{1,0,0};in.threads=threads;
+                in.total=m2::HandCounts{4,0,0};in.threads=threads;
                 bool refused=false;try{(void)m2::CheckHandStep(in);}catch(const std::invalid_argument&){refused=true;}
                 CHECK(refused);
             }
@@ -256,7 +256,7 @@ int main(int argc,char* argv[]){
                 auto p=rig.binding.parameters;p.raster=wide.raster;
                 m2::HandStepInput in;in.parameters=&p;in.seam_column=wide.seam;
                 in.envelope.position_mm=1e9;in.envelope.rotation_deg=1e9;in.envelope.tilt_deg=1e9;in.envelope.height_percent=1e9;
-                in.total=m2::HandCounts{3,0,0};
+                in.total=m2::HandCounts{12,0,0};
                 for(const unsigned threads:{1u,4u}){
                     in.threads=threads;
                     std::vector<double> ms;

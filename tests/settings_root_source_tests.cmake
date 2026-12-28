@@ -19,7 +19,8 @@
 #      which WindowSession of the mark tests writes out again in the same words, and the places where the dual window calls them).
 #   7. The places that the product's boundaries read: the root that their confirmation writes into (their one call of the maker, counted in
 #      4) and the window's earlier records beside it. The header names no function of wpd_agent_paths.hpp and no phase0 of its own. The wrapper
-#      is named three times in the header (its definition and its two uses), so a third use is seen.
+#      is named four times in the header (its definition and its three uses: the places to read, the confirmation and the keeping of a position
+#      set by hand, #471), so another use is seen. The keeping writes through the one write of a revision of the sinks and nothing else.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -531,6 +532,7 @@ set(product_place_statements
     "places.settings=root.Path()@SC@"
     "places.earlier_records=root.Path().parent_path()/L\"wpd-pair-reviews\"@SC@"
     "std::make_unique<WpdAgentRecalibrationConfirmSink>(product::SettingsRootOf(records),drawing_run,*profile,hash)@SC@"
+    "returnproduct::KeepHandRevision(product::SettingsRootOf(records),hash,request,std::chrono::system_clock::now())@SC@"
     "returnReadRecalibrationMarkFromFolders(places->settings,places->earlier_records,hash)@SC@"
     "returnReadConditionV3InForce(places->settings,hash)@SC@"
     "boundaries.settings_read_folder=places->settings@SC@")
@@ -544,11 +546,37 @@ a0_count_text("${product_boundaries_text}" "ReadPlacesOf(records)" product_read_
 if(NOT product_read_places EQUAL 3)
     list(APPEND violations "wpd_agent_product_recalibration.hpp: the places to read are asked ${product_read_places} times (expected 3: the mark, the condition, the job's folder)")
 endif()
-# The wrapper of the settings root is named three times: its definition, its use in ReadPlacesOf and its use in the confirmation. Another use in
-# this header would write or read under a root that the statements above do not hold.
+# The wrapper of the settings root is named four times: its definition, its use in ReadPlacesOf, its use in the confirmation and its use in
+# the keeping of a position set by hand (#471), which writes its revision under the same root. Another use in this header would write or read
+# under a root that the statements above do not hold.
 a0_count_text("${product_boundaries_text}" "SettingsRootOf(" product_root_of_names)
-if(NOT product_root_of_names EQUAL 3)
-    list(APPEND violations "wpd_agent_product_recalibration.hpp: SettingsRootOf( stands ${product_root_of_names} times (expected 3: the definition, ReadPlacesOf, the confirmation)")
+if(NOT product_root_of_names EQUAL 4)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: SettingsRootOf( stands ${product_root_of_names} times (expected 4: the definition, ReadPlacesOf, the confirmation, the keeping of a hand position)")
+endif()
+# The keeping of a position set by hand (#471) takes the root, so a write added inside it would not move the count above. What the header
+# writes is held here: the one write of a revision (PublishWpdAgentRevision, once, in the keeping) and the placement record (the one name
+# that ends in Exclusive). The mark and the copy of a profile are written by the confirmation's sink alone, and the sinks call the write of
+# a revision once (twice named there: its definition and the confirmation).
+a0_count_text("${product_boundaries_text}" "conststd::stringtext=PublishWpdAgentRevision(settings,hash,*made.condition)@SC@" product_revision_statement)
+a0_count_text("${product_boundaries_text}" "PublishWpdAgentRevision(" product_revision_writes)
+a0_count_text("${product_boundaries_text}" "Exclusive(" product_exclusive_writes)
+a0_count_text("${product_boundaries_text}" "PublishRigLayoutExclusive(" product_layout_writes)
+if(NOT product_revision_statement EQUAL 1 OR NOT product_revision_writes EQUAL 1)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: the write of a revision stands ${product_revision_writes} times, as the keeping's statement ${product_revision_statement} times (expected 1 and 1)")
+endif()
+if(NOT product_exclusive_writes EQUAL 1 OR NOT product_layout_writes EQUAL 1)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: a write of the store is named ${product_exclusive_writes} times, the placement record ${product_layout_writes} times (expected 1 and 1: the keeping writes a revision only)")
+endif()
+a0_read_source("src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp" sinks_raw)
+a0_squeeze("${sinks_raw}" sinks_text)
+a0_count_text("${sinks_text}" "PublishWpdAgentRevision(" sinks_revision_names)
+if(NOT sinks_revision_names EQUAL 2)
+    list(APPEND violations "wpd_agent_recalibration_sinks.hpp: PublishWpdAgentRevision( stands ${sinks_revision_names} times (expected 2: its definition and the confirmation)")
+endif()
+a0_count_text("x=PublishWpdAgentRevision(a,b,c)@SC@(void)record_store::PublishRecalibrationMarkExclusive(settings,p,bytes)@SC@" "Exclusive(" blind_keep_exclusive)
+a0_count_text("x=PublishWpdAgentRevision(a,b,c)@SC@y=PublishWpdAgentRevision(a,b,d)@SC@" "PublishWpdAgentRevision(" blind_keep_twice)
+if(NOT blind_keep_exclusive EQUAL 1 OR NOT blind_keep_twice EQUAL 2)
+    list(APPEND violations "blindness: the check of what the keeping writes does not see a write of the mark or a second write of a revision (${blind_keep_exclusive} ${blind_keep_twice})")
 endif()
 # Blindness of this section: a known-folder function and a phase0 of the header's own are seen; the earlier records worked out from the
 # records root, and a condition read from another folder, are not the statements; the statements as they are pass.
@@ -562,17 +590,18 @@ if(NOT blind_own_function EQUAL 1 OR NOT blind_own_phase0 EQUAL 1 OR NOT blind_r
         NOT blind_places_whole EQUAL 1)
     list(APPEND violations "blindness: the check of the places that the product's boundaries read does not tell the statements from changed ones (${blind_own_function} ${blind_own_phase0} ${blind_reviews_from_records} ${blind_other_folder} ${blind_places_whole})")
 endif()
-# The count of the wrapper: the three names as they are give 3, and a fourth use (here, in a call of the sink's writer) gives 4.
-set(blind_root_of_three
+# The count of the wrapper: the four names as they are give 4, and a fifth use (here, in a call of the sink's writer) gives 5.
+set(blind_root_of_four
     "inlinerecord_store::TrustedSettingsRootSettingsRootOf(constrecord_store::TrustedRecordRoot&records){returnX@SC@}"
     "constautoroot=SettingsRootOf(records)@SC@"
-    "std::make_unique<Sink>(product::SettingsRootOf(records),run)@SC@")
-string(REPLACE ";" "" blind_root_of_three "${blind_root_of_three}")
-set(blind_root_of_four "${blind_root_of_three}record_store::PublishRecalibrationMarkExclusive(product::SettingsRootOf(records),x)@SC@")
-a0_count_text("${blind_root_of_three}" "SettingsRootOf(" blind_root_of_three_count)
+    "std::make_unique<Sink>(product::SettingsRootOf(records),run)@SC@"
+    "returnproduct::KeepHandRevision(product::SettingsRootOf(records),hash,request,now)@SC@")
+string(REPLACE ";" "" blind_root_of_four "${blind_root_of_four}")
+set(blind_root_of_five "${blind_root_of_four}record_store::PublishRecalibrationMarkExclusive(product::SettingsRootOf(records),x)@SC@")
 a0_count_text("${blind_root_of_four}" "SettingsRootOf(" blind_root_of_four_count)
-if(NOT blind_root_of_three_count EQUAL 3 OR NOT blind_root_of_four_count EQUAL 4)
-    list(APPEND violations "blindness: the check of the count of SettingsRootOf does not tell a fourth use from the three names (${blind_root_of_three_count} ${blind_root_of_four_count})")
+a0_count_text("${blind_root_of_five}" "SettingsRootOf(" blind_root_of_five_count)
+if(NOT blind_root_of_four_count EQUAL 4 OR NOT blind_root_of_five_count EQUAL 5)
+    list(APPEND violations "blindness: the check of the count of SettingsRootOf does not tell a fifth use from the four names (${blind_root_of_four_count} ${blind_root_of_five_count})")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------------

@@ -134,7 +134,9 @@ public:
     // judgements of its presses and its sentences from it; nothing here opens or sends anything.
     [[nodiscard]] std::vector<std::string> AbsentAliases(){return base_.AbsentAliases();}
     std::vector<WpdAgentV2StepSizeText> StepSizes(){
-        return {{WpdAgentV2StepSize::Fine,AgentStepSizeText(true)},{WpdAgentV2StepSize::Coarse,AgentStepSizeText(false)}};
+        std::vector<WpdAgentV2StepSizeText> sizes;
+        for(const auto size:kWpdAgentV2StepSizes)sizes.push_back({size,AgentStepSizeText(HandStepSizeOf(size))});
+        return sizes;
     }
 
     WpdAgentV2Answer<WpdAgentV2StatePayload> State(){
@@ -211,7 +213,7 @@ public:
             if(StepRefusal()!=nullptr)return false;
             NoteEstimatedPlacement();
             // What the lane does with it (waits, adds up, checks, refuses with a sentence) is said in the band; the press is taken in.
-            (void)AgentHandPress(*hand_,HandButtonOf(request.direction),request.size==WpdAgentV2StepSize::Fine,request.seen_serial);
+            (void)AgentHandPress(*hand_,HandButtonOf(request.direction),HandStepSizeOf(request.size),request.seen_serial);
             return true;
         }
         return false;
@@ -693,6 +695,16 @@ public:
         rig_probe_.reset();
         rig_condition_forgotten_=true;
     }
+    // A revision of the condition was placed while Live View may run (#471: a position that a person kept as the calibration on the result
+    // screen). The view of the placement reads the condition again, and when Live View runs the lanes of the session begin again, as at a
+    // change of the placement (ChangeRig), so that the picture is drawn with the new revision without a stop and a start by hand. A start
+    // that still looks for the bodies has read the condition already (StartLive begins the lanes at the press), so it begins them again
+    // too: the two states are read in Tick's order. Nothing is sent to a camera and stage 1's session is left as it is. With Live View
+    // stopped the next start reads the condition anyway.
+    void ReloadCondition(){
+        ForgetRigCondition();
+        if((BodiesBeingLookedFor() || base_.LiveRunning()) && !OneCameraSession())BeginLanes();
+    }
     // The state of each registered camera as stage 1 says it (the cameras of State(), without the rows, the composite and the level that
     // State() builds). Read only; it takes stage 1's mutex for a moment and sends nothing. Empty when stage 1 gives no state.
     [[nodiscard]] std::vector<WpdAgentCameraState> LiveCameraStates(){
@@ -909,6 +921,8 @@ private:
         setup.turns=condition_->turns;
         // The cameras on each side, for the names in the line of the live position (camera A on the left writes the line of today).
         setup.rig_placement=condition_->rig.placement;
+        // A condition made in memory for a placement that is not the condition's own is nobody's kept position (#471).
+        setup.provisional=condition_->rig.provisional;
         std::optional<std::uint64_t> serial_before;
         if(placement_carry_){
             setup.placement=placement_carry_;
@@ -1069,6 +1083,14 @@ private:
         case WpdAgentV2Direction::RotateCw:return LiveHandButton::turn_clockwise;
         }
         throw std::invalid_argument("unknown direction");
+    }
+    static LiveHandStepSize HandStepSizeOf(WpdAgentV2StepSize size){
+        switch(size){
+        case WpdAgentV2StepSize::Fine:return LiveHandStepSize::fine;
+        case WpdAgentV2StepSize::Coarse:return LiveHandStepSize::coarse;
+        case WpdAgentV2StepSize::Pixel:return LiveHandStepSize::pixel;
+        }
+        throw std::invalid_argument("unknown step size");
     }
 
     void EnsureRigRecord(){

@@ -5676,9 +5676,11 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     for (const auto operation : {Operation::Hello, Operation::AfArea, Operation::AfAreaJoined, Operation::AfAreaMarks, Operation::Calibration}) {
         Check(WpdAgentV3SuccessCode(operation) != WpdAgentV3SuccessCode(Operation::ResultAdjust), "the answer has a name of its own");
     }
-    Check(kWpdAgentV3ResultAdjustActionNames.size() == 3U && WpdAgentV3ResultAdjustActionName(AdjustAction::Step) == "step" &&
+    Check(kWpdAgentV3ResultAdjustActionNames.size() == 4U && WpdAgentV3ResultAdjustActionName(AdjustAction::Step) == "step" &&
         WpdAgentV3ResultAdjustActionName(AdjustAction::Reset) == "reset" && WpdAgentV3ResultAdjustActionName(AdjustAction::Remake) == "remake" &&
-        WpdAgentV3ResultAdjustActionFromName("remake") == AdjustAction::Remake && !WpdAgentV3ResultAdjustActionFromName("Step") &&
+        WpdAgentV3ResultAdjustActionName(AdjustAction::Keep) == "keep" &&
+        WpdAgentV3ResultAdjustActionFromName("remake") == AdjustAction::Remake && WpdAgentV3ResultAdjustActionFromName("keep") == AdjustAction::Keep &&
+        !WpdAgentV3ResultAdjustActionFromName("Step") && !WpdAgentV3ResultAdjustActionFromName("Keep") &&
         !WpdAgentV3ResultAdjustActionFromName("undo"), "the action names are exact");
 
     // The press is refused with three of the codes that exist, and with no code of its own.
@@ -5720,9 +5722,10 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
         }
     }
 
-    // A reset and a remake: no direction and no size.
+    // A reset, a remake and a keep: no direction and no size.
     for (const auto& [name, action] : {std::pair<std::string_view, AdjustAction>{"reset", AdjustAction::Reset},
-             std::pair<std::string_view, AdjustAction>{"remake", AdjustAction::Remake}}) {
+             std::pair<std::string_view, AdjustAction>{"remake", AdjustAction::Remake},
+             std::pair<std::string_view, AdjustAction>{"keep", AdjustAction::Keep}}) {
         const auto text = RecalPressRequest("AdjustResult", id, AdjustFields(name, false));
         const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kAdjustParts);
         Check(read.ok && read.request.adjust_action == action && read.request.adjust_run_id == "run-111-1" && read.request.seen_adjust_serial == 3U,
@@ -5784,7 +5787,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(refusal(RecalPressRequest("AdjustResult", id, AdjustFields("step", true, "\"run-111-1\"", "3", "\"right\"", "\"medium\""))) ==
               Rejection::UnknownStepSize, "a size that is not in the table");
     for (const std::string_view direction : {"left", "right", "up", "down", "rotateCcw", "rotateCw"}) {
-        for (const std::string_view size : {"fine", "coarse"}) {
+        for (const std::string_view size : {"fine", "coarse", "pixel"}) {
             const std::string text = RecalPressRequest("AdjustResult", id,
                 AdjustFields("step", true, "\"run-111-1\"", "3", "\"" + std::string(direction) + "\"", "\"" + std::string(size) + "\""));
             const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kAdjustParts);
@@ -5856,6 +5859,11 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(BuildWpdAgentV3Request(reset) == RecalOperationRequest("press",
         "{\"press\":\"AdjustResult\",\"pressId\":\"" + id + "\"" + AdjustFields("reset", false) + "}", "wd-8001"),
         "a reset is written with no direction and no size");
+    auto keep = built;
+    keep.adjust_action = AdjustAction::Keep;
+    Check(BuildWpdAgentV3Request(keep) == RecalOperationRequest("press",
+        "{\"press\":\"AdjustResult\",\"pressId\":\"" + id + "\"" + AdjustFields("keep", false) + "}", "wd-8001"),
+        "a keep is written with no direction and no size");
 
     // The ledger: the ids go to the table of the steps, and an id is single-use across the presses.
     WpdAgentV3PressLedger ledger;
@@ -5933,7 +5941,8 @@ void CheckResultAdjustAnswer(const fs::path& fixtures, const std::vector<std::st
     const auto bytes = BuildWpdAgentV3ResultAdjustResponse("wd-8501", answer);
     Check(bytes == Compact(ReadFile(fixtures / "result-adjust-idle.response.json")), "the writer makes the bytes of the sample");
     Check(bytes.find("\"payload\":{\"runId\":\"run-111-1\",\"revision\":1,\"available\":true,\"status\":\"idle\",\"adjustSerial\":3,\"entered\":") != std::string::npos &&
-        bytes.find("\"allowed\":{\"step\":true,\"reset\":true,\"remake\":true}}}") != std::string::npos, "the eight fields are written in the order of the document");
+        bytes.find("\"allowed\":{\"step\":true,\"reset\":true,\"remake\":true,\"keep\":false}}}") != std::string::npos,
+        "the eight fields are written in the order of the document");
     const auto expectation = Expectation::ForResultAdjust("wd-8501");
     const auto read = ParseWpdAgentV3Response(bytes, expectation);
     Check(read.ok && read.response.success && read.response.result_code == "ResultAdjust" &&
@@ -5957,6 +5966,16 @@ void CheckResultAdjustAnswer(const fs::path& fixtures, const std::vector<std::st
     Check(row_of("result-adjust-remaking.response.json", 2) == result_adjust_text::RemakingText(3U), "the row of a remake that runs");
     Check(row_of("result-adjust-failed.response.json", 2) == result_adjust_text::RemakeFailedText(result_adjust_text::RemakeFailure::composite_unavailable),
         "the row of a remake that failed");
+
+    // An answer of an Agent that can keep the position (#471): the fourth button, and the second row that names it.
+    auto offered_keep = answer;
+    offered_keep.rows = {result_adjust_text::HeadingText(), result_adjust_text::OnlyThisSheetText(true)};
+    offered_keep.allowed.keep = true;
+    const auto keep_bytes = BuildWpdAgentV3ResultAdjustResponse("wd-8501", offered_keep);
+    Check(keep_bytes == Compact(ReadFile(fixtures / "result-adjust-keep-offered.response.json")), "the writer makes the bytes of the sample with the keep");
+    const auto keep_read = ParseWpdAgentV3Response(keep_bytes, expectation);
+    const auto* keep_answer = std::get_if<WpdAgentV3ResultAdjust>(&keep_read.response.payload);
+    Check(keep_read.ok && keep_answer != nullptr && keep_answer->allowed.keep && *keep_answer == offered_keep, "the keep is read back as it was written");
 
     // The rules that the answer decides alone: the writer refuses what the check refuses.
     const auto refuses = [&](const std::function<void(WpdAgentV3ResultAdjust&)>& change) {
@@ -5985,6 +6004,10 @@ void CheckResultAdjustAnswer(const fs::path& fixtures, const std::vector<std::st
     Check(refuses([](auto& a) { a.status = static_cast<WpdAgentV3ResultAdjustStatus>(9); }), "a status that is not in the table");
     Check(refuses([](auto& a) { a.status = WpdAgentV3ResultAdjustStatus::Remaking; }), "a button is allowed while the composite is made again");
     Check(accepts([](auto& a) { a.status = WpdAgentV3ResultAdjustStatus::Remaking; a.allowed = {}; }), "a remake that runs allows nothing");
+    Check(refuses([](auto& a) { a.status = WpdAgentV3ResultAdjustStatus::Remaking; a.allowed = {}; a.allowed.keep = true; }),
+        "the keep is allowed while the composite is made again");
+    Check(refuses([](auto& a) { a.available = false; a.entered.clear(); a.allowed = {}; a.allowed.keep = true; }),
+        "an answer that is not available but allows the keep");
     Check(accepts([](auto& a) { a.status = WpdAgentV3ResultAdjustStatus::Failed; }), "a remake that failed allows the buttons");
     Check(refuses([](auto& a) { a.available = false; }), "an answer that is not available but allows buttons");
     Check(accepts([](auto& a) { a.available = false; a.entered.clear(); a.allowed = {}; }), "an answer that is not available says nothing of an amount");
@@ -6017,6 +6040,10 @@ void CheckResultAdjustAnswer(const fs::path& fixtures, const std::vector<std::st
         [](JsonValue& root) { At(root, {"payload", "allowed"}).object["undo"] = Value(JsonKind::boolean, {}, true); });
     CheckMutation(fixtures, "result-adjust-idle.response.json", expectation, "a missing button",
         [](JsonValue& root) { At(root, {"payload", "allowed"}).object.erase("remake"); });
+    CheckMutation(fixtures, "result-adjust-idle.response.json", expectation, "the three buttons without the keep",
+        [](JsonValue& root) { At(root, {"payload", "allowed"}).object.erase("keep"); });
+    CheckMutation(fixtures, "result-adjust-idle.response.json", expectation, "a keep that is not a flag",
+        [](JsonValue& root) { At(root, {"payload", "allowed", "keep"}) = Value(JsonKind::string, "true"); });
     CheckMutation(fixtures, "result-adjust-idle.response.json", expectation, "a button that is not a flag",
         [](JsonValue& root) { At(root, {"payload", "allowed", "step"}) = Value(JsonKind::string, "true"); });
     CheckMutation(fixtures, "result-adjust-idle.response.json", expectation, "a status that is not in the table",
@@ -6300,12 +6327,12 @@ void CheckResultAdjustSamples(const JsonValue& index, const fs::path& fixtures, 
             Check(false, id, error.what());
         }
     }
-    Check(states == 1U && answers == 8U && read_refusals == 2U && press_accepts == 4U && press_refusals == 12U, "resultAdjust sample counts",
+    Check(states == 1U && answers == 9U && read_refusals == 2U && press_accepts == 5U && press_refusals == 12U, "resultAdjust sample counts",
         std::to_string(states) + "/" + std::to_string(answers) + "/" + std::to_string(read_refusals) + "/" + std::to_string(press_accepts) + "/" +
         std::to_string(press_refusals));
     Check(codes.size() == own_codes.size(), "every code of the press has a refusal");
     Check(statuses == std::set<std::string>{"idle", "remaking", "failed"}, "every status has a sample");
-    Check(actions == std::set<std::string>{"step", "reset", "remake"}, "every action has a sample");
+    Check(actions == std::set<std::string>{"step", "reset", "remake", "keep"}, "every action has a sample");
     for (const char* needed : {"UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "UnknownDirection", "UnknownStepSize",
              "PressNotAllowed", "UnsupportedOperation"}) {
         Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
@@ -6913,6 +6940,9 @@ void CheckResultAdjustSentences() {
     };
     sentence(result_adjust_text::HeadingText(), "つなぎ目が合っていない時だけ、位置を手で直して作り直せます", "heading");
     sentence(result_adjust_text::OnlyThisSheetText(), "この手直しは、この 1 枚だけに使います。次の撮影には使いません", "scope of the adjustment");
+    sentence(result_adjust_text::OnlyThisSheetText(true),
+        "この手直しは、この 1 枚だけに使います。次の撮影とライブの映像にも使う時は、［この位置を校正に入れる］を押してください",
+        "scope of the adjustment with the keep");
     sentence(result_adjust_text::EnteredText(a0::m2::experimental::HandCounts{}), "手直し: なし", "nothing entered");
     sentence(result_adjust_text::CheckingText(), "押したことを受け付けました。位置を確かめています…", "checking");
     sentence(result_adjust_text::RemakingReasonText(), "保存した 2 枚の写真から作り直しています（カメラは使いません）", "remaking reason");

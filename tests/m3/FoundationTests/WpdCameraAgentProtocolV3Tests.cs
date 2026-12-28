@@ -1037,10 +1037,11 @@ static partial class WpdCameraAgentProtocolV3Tests
                     Check.SequenceEqual(Registered, hello.Cameras);
                     Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNames.Required, hello.Presses);
                     Check.SequenceEqual(new[] { "CAM-B" }, hello.MovableCameras);
-                    Check.Equal(2, hello.Sizes.Count);
+                    Check.Equal(3, hello.Sizes.Count);
                     Check.Equal(WpdV3StepSize.Fine, hello.Sizes[0].Size);
                     Check.Equal(WpdV3StepSize.Coarse, hello.Sizes[1].Size);
-                    for (var index = 0; index < 2; index++)
+                    Check.Equal(WpdV3StepSize.Pixel, hello.Sizes[2].Size);
+                    for (var index = 0; index < 3; index++)
                     {
                         // The amounts are shown as the Agent wrote them.
                         Check.Equal(expected["stepPosition"]!["sizes"]![index]!["text"]!.GetValue<string>(), hello.Sizes[index].Text);
@@ -1711,6 +1712,8 @@ static partial class WpdCameraAgentProtocolV3Tests
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.cameras", new JsonArray("CAM-A")))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.directions[0]", "Left"))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.sizes[1].size", "fine"))));
+        // The table of an Agent without the smallest size is another table.
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "stepPosition.sizes[2]"))));
     }
 
     // check 1

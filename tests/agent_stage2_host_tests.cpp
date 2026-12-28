@@ -60,7 +60,8 @@ void BeforeLive(const fs::path& folder) {
         CHECK(hello->stage == 2);
         CHECK(hello->cameras == kAliases);
         CHECK(hello->movable_cameras == std::vector<std::string>{"CAM-B"});
-        CHECK(hello->sizes.size() == 2 && hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）");
+        CHECK(hello->sizes.size() == 3 && hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）" &&
+            hello->sizes[2].text == "最小（1 px・0.05°）");
     }
     const auto state = State(agent);
     CHECK(state.composite.status == WpdAgentV2CompositeStatus::Unavailable && state.composite.frame_number == 0);
@@ -347,6 +348,76 @@ void PlacementGoesOn(const fs::path& folder) {
     fs::remove_all(root, ignored);
 }
 
+// #471: a condition placed in the folder while Live View runs, or while a start still looks for the bodies, is read by ReloadCondition and
+// drawn without a stop and a start by hand (a position that a person kept as the calibration on the result screen). The cameras run on. With
+// Live View stopped nothing begins.
+void ConditionIsReloadedWhileLiveRuns(const fs::path& folder) {
+    const auto place = [](const fs::path& from, const fs::path& to) {
+        std::error_code ignored;
+        fs::remove_all(to, ignored);
+        fs::create_directories(to);
+        for (const auto& entry : fs::directory_iterator(from)) fs::copy(entry.path(), to / entry.path().filename(), fs::copy_options::recursive);
+    };
+    const auto drawn_with = [](Agent& agent, const fs::path& root) {
+        const auto reference = ReferenceSha(root, m2::MountOrientation::normal, nullptr);
+        return PumpUntil(agent, [&] {
+            const auto picture = CompositeFrame(agent);
+            return picture && picture->placement_serial == State(agent).placement.serial && ShaOfFakeJpeg(picture->jpeg) == reference;
+        }, 20000);
+    };
+    const auto other = MakeSettings("reload-other", false, kOtherRegion);
+    std::error_code ignored;
+    // While Live View runs.
+    {
+        const auto root = NewFolder("reload-running");
+        place(folder, root);
+        Agent agent(Boundaries(root));
+        CHECK(StartAndDraw(agent).has_value());
+        const auto before = agent.session.ConditionInForce();
+        CHECK(before && before->Read());
+        place(other, root);
+        agent.session.ReloadCondition();
+        const auto after = agent.session.ConditionInForce();
+        CHECK(before && after && after->Read() && after->sha256 != before->sha256);
+        CHECK(drawn_with(agent, root));
+        const auto state = State(agent);
+        CHECK(state.cameras.size() == 2 && state.cameras[0].state == WpdAgentCameraState::Live && state.cameras[1].state == WpdAgentCameraState::Live);
+        StopAndWait(agent);
+        // Stopped: the next start reads the condition; the reload begins no session and draws nothing.
+        place(folder, root);
+        agent.session.ReloadCondition();
+        CHECK(!agent.session.LanesRunning());
+        std::string code;
+        CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
+        const auto again = StartAndDraw(agent);
+        CHECK(again && ShaOfFakeJpeg(again->jpeg) == ReferenceSha(root, m2::MountOrientation::normal, nullptr));
+        StopAndWait(agent);
+        fs::remove_all(root, ignored);
+    }
+    // While a start still looks for the bodies: the lanes that the press began had read the condition of before.
+    {
+        const auto root = NewFolder("reload-looking");
+        place(folder, root);
+        Agent agent(Boundaries(root));
+        world.discover_ms = 3000;
+        CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+        const auto before = agent.session.ConditionInForce();
+        place(other, root);
+        agent.session.ReloadCondition();
+        const auto looking = State(agent);
+        world.discover_ms = 0;
+        CHECK(looking.cameras.size() == 2 && looking.cameras[0].state == WpdAgentCameraState::Starting && looking.cameras[0].frame_count == 0);
+        const auto after = agent.session.ConditionInForce();
+        CHECK(before && before->Read() && after && after->Read() && after->sha256 != before->sha256);
+        CHECK(agent.session.LanesRunning());
+        CHECK(drawn_with(agent, root));
+        StopAndWait(agent);
+        fs::remove_all(root, ignored);
+    }
+    world.discover_ms = 0;
+    fs::remove_all(other, ignored);
+}
+
 // A condition that the Agent cannot use is said with a fixed sentence; nothing of the folder or of an exception leaves the Agent.
 void ConditionRefused() {
     const std::string needle = "zq7needleuser";
@@ -534,6 +605,16 @@ void HandSteps(const fs::path& folder) {
         return entered && entered->seam_dy == 3 * LiveHandCountsOf(LiveHandButton::up, true).seam_dy && picture &&
             picture->placement_serial == State(agent).placement.serial;
     }));
+    // The smallest step adds one pixel to what was entered.
+    CHECK(Step(agent, WpdAgentV2Direction::Up, State(agent).placement.serial, WpdAgentV2StepSize::Pixel) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        const auto r = agent.session.PositionRuntime();
+        const auto entered = r ? r->Status().placement.hand_entered : std::nullopt;
+        const auto picture = CompositeFrame(agent);
+        return entered && entered->seam_dy == 3 * LiveHandCountsOf(LiveHandButton::up, true).seam_dy + LiveHandCountsOf(LiveHandButton::up, LiveHandStepSize::pixel).seam_dy &&
+            picture && picture->placement_serial == State(agent).placement.serial;
+    }));
+    CHECK(LogHas("button=up step=pixel"));
     const auto after_burst = State(agent).placement.serial;
     CHECK(after_burst > 2);
     // The edge: pressing on to one side ends at the edge of the range (or where the seam would leave the overlap), which is said in the
@@ -1010,11 +1091,11 @@ void HandLaneDropsWhatWaitsWhenASessionBegins(const fs::path& folder) {
     host.redact = [](std::string_view) { return std::string("redacted"); };
     auto lane = std::make_unique<LiveHandLane>(std::move(host));
     const auto serial = runtime->Status().placement.serial;
-    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, serial) == LiveHandPressResult::started);
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, LiveHandStepSize::coarse, serial) == LiveHandPressResult::started);
     const auto limit = Clock::now() + std::chrono::seconds(10);
     while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(entered == 1);
-    for (int press = 0; press < 2; ++press) CHECK(AgentHandPress(*lane, LiveHandButton::up, false, serial) == LiveHandPressResult::queued);
+    for (int press = 0; press < 2; ++press) CHECK(AgentHandPress(*lane, LiveHandButton::up, LiveHandStepSize::coarse, serial) == LiveHandPressResult::queued);
     CHECK(lane->Busy() && lane->queued_presses == 2);
     std::atomic<bool> ended{false};
     unsigned dropped = 0;
@@ -1301,7 +1382,7 @@ void LaneWaitsForItsCheck(const fs::path& folder) {
     };
     host.redact = [](std::string_view) { return std::string("redacted"); };
     auto lane = std::make_unique<LiveHandLane>(std::move(host));
-    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, runtime->Status().placement.serial) == LiveHandPressResult::started);
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, LiveHandStepSize::coarse, runtime->Status().placement.serial) == LiveHandPressResult::started);
     const auto limit = Clock::now() + std::chrono::seconds(10);
     while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(entered == 1);
@@ -2429,9 +2510,11 @@ void Sources(const fs::path& root) {
         const auto begins = session_source.find("AgentHandSessionBegins(");
         CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < copy_after && copy_after < begins && begins != std::string::npos);
     }
-    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once. The one other
-    // caller is the change of the placement (#463), which begins the lanes again as a start does.
-    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 2);
+    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once. The other
+    // callers are the change of the placement (#463) and the reload of the condition after a keep (#471), which begin the lanes again as a start
+    // does.
+    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 3);
+    CHECK(Count(session_source, "if((BodiesBeingLookedFor() || base_.LiveRunning()) && !OneCameraSession())BeginLanes();") == 1);
     {
         const auto call = session_source.find("BeginLanesOrThrow();");
         const auto opened = session_source.rfind("try{", call);
@@ -2956,6 +3039,8 @@ int main(int argc, char* argv[]) {
         LogLines();
         step("placement goes on");
         PlacementGoesOn(normal);
+        step("condition is reloaded while live runs");
+        ConditionIsReloadedWhileLiveRuns(normal);
         step("condition refused");
         ConditionRefused();
         step("condition does not need the mount file");

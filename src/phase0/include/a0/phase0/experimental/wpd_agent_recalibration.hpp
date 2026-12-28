@@ -102,9 +102,11 @@ using WpdAgentRecalibrationBeginShot = std::function<WpdAgentRecalibrationShotBe
 // shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the
 // shot). `seam_view`: the answer to seamView of the composite (empty when no composite was saved). Given by the Agent's main, which holds the
 // capture's code; the calibration's parts do not read it. Called on the calibration's worker; it never uses a camera.
+// `remake` (#471): what the hand adjustment of the result needs of that composite (the basis that a pair capture leaves, made by the same
+// lines); empty when no composite was saved or the basis cannot be made. The desk hands it on with the composite and does not read it.
 using WpdAgentRecalibrationCompose = std::function<WpdAgentV3Result(const WpdAgentCalibrationShot& shot,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
-    std::optional<WpdAgentV3SeamView>& seam_view)>;
+    std::optional<WpdAgentV3SeamView>& seam_view, std::optional<WpdAgentRemakeBasis>& remake)>;
 
 // What a tick of the calibration gives the session.
 struct WpdAgentRecalibrationAdvance {
@@ -114,11 +116,60 @@ struct WpdAgentRecalibrationAdvance {
     std::optional<WpdAgentV3Result> composed;
     WpdAgentCapturePurpose composed_purpose{WpdAgentCapturePurpose::calibration_decided};
     std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
+    // With `composed` (#471): what the hand adjustment of that result needs (empty: it is not offered for it).
+    std::optional<WpdAgentRemakeBasis> remake;
+    // With `composed` (#471): the SHA-256 of the condition that the calibration read from the settings folder as the one in force when it
+    // began to compose (empty: none was read). The live session still holds the condition of its last start then, so the session cannot ask
+    // it whether the composite's condition is the one in force.
+    std::string condition_in_force_sha256;
     // A revision of the condition was written in this tick, or may have been placed by a commit that stopped after its write began (#304).
     // The session has the view of the placement read the condition again exactly then; a flow that ends without it (abandoned, refused, a
     // pair that could not be composed) leaves the condition that was read as it is.
     bool condition_written{};
 };
+
+// ---- The keeping of a position set by hand as the calibration (#471) ----
+// A person sets the position of the right picture with the arrows of the result's hand adjustment and presses the keep: the pose that the
+// preview drew becomes the base pose of the next revision (kind manual-adjustment), which the live view and the next captures draw with. The
+// session decides whether the press is taken (a result with a preview that moved, no capture, no calibration, no settings screen at work);
+// the host behind `keep_hand` reads the revision in force and its profile, makes the record (MakeHandRevision of the library) and writes it
+// through the entrance that the calibration's confirmation writes through, which asks again at the write whether the parent is still in
+// force. Nothing of a camera is touched.
+enum class WpdAgentHandKeepEnd {
+    kept,                 // the revision was placed: `sequence` and `revision_sha256` are its number and the SHA-256 of its file
+    no_revision,          // no condition v3 in force could be read (or the settings folder could not be reached)
+    condition_changed,    // the revision in force is not the one that the result was made with
+    profile_unreadable,   // the profile of the revision in force could not be read as the record names it
+    nothing_to_keep,      // the pose is the base pose of the revision in force
+    outside_range,        // the pose is outside the pose range of the revision: a reader would not draw with such a record
+    not_covered,          // the two cameras do not cover the output or the seam at the pose
+    record_refused,       // the record could not be made (a pose that is not finite, a record that does not validate)
+    write_failed,         // the write did not end as placed; see may_be_written
+};
+struct WpdAgentHandKeepRequest {
+    std::string condition_sha256;                                        // WpdAgentRemakeBasis::condition_sha256 of the result
+    a0::m2::experimental::content_registration::PoseParameters pose;     // the pose of the right picture that the preview drew
+    a0::m2::experimental::SurfacePlane surface{};                        // the paper surface that the preview drew with (all zero: none)
+    unsigned threads{1};                                                 // of the cover check (1..256)
+};
+struct WpdAgentHandKeepOutcome {
+    WpdAgentHandKeepEnd end{WpdAgentHandKeepEnd::no_revision};
+    std::uint32_t sequence{};
+    std::string revision_sha256;
+    // What the record says was entered, measured from the base pose of the revision in force at the middle of the seam: set once the profile
+    // was read (zero before).
+    double seam_dx_px{};
+    double seam_dy_px{};
+    double rotation_deg{};
+    double maximum_seam_displacement_px{};
+    // How far the position that was kept is, along the seam, from the one that the preview drew (output px, SeamDifferencePx): 0 for a
+    // position without a paper surface; with one, what the slope of the paper leaves (the height goes into the kept pose).
+    double seen_difference_px{};
+    // The write was begun: whatever `end` says, a revision may stand in the settings folder, and the caller reads the condition again.
+    bool may_be_written{};
+};
+// Runs on the caller's thread (the session calls it from a worker: the cover check takes a moment). Never throws.
+using WpdAgentHandKeep = std::function<WpdAgentHandKeepOutcome(const WpdAgentHandKeepRequest&)>;
 
 struct WpdAgentRecalibrationBoundary {
     // The answer to the optional operation `calibration`.
@@ -154,6 +205,9 @@ struct WpdAgentRecalibrationBoundary {
     // (the calibration's library). The main gives them to the stage 2 session (InstallAgentRigLayout). Not part of supported(): an empty
     // boundary, and the standard Agent's, has none of them.
     AgentRigLayoutParts rig_layout;
+    // The keeping of a position set by hand as the calibration (#471), made by the calibration's product boundaries over the same settings
+    // folder. Not part of supported(): an empty boundary, and the standard Agent's, has none, and the session then offers no keep.
+    WpdAgentHandKeep keep_hand;
 
     // An empty boundary has no operation and no press.
     [[nodiscard]] bool supported() const noexcept {
