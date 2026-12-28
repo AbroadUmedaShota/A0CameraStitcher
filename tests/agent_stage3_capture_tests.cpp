@@ -4323,6 +4323,8 @@ void ResultKeepGivesThePaperSurface() {
     given.serial = 4;
     given.condition_sha256 = rig.condition.sha256;
     rig.next_given = given;
+    // The root that the capture leaves is what the hand adjustment starts from: the position with its paper surface.
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::confirmed, given.mapping, {}, m2::ConfirmedPositionSource::auto_button};
     (void)rig.Capture();
     Check(!rig.Adjust(Action::Step), "with a paper surface: a step is taken");
     (void)rig.Settle();
