@@ -85,6 +85,9 @@ struct WpdAgentRecalibrationBoundaries {
     // The placement of the two cameras (#463), made by the product's boundaries under the same settings root. The desk does not use them: the
     // unit of the calibration hands them on to the boundary (WpdAgentRecalibrationBoundary::rig_layout). A test leaves them empty.
     AgentRigLayoutParts rig_layout;
+    // The keeping of a position set by hand as the calibration (#471), made by the product's boundaries. The desk does not use it: it is handed
+    // on to the boundary as the placement's parts are (WpdAgentRecalibrationBoundary::keep_hand). A test leaves it empty or gives its own.
+    WpdAgentHandKeep keep_hand;
 };
 
 // The time an Agent must still have to open or shoot: two shots with their close, the sample and the decided composite (L8).

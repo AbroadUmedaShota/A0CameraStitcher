@@ -291,9 +291,13 @@ private:
     // The placement of the two cameras (#463) is not the desk's: it is handed on to the boundary as it was made.
     auto rig_layout = std::move(boundaries.rig_layout);
     boundaries.rig_layout = {};
+    // The keeping of a hand-set position (#471) is not the desk's either: handed on as it was made.
+    auto keep_hand = std::move(boundaries.keep_hand);
+    boundaries.keep_hand = {};
     const auto over = std::make_shared<WpdAgentRecalibrationOver>(std::move(boundaries));
     WpdAgentRecalibrationBoundary boundary;
     boundary.rig_layout = std::move(rig_layout);
+    boundary.keep_hand = std::move(keep_hand);
     boundary.state = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->State(session); };
     boundary.press = [over](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& session,
                          const WpdAgentRecalibrationBeginShot& begin_shot) { return over->Press(request, session, begin_shot); };

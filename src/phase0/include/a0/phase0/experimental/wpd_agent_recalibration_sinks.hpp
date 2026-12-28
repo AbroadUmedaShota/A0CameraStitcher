@@ -88,6 +88,30 @@ struct RecordName {
 
 }   // namespace wpd_agent_recalibration_sinks_detail
 
+// The one write of a revision by the camera agent, as the window's writer writes it: the text is the condition formatted (which validates it)
+// and a newline, and it must read back as the same text. The revision in force (read here, at the write, from the revisions folder of the
+// settings folder) must be the one that the condition names as its parent, and the condition's number the next one. The store places it as a
+// new revision file; one that is there is never replaced. Returns the text that was placed. The confirmation of a calibration and the keeping
+// of a position set by hand (#471) both write through this and through nothing else.
+inline std::string PublishWpdAgentRevision(const record_store::TrustedSettingsRoot& settings,
+    const a0::m2::experimental::FixedCompositeSha256& hash, const a0::m2::experimental::FixedCompositeConditionV3& condition) {
+    namespace m2e = a0::m2::experimental;
+    std::string text = m2e::FormatFixedCompositeConditionV3(condition) + "\n";
+    if (m2e::FormatFixedCompositeConditionV3(m2e::ParseFixedCompositeConditionV3(text)) + "\n" != text)
+        throw std::runtime_error("the revision does not read back as the same text");
+    const auto number = record_store::RevisionNumber::Check(condition.revision.sequence);
+    if (!number) throw std::invalid_argument("the revision number is outside 1..999999");
+    const auto active = m2e::LoadActiveFixedCompositeRevisionV3(
+        settings.Path() / std::string(m2e::kFixedCompositeRevisionFolderName), hash);
+    if (!active || !wpd_agent_recalibration_sinks_detail::FollowsRevisionInForce(condition.revision.parent_sha256, condition.revision.sequence,
+            active->file_sha256, active->condition.revision.sequence))
+        throw std::runtime_error("the revision in force is not the parent of this revision");
+    if (record_store::PublishRevisionExclusive(settings, *number, std::vector<unsigned char>(text.begin(), text.end())) !=
+        record_store::SettingsPublished::placed)
+        throw std::runtime_error("the revision is there already");
+    return text;
+}
+
 // The record of one job. `drawing_run` is the run of the drawing's pair (the second shot of the calibration).
 class WpdAgentRecalibrationRecordSink final : public RecalibrationRecordSink {
 public:
@@ -157,23 +181,10 @@ public:
         return record_store::PublishProfileCopyExclusive(settings_, std::vector<unsigned char>(profile_bytes.begin(), profile_bytes.end()));
     }
 
-    // The revision, written as the window's writer writes it: the text is the condition formatted (which validates it) and a newline, and it
-    // must read back as the same text. The revision in force must be the one that the condition names as its parent, and the condition's
-    // number the next one (asked again here, at the write). The store places it as a new revision file; one that is there is never replaced.
+    // The revision, through the one write of a revision above (PublishWpdAgentRevision): formatted and read back, the revision in force asked
+    // again at the write to be the parent that the condition names, placed as a new file and never replaced.
     void PublishRevision(const a0::m2::experimental::FixedCompositeConditionV3& condition) override {
-        namespace m2e = a0::m2::experimental;
-        const std::string text = m2e::FormatFixedCompositeConditionV3(condition) + "\n";
-        if (m2e::FormatFixedCompositeConditionV3(m2e::ParseFixedCompositeConditionV3(text)) + "\n" != text)
-            throw std::runtime_error("the revision does not read back as the same text");
-        const auto number = record_store::RevisionNumber::Check(condition.revision.sequence);
-        if (!number) throw std::invalid_argument("the revision number is outside 1..999999");
-        const auto active = ReadActiveRevision();
-        if (!active || !wpd_agent_recalibration_sinks_detail::FollowsRevisionInForce(condition.revision.parent_sha256, condition.revision.sequence,
-                active->file_sha256, active->condition.revision.sequence))
-            throw std::runtime_error("the revision in force is not the parent of this revision");
-        if (record_store::PublishRevisionExclusive(settings_, *number, std::vector<unsigned char>(text.begin(), text.end())) !=
-            record_store::SettingsPublished::placed)
-            throw std::runtime_error("the revision is there already");
+        (void)PublishWpdAgentRevision(settings_, hash_, condition);
     }
 
     // confirmation.json beside the job's record (recalibration under the drawing's run), once.

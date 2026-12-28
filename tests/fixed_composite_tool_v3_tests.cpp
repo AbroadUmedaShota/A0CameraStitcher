@@ -5,6 +5,7 @@
 #include "a0/phase0/experimental/fixed_composite_tool_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/hand_revision.hpp"
 #include "rig_turn_cases.hpp"
 #include <algorithm>
 #include <bit>
@@ -714,6 +715,126 @@ void PlacementIsCarried(){
     std::error_code ignored;fs::remove_all(root,ignored);
 }
 
+// #471: the revision that keeps a position set by hand (hand_revision.hpp). The record's base pose is the pose that was given, bit for bit,
+// also after the record was written and read again; what it records as entered is what the pose does at the seam's middle; the rig's
+// identity, the ranges and the lines are the parent's; and the development tool's manual adjustment of that entry arrives at the same pose.
+void HandRevision(){
+    const auto root=NewFolder("hand-revision");
+    WriteAll(root/"wpd-registration-policy.json",Policy());
+    auto r=px::MakeFixedCompositeConditionV3File(Request(root),kHash,kNow);
+    Check(r.made,("hand revision, created: "+r.message).c_str());
+    const auto parent=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+    CHECK(parent.has_value());
+    if(!parent){std::error_code ignored;fs::remove_all(root,ignored);return;}
+    const auto profile=ReadAll(root/parent->condition.source.profile_file);
+    const auto request_of=[&](const m2::content_registration::PoseParameters& pose){
+        m2::HandRevisionRequest request;
+        request.parent=&*parent;request.profile_bytes=profile;request.pose=pose;request.created=kNow;
+        return request;
+    };
+    auto pose=parent->condition.base_pose;
+    pose.tx_mm+=0.21;pose.ty_mm-=0.13;pose.rz_deg+=0.05;
+
+    // Refusals: nothing is made.
+    {
+        auto out=m2::MakeHandRevision(request_of(parent->condition.base_pose),kHash);
+        CHECK(out.refusal==m2::HandRevisionRefusal::nothing_to_keep && !out.condition && !out.cover_checked);
+        auto far_away=pose;far_away.tx_mm=100;   // the pose range of this test's policy is 5 mm
+        out=m2::MakeHandRevision(request_of(far_away),kHash);
+        CHECK(out.refusal==m2::HandRevisionRefusal::outside_envelope && !out.condition && !out.cover_checked);
+        auto not_a_number=pose;not_a_number.ty_mm=std::nan("");
+        out=m2::MakeHandRevision(request_of(not_a_number),kHash);
+        CHECK(out.refusal==m2::HandRevisionRefusal::pose_not_finite && !out.condition);
+        auto other_profile=request_of(pose);
+        const std::string changed=profile+" ";
+        other_profile.profile_bytes=changed;
+        out=m2::MakeHandRevision(other_profile,kHash);
+        CHECK(out.refusal==m2::HandRevisionRefusal::record_refused && !out.condition && !out.what.empty());
+        auto no_parent=request_of(pose);no_parent.parent=nullptr;
+        REJECT(m2::MakeHandRevision(no_parent,kHash));
+        auto no_threads=request_of(pose);no_threads.threads=0;
+        REJECT(m2::MakeHandRevision(no_threads,kHash));
+        CHECK(Listing(root/kRevisions).size()==1);
+    }
+
+    // The record.
+    const auto out=m2::MakeHandRevision(request_of(pose),kHash);
+    Check(out.refusal==m2::HandRevisionRefusal::none && out.condition.has_value(),
+        ("hand revision: "+std::string(m2::HandRevisionRefusalWord(out.refusal))+" "+out.what).c_str());
+    if(!out.condition){std::error_code ignored;fs::remove_all(root,ignored);return;}
+    const auto& made=*out.condition;
+    CHECK(out.cover_checked && out.seam_covered && out.output_covered);
+    CHECK(made.revision.sequence==2 && made.revision.parent_sha256==parent->file_sha256 && made.revision.change.kind==Kind::manual_adjustment);
+    CHECK(made.base_pose.tx_mm==pose.tx_mm && made.base_pose.ty_mm==pose.ty_mm && made.base_pose.rz_deg==pose.rz_deg &&
+        made.base_pose.rx_deg==pose.rx_deg && made.base_pose.ry_deg==pose.ry_deg && made.base_pose.tz_percent==pose.tz_percent);
+    CHECK(made.source.profile_file==parent->condition.source.profile_file && made.source.profile_file_sha256==parent->condition.source.profile_file_sha256 &&
+        made.source.policy_sha256==parent->condition.source.policy_sha256);
+    CHECK(made.orientation==parent->condition.orientation && made.placement==parent->condition.placement && made.seam.column==parent->condition.seam.column &&
+        made.raster.width_pixels==parent->condition.raster.width_pixels && made.raster.height_pixels==parent->condition.raster.height_pixels);
+    CHECK(made.registration.envelope.position_mm==parent->condition.registration.envelope.position_mm);
+    {
+        namespace d=m2::hand_revision_detail;
+        const d::cr::PoseModel model(parent->profile.parameters.camera_b);
+        const auto frame=d::cr::FrameOfRaster(parent->profile.parameters.raster);
+        const auto at=d::RelativeDisplacement(model,frame,parent->condition.base_pose,pose,made.seam.column,(made.raster.height_pixels-1)/2.0);
+        CHECK(made.revision.change.entered && made.revision.change.entered->seam_dx_px==at.x && made.revision.change.entered->seam_dy_px==at.y);
+        CHECK(made.revision.change.entered && made.revision.change.entered->rotation_deg==pose.rz_deg-parent->condition.base_pose.rz_deg);
+        CHECK(std::hypot(at.x,at.y)>0.5);   // the change of this test is one that can be seen
+        CHECK(made.revision.change.maximum_seam_displacement_px && *made.revision.change.maximum_seam_displacement_px>=std::hypot(at.x,at.y)-1e-9);
+    }
+
+    // The development tool's manual adjustment of the same entry, in a copy of the folder, arrives at the same pose (its solver's tolerance).
+    {
+        const auto copy=NewFolder("hand-revision-tool");
+        fs::copy(root,copy,fs::copy_options::recursive);
+        auto manual=Request(copy,Kind::manual_adjustment);
+        manual.entered=*made.revision.change.entered;
+        const auto by_tool=px::MakeFixedCompositeConditionV3File(manual,kHash,kNow);
+        Check(by_tool.made,("hand revision, the tool's manual adjustment: "+by_tool.message).c_str());
+        const auto active=m2::LoadActiveFixedCompositeRevisionV3(copy/kRevisions,kHash);
+        CHECK(active && active->condition.revision.sequence==2);
+        if(active){
+            const auto& b=active->condition.base_pose;
+            CHECK(std::abs(b.tx_mm-pose.tx_mm)<1e-6 && std::abs(b.ty_mm-pose.ty_mm)<1e-6 && std::abs(b.rz_deg-pose.rz_deg)<1e-12);
+            CHECK(b.rx_deg==pose.rx_deg && b.ry_deg==pose.ry_deg && b.tz_percent==pose.tz_percent);
+        }
+        std::error_code ignored;fs::remove_all(copy,ignored);
+    }
+
+    // Written and read again: the revision in force is this record, and its base pose is the pose, bit for bit.
+    m2::WriteFixedCompositeConditionV3(root/kRevisions,made);
+    {
+        const auto active=m2::LoadActiveFixedCompositeRevisionV3(root/kRevisions,kHash);
+        CHECK(active && active->condition.revision.sequence==2 && active->condition.revision.change.kind==Kind::manual_adjustment);
+        if(active){
+            const auto& b=active->condition.base_pose;
+            CHECK(b.tx_mm==pose.tx_mm && b.ty_mm==pose.ty_mm && b.rz_deg==pose.rz_deg && b.rx_deg==pose.rx_deg && b.ry_deg==pose.ry_deg && b.tz_percent==pose.tz_percent);
+            // A second one follows the first: its parent is the record that was just written, and the pose of the first is nothing to keep.
+            m2::HandRevisionRequest again;
+            again.parent=&*active;again.profile_bytes=profile;again.pose=pose;again.created=kNow;
+            CHECK(m2::MakeHandRevision(again,kHash).refusal==m2::HandRevisionRefusal::nothing_to_keep);
+            again.pose.tx_mm-=0.21;
+            const auto second=m2::MakeHandRevision(again,kHash);
+            CHECK(second.refusal==m2::HandRevisionRefusal::none && second.condition && second.condition->revision.sequence==3 &&
+                second.condition->revision.parent_sha256==active->file_sha256);
+        }
+    }
+
+    // A parent with a placement (condition v4): the record keeps it.
+    {
+        auto placed=*parent;
+        const auto turned=rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,1,rig_turn_cases_detail::B,1);
+        placed.condition.placement=turned;placed.condition.orientation=m2::UniformMountOrientation(turned).value_or(m2::MountOrientation::normal);
+        m2::HandRevisionRequest request;
+        request.parent=&placed;request.profile_bytes=profile;request.pose=pose;request.created=kNow;
+        const auto kept=m2::MakeHandRevision(request,kHash);
+        Check(kept.refusal==m2::HandRevisionRefusal::none && kept.condition.has_value(),
+            ("hand revision with a placement: "+std::string(m2::HandRevisionRefusalWord(kept.refusal))+" "+kept.what).c_str());
+        CHECK(kept.condition && kept.condition->placement==turned && kept.condition->orientation==placed.condition.orientation);
+    }
+    std::error_code ignored;fs::remove_all(root,ignored);
+}
+
 int main(int argc,char* argv[]){
     try{
         if(argc!=2)throw std::invalid_argument("expected the shared rig profile v2 fixture folder");
@@ -722,7 +843,7 @@ int main(int argc,char* argv[]){
         draft=ReadAll(profile_path);
         if(draft.empty())throw std::runtime_error("fixture profile is missing");
         const auto step=[](const char* name){std::cerr<<"["<<name<<"]"<<std::endl;};
-        step("refusals");Refusals();step("chain");Chain();step("migration");MigrationAndLayers();step("direct");CreationCheckDirect();step("brute force");AgainstBruteForce();step("photo correction member");PhotoCorrectionByValues();step("placement carried");PlacementIsCarried();
+        step("refusals");Refusals();step("chain");Chain();step("migration");MigrationAndLayers();step("direct");CreationCheckDirect();step("brute force");AgainstBruteForce();step("photo correction member");PhotoCorrectionByValues();step("placement carried");PlacementIsCarried();step("hand revision");HandRevision();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
