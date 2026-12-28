@@ -114,10 +114,10 @@ using capture_stage_text::AgentUnconfirmedRowText;
                  : std::string("映像と写真の位置の対応: 名目の値で描いています。開発用の画面と少し違って見える事があります");
 }
 // The amount of one step of a size, from the same counts as the buttons of the development preview (the client sends no amount).
-[[nodiscard]] inline std::string AgentStepSizeText(bool fine) {
-    const auto move = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::right, fine));
-    const auto turn = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::turn_clockwise, fine));
-    return std::string(fine ? "細かい" : "粗い") + "（" + live_hand_detail::Fixed(std::abs(move.right_px), 0) + " px・" +
+[[nodiscard]] inline std::string AgentStepSizeText(LiveHandStepSize size) {
+    const auto move = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::right, size));
+    const auto turn = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::turn_clockwise, size));
+    return LiveHandStepSizeWord(size) + "（" + live_hand_detail::Fixed(std::abs(move.right_px), 0) + " px・" +
         live_hand_detail::Fixed(std::abs(turn.clockwise_deg), 2) + "°）";
 }
 

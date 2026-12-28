@@ -482,25 +482,25 @@ void HandStepBuildsOnTheBase(){
     auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},ex::SurfacePlane{3.0,0.001,-0.002});
     const auto estimate=machine.Placement();
     const auto serial=machine.Serial(),wanted=machine.WantedSerial();
-    auto result=machine.HandStep(Counts(3),kReady,toy.Fn());
-    CHECK(result.outcome==LiveHandOutcome::accepted && result.total==Counts(3) && !result.returned_to_base && !result.became_condition_position);
-    CHECK(toy.calls==1 && Same(toy.seen[0].first,estimate) && toy.seen[0].second==Counts(3));
+    auto result=machine.HandStep(Counts(12),kReady,toy.Fn());
+    CHECK(result.outcome==LiveHandOutcome::accepted && result.total==Counts(12) && !result.returned_to_base && !result.became_condition_position);
+    CHECK(toy.calls==1 && Same(toy.seen[0].first,estimate) && toy.seen[0].second==Counts(12));
     // It waits: P is still the estimate, what is wanted is the solved position (the surface is the estimate's), and nothing says "manual" yet.
     CHECK(machine.HasPending() && machine.Serial()==serial && machine.Source()==LivePlacementSource::auto_start && machine.WantedSerial()==wanted+1);
-    CHECK(Same(machine.Wanted(),Toy::Solved(estimate,Counts(3))) && machine.Wanted().surface.h0_mm==3.0 && !machine.Wanted().parallax);
-    CHECK(Same(machine.Placement(),estimate) && machine.View().hand_wanted==Counts(3) && !machine.View().hand_entered);
+    CHECK(Same(machine.Wanted(),Toy::Solved(estimate,Counts(12))) && machine.Wanted().surface.h0_mm==3.0 && !machine.Wanted().parallax);
+    CHECK(Same(machine.Placement(),estimate) && machine.View().hand_wanted==Counts(12) && !machine.View().hand_entered);
     machine.Committed();
     auto view=machine.View();
-    CHECK(view.source==LivePlacementSource::manual && view.serial==serial+1 && view.base_source==LivePlacementSource::auto_start && view.hand_entered==Counts(3));
-    CHECK(Same(view.mapping,Toy::Solved(estimate,Counts(3))) && view.hand_base && Same(*view.hand_base,estimate) && !view.hand_wanted && !view.hand_returned);
+    CHECK(view.source==LivePlacementSource::manual && view.serial==serial+1 && view.base_source==LivePlacementSource::auto_start && view.hand_entered==Counts(12));
+    CHECK(Same(view.mapping,Toy::Solved(estimate,Counts(12))) && view.hand_base && Same(*view.hand_base,estimate) && !view.hand_wanted && !view.hand_returned);
     CHECK(view.activity==LivePlacementActivity::idle && !view.beyond_envelope && view.counters.hand_accepted==1);
     // The next press: the check is given the same base and the sum of both.
-    const auto afterwards=machine.HandStep(Counts(1,-2,4),kReady,toy.Fn());
-    CHECK(afterwards.outcome==LiveHandOutcome::accepted && afterwards.total==Counts(4,-2,4));
-    CHECK(toy.calls==2 && Same(toy.seen[1].first,estimate) && toy.seen[1].second==Counts(4,-2,4));
-    CHECK(Same(machine.Wanted(),Toy::Solved(estimate,Counts(4,-2,4))));
+    const auto afterwards=machine.HandStep(Counts(4,-8,4),kReady,toy.Fn());
+    CHECK(afterwards.outcome==LiveHandOutcome::accepted && afterwards.total==Counts(16,-8,4));
+    CHECK(toy.calls==2 && Same(toy.seen[1].first,estimate) && toy.seen[1].second==Counts(16,-8,4));
+    CHECK(Same(machine.Wanted(),Toy::Solved(estimate,Counts(16,-8,4))));
     machine.Committed();
-    CHECK(machine.View().hand_entered==Counts(4,-2,4) && machine.View().base_source==LivePlacementSource::auto_start && machine.Serial()==serial+2);
+    CHECK(machine.View().hand_entered==Counts(16,-8,4) && machine.View().base_source==LivePlacementSource::auto_start && machine.Serial()==serial+2);
     // The base is also kept by the position that the estimate before the hand steps was made from: the surface and the source.
     CHECK(Same(*machine.View().hand_base,estimate));
 }
@@ -508,7 +508,7 @@ void HandStepBuildsOnTheBase(){
 // 16. The sum is the same whatever the order of the presses, and a press does not build on the one before: two machines with the same presses
 // in other orders are at the same position to the bit, and the check never sees a base that was a hand result.
 void HandSumDoesNotDependOnTheOrder(){
-    const std::vector<ex::HandCounts> presses{Counts(3),Counts(0,1),Counts(0,0,4),Counts(-1),Counts(0,0,-1),Counts(1,-1,1)};
+    const std::vector<ex::HandCounts> presses{Counts(12),Counts(0,4),Counts(0,0,4),Counts(-4),Counts(0,0,-1),Counts(4,-4,1)};
     ex::HandCounts total{};
     for(const auto& p:presses)total=ex::AddHandCounts(total,p);
     const auto run=[&](const std::vector<size_t>& order,Toy& toy){
@@ -529,7 +529,7 @@ void HandSumDoesNotDependOnTheOrder(){
     Toy d;
     auto grouped=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
     CHECK(grouped.HandStep(ex::AddHandCounts(presses[0],presses[1]),kReady,d.Fn()).outcome==LiveHandOutcome::accepted);
-    CHECK(Same(grouped.Wanted(),Toy::Solved(grouped.Placement(),Counts(3,1))));
+    CHECK(Same(grouped.Wanted(),Toy::Solved(grouped.Placement(),Counts(12,4))));
 }
 
 // 17. A press before the one before it was drawn is accepted and replaces the position that waits; a position that waited and is dropped
@@ -539,20 +539,20 @@ void HandStepBeforeTheDraw(){
     auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
     const auto estimate=machine.Placement();
     const auto wanted=machine.WantedSerial();
-    CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
-    CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
-    CHECK(machine.WantedSerial()==wanted+2 && Same(machine.Wanted(),Toy::Solved(estimate,Counts(4))) && toy.seen[1].second==Counts(4) && Same(toy.seen[1].first,estimate));
+    CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(machine.WantedSerial()==wanted+2 && Same(machine.Wanted(),Toy::Solved(estimate,Counts(16))) && toy.seen[1].second==Counts(16) && Same(toy.seen[1].first,estimate));
     machine.Committed();
-    CHECK(machine.View().hand_entered==Counts(4) && Same(machine.Placement(),Toy::Solved(estimate,Counts(4))));
+    CHECK(machine.View().hand_entered==Counts(16) && Same(machine.Placement(),Toy::Solved(estimate,Counts(16))));
     // The next press waits and is dropped (it could not be drawn): the sum is P's again, and the press after builds on P's sum.
-    CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
     const auto before=machine.View();
     const auto serial_wanted=machine.WantedSerial();
     machine.DrawFailed("bake-failed");
     CHECK(!machine.HasPending() && machine.WantedSerial()==serial_wanted+1 && Same(machine.Placement(),before.mapping) && machine.Serial()==before.serial);
-    CHECK(machine.View().hand_entered==Counts(4) && !machine.View().hand_wanted && machine.Counters().hand_draw_failed==1 && machine.Counters().not_decided==0);
+    CHECK(machine.View().hand_entered==Counts(16) && !machine.View().hand_wanted && machine.Counters().hand_draw_failed==1 && machine.Counters().not_decided==0);
     CHECK(machine.View().outcome==LivePlacementOutcomeKind::none);   // a hand step that could not be drawn is not an estimate that decided nothing
-    CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && toy.seen.back().second==Counts(5));
+    CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && toy.seen.back().second==Counts(20));
 }
 
 // 17b. A burst of fourteen presses that come in every phase of the drawing of the position before them: P is drawn (the screen has its table), the position
@@ -562,8 +562,8 @@ void HandStepBeforeTheDraw(){
 // loses the presses that came in the last phase. The caller holds a press only for the position that its own check was given (the mark that RouteLiveHandPress
 // reads as hand_undrawn): P replaced by anything else is refused, and the second part of this case holds that the machine refuses it and nothing changes.
 void HandBurstAcrossTheDrawWindows(){
-    const std::vector<ex::HandCounts> presses{Counts(3),Counts(3),Counts(0,-3),Counts(-3),Counts(0,0,4),Counts(0,3),Counts(3),Counts(0,0,-4),Counts(0,-3),Counts(0,-3),Counts(-3),Counts(3),
-        Counts(0,3),Counts(0,0,-4)};
+    const std::vector<ex::HandCounts> presses{Counts(12),Counts(12),Counts(0,-12),Counts(-12),Counts(0,0,4),Counts(0,12),Counts(12),Counts(0,0,-4),Counts(0,-12),Counts(0,-12),Counts(-12),Counts(12),
+        Counts(0,12),Counts(0,0,-4)};
     ex::HandCounts total{};
     for(const auto& p:presses)total=ex::AddHandCounts(total,p);
     // what happens between the presses: c = the worker bakes and P is replaced by the position that waits, d = the window draws with the new table
@@ -629,7 +629,7 @@ void HandBurstAcrossTheDrawWindows(){
         CHECK(job.has_value());
         if(job){machine.Accept(*job,Usable(Pose{0.31,-0.12,0.52,2.25,-1.125,0.0},ex::SurfacePlane{3.5,0.0015,-0.0025}));machine.Committed();}
         const auto before=machine.View();
-        const auto refused=machine.HandStep(Counts(3),LiveHandContext{true,false},toy.Fn());
+        const auto refused=machine.HandStep(Counts(12),LiveHandContext{true,false},toy.Fn());
         CHECK(refused.outcome==LiveHandOutcome::refused_not_drawn && toy.seen.empty());
         const auto after=machine.View();
         CHECK(!after.hand_entered && !after.hand_wanted && after.serial==before.serial && Same(after.mapping,before.mapping));
@@ -650,26 +650,29 @@ void HandStepRefused(){
         return result;
     };
     const int calls_before=toy.calls;
-    refuses(machine,Counts(3),LiveHandContext{false,true},LiveHandOutcome::refused_stopped,"stopped");
-    refuses(machine,Counts(3),LiveHandContext{true,false},LiveHandOutcome::refused_not_drawn,"not drawn");
-    refuses(machine,Counts(3),LiveHandContext{false,false},LiveHandOutcome::refused_stopped,"stopped, not drawn");
+    refuses(machine,Counts(12),LiveHandContext{false,true},LiveHandOutcome::refused_stopped,"stopped");
+    refuses(machine,Counts(12),LiveHandContext{true,false},LiveHandOutcome::refused_not_drawn,"not drawn");
+    refuses(machine,Counts(12),LiveHandContext{false,false},LiveHandOutcome::refused_stopped,"stopped, not drawn");
     refuses(machine,Counts(0),kReady,LiveHandOutcome::refused_zero,"zero");
     CHECK(toy.calls==calls_before);   // none of these reached the check
     LivePlacementMachine unconfigured;
-    CHECK(unconfigured.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_not_configured);
-    // The envelope: exactly at the limit is inside (4 px along the seam is 0.25 mm of tx), a step past it is refused, never rounded to the edge.
+    CHECK(unconfigured.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_not_configured);
+    // The envelope: exactly at the limit is inside (4 px along the seam is 0.25 mm of tx), a fine step past it is refused and
+    // so is the smallest step (1 px), never rounded to the edge.
     Toy tight;tight.tx_limit_mm=1.0;
     auto edge=Started();
     {
         const auto job=edge.BeginJob();edge.Accept(*job,Usable(kBase));edge.Committed();   // P is the condition's position
     }
-    CHECK(edge.HandStep(Counts(4),kReady,tight.Fn()).outcome==LiveHandOutcome::accepted);   // 16 px: tx +1.0 mm, the limit exactly
+    CHECK(edge.HandStep(Counts(16),kReady,tight.Fn()).outcome==LiveHandOutcome::accepted);   // 16 px: tx +1.0 mm, the limit exactly
     edge.Committed();
     CHECK(edge.Placement().pose.tx_mm==kBase.tx_mm+1.0);
     {
         const auto before=edge.View();const auto wanted=edge.WantedSerial();
-        const auto past=edge.HandStep(Counts(1),kReady,tight.Fn());
+        const auto past=edge.HandStep(Counts(4),kReady,tight.Fn());
         CHECK(past.outcome==LiveHandOutcome::refused_envelope && past.exceeded==std::vector<std::string>{"position"} && Unchanged(edge,before,wanted) && !edge.HasPending());
+        const auto one=edge.HandStep(Counts(1),kReady,tight.Fn());   // 1 px past the limit
+        CHECK(one.outcome==LiveHandOutcome::refused_envelope && one.exceeded==std::vector<std::string>{"position"} && Unchanged(edge,before,wanted) && !edge.HasPending());
     }
     // The cover check: which of the two failed is carried.
     Toy cover;cover.cover_rz_limit_deg=kBase.rz_deg+0.1;
@@ -682,21 +685,21 @@ void HandStepRefused(){
     Toy unsolvable;unsolvable.unsolvable=true;
     auto solving=Placed(kBase);
     const auto solving_before=solving.View();const auto solving_wanted=solving.WantedSerial();
-    CHECK(solving.HandStep(Counts(3),kReady,unsolvable.Fn()).outcome==LiveHandOutcome::refused_unsolvable && Unchanged(solving,solving_before,solving_wanted));
+    CHECK(solving.HandStep(Counts(12),kReady,unsolvable.Fn()).outcome==LiveHandOutcome::refused_unsolvable && Unchanged(solving,solving_before,solving_wanted));
     for(const int kind:{0,1,2}){
         Toy throws;throws.throw_kind=kind;
         auto thrown=Placed(kBase);
         const auto thrown_before=thrown.View();const auto thrown_wanted=thrown.WantedSerial();
-        const auto result=thrown.HandStep(Counts(3),kReady,throws.Fn());
+        const auto result=thrown.HandStep(Counts(12),kReady,throws.Fn());
         CHECK(result.outcome==LiveHandOutcome::refused_error && Unchanged(thrown,thrown_before,thrown_wanted) && !thrown.HasPending());
         CHECK(kind==2?result.detail=="an exception of an unknown kind":kind==0?result.detail=="the check failed":result.detail=="not a request");
     }
     auto without=Placed(kBase);
-    const auto no_check=without.HandStep(Counts(3),kReady,LiveHandChecker{});
+    const auto no_check=without.HandStep(Counts(12),kReady,LiveHandChecker{});
     CHECK(no_check.outcome==LiveHandOutcome::refused_error && !no_check.detail.empty() && !without.HasPending());
     // A solved position that is not finite is not a position.
     auto bad=Placed(kBase);
-    const auto bad_result=bad.HandStep(Counts(3),kReady,[](const ex::RegisteredMapping& base,const ex::HandCounts&){
+    const auto bad_result=bad.HandStep(Counts(12),kReady,[](const ex::RegisteredMapping& base,const ex::HandCounts&){
         LiveHandCheck out;out.status=LiveHandCheck::Status::accepted;out.mapping=base;out.mapping.pose.tx_mm=std::numeric_limits<double>::infinity();return out;});
     CHECK(bad_result.outcome==LiveHandOutcome::refused_unsolvable && !bad.HasPending());
     // The counts' range: a sum that does not fit is refused (no wrap-around), and P stays at the sum it had.
@@ -709,16 +712,16 @@ void HandStepRefused(){
     CHECK(large.HandStep(Counts(-1),kReady,wide.Fn()).outcome==LiveHandOutcome::accepted);
     // Something changed while the check ran: the proposal is stale and is refused.
     auto racing=Placed(kBase);
-    const auto first=racing.PrepareHandStep(Counts(3),kReady),second=racing.PrepareHandStep(Counts(1),kReady);
+    const auto first=racing.PrepareHandStep(Counts(12),kReady),second=racing.PrepareHandStep(Counts(4),kReady);
     CHECK(first.outcome==LiveHandOutcome::accepted && second.outcome==LiveHandOutcome::accepted);
     CHECK(racing.CommitHandStep(second.proposal,EvaluateLiveHandCheck(toy.Fn(),second.proposal)).outcome==LiveHandOutcome::accepted);
     const auto late=racing.CommitHandStep(first.proposal,EvaluateLiveHandCheck(toy.Fn(),first.proposal));
-    CHECK(late.outcome==LiveHandOutcome::refused_stale && Same(racing.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(1))));
+    CHECK(late.outcome==LiveHandOutcome::refused_stale && Same(racing.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(4))));
     racing.Committed();
-    CHECK(racing.View().hand_entered==Counts(1));
+    CHECK(racing.View().hand_entered==Counts(4));
     // A shot that began while the check ran: the same.
     auto capturing=Placed(kBase);
-    const auto proposal=capturing.PrepareHandStep(Counts(3),kReady);
+    const auto proposal=capturing.PrepareHandStep(Counts(12),kReady);
     CHECK(capturing.BeginCapture(true).admission==LiveCaptureAdmission::accepted);
     CHECK(capturing.CommitHandStep(proposal.proposal,EvaluateLiveHandCheck(toy.Fn(),proposal.proposal)).outcome==LiveHandOutcome::refused_capturing && !capturing.HasPending());
 }
@@ -731,7 +734,7 @@ void HandStepWithdrawsTheEstimate(){
     {
         auto machine=Started();
         CHECK(machine.Activity()==LivePlacementActivity::requested);
-        const auto result=machine.HandStep(Counts(3),kReady,toy.Fn());
+        const auto result=machine.HandStep(Counts(12),kReady,toy.Fn());
         CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && machine.Activity()==LivePlacementActivity::idle && !machine.View().ask);
         CHECK(!machine.BeginJob() && machine.Counters().jobs==0);
         machine.Committed();
@@ -742,11 +745,11 @@ void HandStepWithdrawsTheEstimate(){
     {
         auto machine=Started();
         const auto job=machine.BeginJob();
-        const auto result=machine.HandStep(Counts(3),kReady,toy.Fn());
+        const auto result=machine.HandStep(Counts(12),kReady,toy.Fn());
         CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate);
         const auto wanted=machine.WantedSerial();
         CHECK(machine.Accept(*job,Usable(Pose{0.9,0,0,0,0,0}))==LivePlacementMachine::AcceptKind::discarded_stale);
-        CHECK(machine.WantedSerial()==wanted && Same(machine.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(3))) && machine.Activity()==LivePlacementActivity::idle);
+        CHECK(machine.WantedSerial()==wanted && Same(machine.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(12))) && machine.Activity()==LivePlacementActivity::idle);
         machine.Committed();
         CHECK(machine.Source()==LivePlacementSource::manual && machine.Placement().pose.rx_deg==kBase.rx_deg && !machine.BeginJob() && machine.Counters().not_decided==0);
         CHECK(machine.View().outcome==LivePlacementOutcomeKind::none);
@@ -757,9 +760,9 @@ void HandStepWithdrawsTheEstimate(){
         const auto job=machine.BeginJob();
         machine.Accept(*job,Usable(Pose{0.9,0,0,0,0,0}));
         CHECK(machine.HasPending() && machine.Activity()==LivePlacementActivity::estimating);
-        const auto result=machine.HandStep(Counts(0,3),kReady,toy.Fn());
+        const auto result=machine.HandStep(Counts(0,12),kReady,toy.Fn());
         CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && machine.Activity()==LivePlacementActivity::idle);
-        CHECK(Same(machine.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(0,3))));
+        CHECK(Same(machine.Wanted(),Toy::Solved(ex::RegisteredMapping{kBase,{},std::nullopt},Counts(0,12))));
         machine.Committed();
         CHECK(machine.Source()==LivePlacementSource::manual && machine.Placement().pose.rx_deg==kBase.rx_deg && machine.Counters().placed==0);
     }
@@ -769,19 +772,19 @@ void HandStepWithdrawsTheEstimate(){
         (void)machine.BeginJob();
         machine.BeginSession(kSha,kBase,true);
         CHECK(machine.Activity()==LivePlacementActivity::requested);
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         machine.Committed();
         CHECK(!machine.BeginJob() && machine.Counters().jobs==1 && machine.Source()==LivePlacementSource::manual);
     }
     // A press that is refused leaves the request alone.
     {
         auto machine=Started();
-        CHECK(machine.HandStep(Counts(3),LiveHandContext{false,true},toy.Fn()).outcome==LiveHandOutcome::refused_stopped);
+        CHECK(machine.HandStep(Counts(12),LiveHandContext{false,true},toy.Fn()).outcome==LiveHandOutcome::refused_stopped);
         CHECK(machine.Activity()==LivePlacementActivity::requested && machine.BeginJob());
     }
     // The estimate that the button asks for afterwards replaces a hand position (the button is the other way to change P), and the hand mark goes.
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
         CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
         const auto job=machine.BeginJob();
         machine.Accept(*job,Usable(Pose{0.31,-0.1,0.5,2.5,-1.0,0.2}));
@@ -789,7 +792,7 @@ void HandStepWithdrawsTheEstimate(){
         const auto view=machine.View();
         CHECK(view.source==LivePlacementSource::auto_button && !view.hand_entered && !view.hand_base && !view.base_source && !view.hand_returned);
         // Hand steps go on from the new position, not from the old base.
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Same(toy.seen.back().first,view.mapping) && toy.seen.back().second==Counts(1));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Same(toy.seen.back().first,view.mapping) && toy.seen.back().second==Counts(4));
     }
 }
 
@@ -803,10 +806,10 @@ void HandSumComesBackToZero(){
         auto from=Placed(kBase);
         const auto condition=from.Placement();
         const auto serial=from.Serial();
-        CHECK(from.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);from.Committed();
+        CHECK(from.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);from.Committed();
         CHECK(from.Source()==LivePlacementSource::manual && from.Serial()==serial+1);
         const auto calls=toy.calls;
-        const auto back=from.HandStep(Counts(-3),kReady,toy.Fn());
+        const auto back=from.HandStep(Counts(-12),kReady,toy.Fn());
         CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base && toy.calls==calls);   // not checked
         CHECK(Same(from.Wanted(),condition) && from.Placement().pose.tx_mm!=condition.pose.tx_mm);   // it waits to be drawn: P is still the hand position
         from.Committed();
@@ -818,10 +821,10 @@ void HandSumComesBackToZero(){
     {
         auto machine=Started();
         const auto condition=machine.Placement();
-        CHECK(machine.HandStep(Counts(3,-1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine.Committed();
-        CHECK(machine.HandStep(Counts(-3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine.Committed();
-        CHECK(machine.Source()==LivePlacementSource::manual && machine.View().hand_entered==Counts(0,-1,4));
-        CHECK(machine.HandStep(Counts(0,1,-4),kReady,toy.Fn()).returned_to_base);machine.Committed();
+        CHECK(machine.HandStep(Counts(12,-4,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine.Committed();
+        CHECK(machine.HandStep(Counts(-12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine.Committed();
+        CHECK(machine.Source()==LivePlacementSource::manual && machine.View().hand_entered==Counts(0,-4,4));
+        CHECK(machine.HandStep(Counts(0,4,-4),kReady,toy.Fn()).returned_to_base);machine.Committed();
         CHECK(machine.Source()==LivePlacementSource::fixed_condition && Same(machine.Placement(),condition) && !machine.View().hand_entered && machine.View().hand_returned);
     }
     // 0.2 degrees and 0.05 degrees mixed up and down come back to 0 whatever the order (counts, not floating point).
@@ -850,12 +853,12 @@ void HandSumComesBackToZero(){
         const auto outside=machine.View();
         CHECK(outside.beyond_envelope && outside.source==LivePlacementSource::auto_start);
         // A press that leaves the position outside the envelope is refused; one that brings the result inside is accepted (-52 px is -3.25 mm).
-        CHECK(machine.HandStep(Counts(-1),kReady,limit.Fn()).outcome==LiveHandOutcome::refused_envelope);
-        CHECK(machine.HandStep(Counts(-13),kReady,limit.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(-4),kReady,limit.Fn()).outcome==LiveHandOutcome::refused_envelope);
+        CHECK(machine.HandStep(Counts(-52),kReady,limit.Fn()).outcome==LiveHandOutcome::accepted);
         machine.Committed();
         CHECK(machine.Source()==LivePlacementSource::manual && !machine.View().beyond_envelope && machine.Placement().pose.tx_mm==kBase.tx_mm+9.0-3.25);
         const auto calls=limit.calls;
-        const auto back=machine.HandStep(Counts(13),kReady,limit.Fn());
+        const auto back=machine.HandStep(Counts(52),kReady,limit.Fn());
         CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base && limit.calls==calls);
         machine.Committed();
         const auto view=machine.View();
@@ -866,39 +869,61 @@ void HandSumComesBackToZero(){
     {
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
         const auto before=machine.View();
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         const auto wanted=machine.WantedSerial();
-        const auto back=machine.HandStep(Counts(-3),kReady,toy.Fn());
+        const auto back=machine.HandStep(Counts(-12),kReady,toy.Fn());
         CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base && !machine.HasPending() && machine.WantedSerial()==wanted+1);
         CHECK(Same(machine.Wanted(),before.mapping) && machine.Serial()==before.serial && machine.Source()==LivePlacementSource::auto_start && !machine.View().hand_entered);
     }
     // A press that gives the condition's own position, bit for bit, is not by hand either (the sum is not 0): the source is fixed-condition.
     {
         auto machine=Placed(Pose{kBase.rx_deg,kBase.ry_deg,kBase.rz_deg,kBase.tx_mm+0.25,kBase.ty_mm,kBase.tz_percent});
-        const auto result=machine.HandStep(Counts(-1),kReady,toy.Fn());
+        const auto result=machine.HandStep(Counts(-4),kReady,toy.Fn());
         CHECK(result.outcome==LiveHandOutcome::accepted && result.became_condition_position && !result.returned_to_base);
         machine.Committed();
         const auto view=machine.View();
         CHECK(view.source==LivePlacementSource::fixed_condition && Same(view.mapping,ex::RegisteredMapping{kBase,{},std::nullopt}) && !view.hand_entered && !view.hand_base && !view.hand_returned);
         // The next press builds on this position, which is not by hand.
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && toy.seen.back().second==Counts(1) && Same(toy.seen.back().first,view.mapping));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && toy.seen.back().second==Counts(4) && Same(toy.seen.back().first,view.mapping));
     }
 }
 
-// 21. The steps of the buttons are whole counts of the smallest step: 12 px is 3, 4 px is 1, 0.2 degrees is 4, 0.05 degrees is 1, and no other.
+// 21. The steps of the buttons are whole counts: 12 px is 12, 4 px is 4, 1 px is 1, 0.2 degrees is 4, 0.05 degrees is 1, and no other.
 void HandStepSizes(){
-    CHECK(ex::kHandCoarseSeamCounts==3 && ex::kHandFineSeamCounts==1 && ex::kHandCoarseRotationCounts==4 && ex::kHandFineRotationCounts==1);
+    CHECK(ex::kHandCoarseSeamCounts==12 && ex::kHandFineSeamCounts==4 && ex::kHandPixelSeamCounts==1);
+    CHECK(ex::kHandCoarseRotationCounts==4 && ex::kHandFineRotationCounts==1 && ex::kHandPixelRotationCounts==1);
+    CHECK(ex::HandValuesOf(Counts(ex::kHandPixelSeamCounts)).seam_dx_px==1.0 && ex::HandValuesOf(Counts(0,-ex::kHandPixelSeamCounts)).seam_dy_px==-1.0);
     CHECK(ex::HandValuesOf(Counts(ex::kHandCoarseSeamCounts)).seam_dx_px==12.0 && ex::HandValuesOf(Counts(ex::kHandFineSeamCounts)).seam_dx_px==4.0);
     CHECK(ex::HandValuesOf(Counts(0,ex::kHandCoarseSeamCounts)).seam_dy_px==12.0 && ex::HandValuesOf(Counts(0,-ex::kHandFineSeamCounts)).seam_dy_px==-4.0);
     CHECK(ex::HandValuesOf(Counts(0,0,ex::kHandCoarseRotationCounts)).rotation_deg==0.2 && ex::HandValuesOf(Counts(0,0,ex::kHandFineRotationCounts)).rotation_deg==0.05);
-    // What the check is given for each of the four steps, from the same base: the sum in counts, and the values made from it once.
-    for(const auto& step:{Counts(3),Counts(1),Counts(0,0,4),Counts(0,0,1),Counts(-3),Counts(0,-1),Counts(0,0,-4)}){
+    // What the check is given for each of the steps, from the same base: the sum in counts, and the values made from it once.
+    for(const auto& step:{Counts(12),Counts(4),Counts(1),Counts(0,1),Counts(0,0,4),Counts(0,0,1),Counts(-12),Counts(0,-4),Counts(0,0,-4)}){
         Toy toy;
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
         CHECK(machine.HandStep(step,kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && toy.seen.size()==1 && toy.seen[0].second==step);
     }
+    // Four smallest steps are one fine step: the same position to the bit and the same fields of the record. The way back is the automatic position.
+    {
+        Toy toy;
+        const Pose automatic{0.3,-0.1,0.5,2.0,-1.0,0.2};
+        auto by_one=Placed(automatic),by_four=Placed(automatic);
+        const auto start=by_one.View();
+        for(int i=0;i<4;++i){CHECK(by_one.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);by_one.Committed();}
+        CHECK(by_four.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);by_four.Committed();
+        const auto one=by_one.View(),four=by_four.View();
+        CHECK(Same(one.mapping,four.mapping) && one.hand_entered && four.hand_entered && *one.hand_entered==*four.hand_entered);
+        CHECK(LivePlacementManualFields(*one.hand_entered)==LivePlacementManualFields(*four.hand_entered) &&
+            LivePlacementManualFields(*one.hand_entered)=="manual_seam_dx_px=4 manual_seam_dy_px=0 manual_rotation_deg=0");
+        for(int i=0;i<4;++i){
+            const auto back=by_one.HandStep(Counts(-1),kReady,toy.Fn());
+            CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base==(i==3));
+            by_one.Committed();
+        }
+        CHECK(Same(by_one.View().mapping,start.mapping) && by_one.View().source==start.source && !by_one.View().hand_entered);
+    }
     // The record's fields for a hand position: the values are written like the position.
-    CHECK(LivePlacementManualFields(Counts(3,-1,4))=="manual_seam_dx_px=12 manual_seam_dy_px=-4 manual_rotation_deg=0.20000000000000001");
+    CHECK(LivePlacementManualFields(Counts(12,-4,4))=="manual_seam_dx_px=12 manual_seam_dy_px=-4 manual_rotation_deg=0.20000000000000001");
+    CHECK(LivePlacementManualFields(Counts(1,-1,1))=="manual_seam_dx_px=1 manual_seam_dy_px=-1 manual_rotation_deg=0.050000000000000003");
     CHECK(LivePlacementSourceCode(LivePlacementSource::manual)=="manual" && LiveHandOutcomeCode(LiveHandOutcome::refused_envelope)=="envelope");
 }
 
@@ -909,22 +934,22 @@ void CaptureFreezesP(){
     Toy toy;
     // A hand position waits to be drawn.
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
         const auto drawn=machine.Placement();
         const auto serial=machine.Serial();
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         const auto wanted=machine.WantedSerial();
         const auto begin=machine.BeginCapture(true);
         CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.dropped_pending && !begin.dropped_estimate && begin.grant);
         CHECK(Same(begin.grant->mapping,drawn) && begin.grant->serial==serial && begin.grant->source==LivePlacementSource::manual && begin.grant->base_source==LivePlacementSource::auto_start &&
-            begin.grant->hand_entered==Counts(3) && begin.grant->condition_sha256==kSha);
+            begin.grant->hand_entered==Counts(12) && begin.grant->condition_sha256==kSha);
         CHECK(!machine.HasPending() && machine.WantedSerial()==wanted+1 && Same(machine.Wanted(),drawn) && machine.Capturing());
         // A bake that was in progress for the position that waited ends after the request: it commits nothing.
         machine.Committed();
-        CHECK(Same(machine.Placement(),drawn) && machine.Serial()==serial && machine.View().hand_entered==Counts(3));
+        CHECK(Same(machine.Placement(),drawn) && machine.Serial()==serial && machine.View().hand_entered==Counts(12));
         // Refused while frozen.
         const auto before=machine.View();const auto frozen_wanted=machine.WantedSerial();
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_capturing && Unchanged(machine,before,frozen_wanted));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_capturing && Unchanged(machine,before,frozen_wanted));
         CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::capturing && machine.Activity()==LivePlacementActivity::idle);
         CHECK(machine.BeginCapture(true).admission==LiveCaptureAdmission::already_capturing && machine.View().capturing);
     }
@@ -976,7 +1001,7 @@ void CaptureFreezesP(){
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
         CHECK(machine.BeginCapture(true).admission==LiveCaptureAdmission::accepted);
         machine.BeginSession(kSha,kBase,true);
-        CHECK(!machine.Capturing() && machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(!machine.Capturing() && machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
     }
 }
 
@@ -1012,20 +1037,20 @@ void CaptureResultKeepsP(){
     }
     // A hand position: confirmed, and G4 (the JPEG was made with the condition's own position because the hand position failed the cover check).
     for(const char* level:{"confirmed","G4"}){
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3,1,4));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12,4,4));
         const auto before=machine.View();
         const auto grant=machine.BeginCapture(true).grant;
         const ex::RegisteredMapping jpeg=std::string(level)=="G4"?ex::RegisteredMapping{kBase,{},std::nullopt}:before.mapping;
         CHECK(machine.ApplyCapture(jpeg,level,kSha,std::nullopt,grant->serial));
         const auto view=machine.View();
-        CHECK(view.source==LivePlacementSource::manual && Same(view.mapping,before.mapping) && view.serial==before.serial && view.hand_entered==Counts(3,1,4) && view.base_source==before.base_source);
+        CHECK(view.source==LivePlacementSource::manual && Same(view.mapping,before.mapping) && view.serial==before.serial && view.hand_entered==Counts(12,4,4) && view.base_source==before.base_source);
         CHECK(view.capture && view.capture->level==level && !machine.BeginJob() && view.activity==LivePlacementActivity::idle);
         // The position is by hand still: the next hand press builds on the same base.
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Same(toy.seen.back().first,*before.hand_base) && toy.seen.back().second==Counts(4,1,4));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Same(toy.seen.back().first,*before.hand_base) && toy.seen.back().second==Counts(16,4,4));
     }
     // A hand position with a level that a hand position cannot have: refused, and P stays.
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
         const auto before=machine.View();
         for(const char* level:{"G1","G2","G3"})CHECK(!machine.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},level,kSha) && machine.Source()==LivePlacementSource::manual && machine.Serial()==before.serial);
     }
@@ -1044,7 +1069,7 @@ void CaptureResultKeepsP(){
     // A pair capture, the result of which is applied, ends what a hand step left waiting too (the freeze took it, so nothing is left).
     {
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         (void)machine.BeginCapture(true);
         CHECK(machine.ApplyCapture(machine.Placement(),"confirmed",kSha) && !machine.HasPending());
     }
@@ -1053,10 +1078,10 @@ void CaptureResultKeepsP(){
 // 24. The condition changes: a hand-set P is dropped with the rest of P, and the screen is told; the same condition keeps it.
 void ConditionChangeDropsTheHandPosition(){
     Toy toy;
-    auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
+    auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
     const auto serial=machine.Serial();
     machine.BeginSession(kSha,kBase,true);
-    CHECK(machine.Source()==LivePlacementSource::manual && machine.Serial()==serial && machine.View().hand_entered==Counts(3) && !machine.View().hand_discarded_by_condition);
+    CHECK(machine.Source()==LivePlacementSource::manual && machine.Serial()==serial && machine.View().hand_entered==Counts(12) && !machine.View().hand_discarded_by_condition);
     CHECK(machine.Activity()==LivePlacementActivity::idle && !machine.BeginJob());
     const Pose other{0.9,0,0,0,0,0};
     machine.BeginSession(kOtherSha,other,true);
@@ -1070,14 +1095,14 @@ void ConditionChangeDropsTheHandPosition(){
     CHECK(!plain.View().hand_discarded_by_condition);
     // A hand position that waited when the condition changed is dropped with the rest.
     auto waiting=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-    CHECK(waiting.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(waiting.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
     waiting.BeginSession(kOtherSha,other,true);
     CHECK(!waiting.HasPending() && waiting.Source()==LivePlacementSource::fixed_condition);
     // A hand position that waits when the same condition is begun again is kept (the new session draws it first).
     auto resumed=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-    CHECK(resumed.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(resumed.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
     resumed.BeginSession(kSha,kBase,false);
-    CHECK(resumed.HasPending() && resumed.View().hand_wanted==Counts(3));
+    CHECK(resumed.HasPending() && resumed.View().hand_wanted==Counts(12));
 }
 
 // 25. P changes in four ways only: an estimate that was asked for, a hand press, a capture's result, a condition that changed. Calls that are
@@ -1090,7 +1115,7 @@ void HandPositionDoesNotDrift(){
     CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     const auto old_job=machine.BeginJob();
     CHECK(old_job.has_value());
-    CHECK(machine.HandStep(Counts(3,-1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+    CHECK(machine.HandStep(Counts(12,-4,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
     machine.Committed();
     CHECK(machine.Source()==LivePlacementSource::manual);
     const ex::RegisteredMapping elsewhere{Pose{0.9,0.1,-0.4,3.0,1.0,0.5},{},std::nullopt};
@@ -1111,11 +1136,11 @@ void HandPositionDoesNotDrift(){
             // The button and a press while a pair capture holds P (both refused), then the capture ends with no JPEG.
             refused=refused && machine.BeginCapture(true).admission==LiveCaptureAdmission::accepted;
             refused=refused && machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::capturing;
-            refused=refused && machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_capturing;
+            refused=refused && machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_capturing;
             machine.EndCapture();
             machine.BeginSession(kSha,kBase,true);
-            (void)machine.HandStep(Counts(1),LiveHandContext{false,true},toy.Fn());     // stopped
-            (void)machine.HandStep(Counts(1),LiveHandContext{true,false},toy.Fn());     // not drawn
+            (void)machine.HandStep(Counts(4),LiveHandContext{false,true},toy.Fn());     // stopped
+            (void)machine.HandStep(Counts(4),LiveHandContext{true,false},toy.Fn());     // not drawn
             (void)machine.HandStep(Counts(0),kReady,toy.Fn());                            // nothing
             (void)machine.BeginCapture(false);
             machine.Committed();
@@ -1137,16 +1162,16 @@ void HandStepWinsOverAnEstimateThatComesDuringItsCheck(){
         const auto job=machine.BeginJob();
         Check(job.has_value(),what);
         const auto base=machine.Placement();
-        const auto prepared=machine.PrepareHandStep(Counts(3),kReady);
+        const auto prepared=machine.PrepareHandStep(Counts(12),kReady);
         Check(prepared.outcome==LiveHandOutcome::accepted,what);
         // The estimate ends while the press is checked: its position waits to be drawn.
         Check(machine.Accept(*job,Usable(Pose{0.9,0,0,0,0,0}))==LivePlacementMachine::AcceptKind::pending_draw && machine.HasPending(),what);
         const auto result=machine.CommitHandStep(prepared.proposal,EvaluateLiveHandCheck(toy.Fn(),prepared.proposal));
         Check(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate,what);
-        Check(Same(machine.Wanted(),Toy::Solved(base,Counts(3))) && machine.View().hand_wanted==Counts(3) && machine.Activity()==LivePlacementActivity::idle,what);
+        Check(Same(machine.Wanted(),Toy::Solved(base,Counts(12))) && machine.View().hand_wanted==Counts(12) && machine.Activity()==LivePlacementActivity::idle,what);
         machine.Committed();
         const auto view=machine.View();
-        Check(view.source==LivePlacementSource::manual && Same(view.mapping,Toy::Solved(base,Counts(3))) && view.counters.hand_withdrawn_estimates==1,what);
+        Check(view.source==LivePlacementSource::manual && Same(view.mapping,Toy::Solved(base,Counts(12))) && view.counters.hand_withdrawn_estimates==1,what);
         Check(!machine.BeginJob() && view.outcome==LivePlacementOutcomeKind::none,what);
     };
     // The estimate of the first session.
@@ -1165,23 +1190,23 @@ void HandStepWinsOverAnEstimateThatComesDuringItsCheck(){
     }
     // A press on a hand position that waits, while the button's estimate ran: the sum of both presses, from the same base.
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
         const auto hand_base=*machine.View().hand_base;
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);   // waits to be drawn
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);   // waits to be drawn
         CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
         const auto job=machine.BeginJob();
-        const auto prepared=machine.PrepareHandStep(Counts(1),kReady);
+        const auto prepared=machine.PrepareHandStep(Counts(4),kReady);
         CHECK(machine.Accept(*job,Usable(Pose{0.9,0,0,0,0,0}))==LivePlacementMachine::AcceptKind::pending_draw);   // replaces the hand position that waited
         const auto result=machine.CommitHandStep(prepared.proposal,EvaluateLiveHandCheck(toy.Fn(),prepared.proposal));
-        CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && result.total==Counts(5));
-        CHECK(Same(machine.Wanted(),Toy::Solved(hand_base,Counts(5))));
+        CHECK(result.outcome==LiveHandOutcome::accepted && result.withdrew_estimate && result.total==Counts(20));
+        CHECK(Same(machine.Wanted(),Toy::Solved(hand_base,Counts(20))));
     }
     // P itself changed while the press was checked (the estimate was drawn): the press is stale and P is the estimate.
     {
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
         CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
         const auto job=machine.BeginJob();
-        const auto prepared=machine.PrepareHandStep(Counts(3),kReady);
+        const auto prepared=machine.PrepareHandStep(Counts(12),kReady);
         machine.Accept(*job,Usable(Pose{0.9,0,0,0,0,0}));
         machine.Committed();
         const auto drawn=machine.View();
@@ -1190,13 +1215,13 @@ void HandStepWinsOverAnEstimateThatComesDuringItsCheck(){
     }
     // The hand position that waited was dropped while the press was checked (its bake failed): the sum the press built on is gone, so it is stale.
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3));
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
-        const auto prepared=machine.PrepareHandStep(Counts(1),kReady);
-        CHECK(prepared.proposal.total==Counts(5));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        const auto prepared=machine.PrepareHandStep(Counts(4),kReady);
+        CHECK(prepared.proposal.total==Counts(20));
         machine.DrawFailed("bake-failed");
         const auto result=machine.CommitHandStep(prepared.proposal,EvaluateLiveHandCheck(toy.Fn(),prepared.proposal));
-        CHECK(result.outcome==LiveHandOutcome::refused_stale && !machine.HasPending() && machine.View().hand_entered==Counts(3));
+        CHECK(result.outcome==LiveHandOutcome::refused_stale && !machine.HasPending() && machine.View().hand_entered==Counts(12));
     }
 }
 
@@ -1308,10 +1333,10 @@ void PhotoCorrectionIsRefused(){
     }
     // P by hand: never replaced from the photos (the press wins until the person returns to the automatic position).
     {
-        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3,1,4));
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(12,4,4));
         const auto grant=machine.BeginCapture(true).grant;
         refused(machine,kCorrected,kSha,grant->serial,LivePhotoCorrectionAnswer::manual);
-        CHECK(machine.Source()==LivePlacementSource::manual && machine.View().hand_entered==Counts(3,1,4));
+        CHECK(machine.Source()==LivePlacementSource::manual && machine.View().hand_entered==Counts(12,4,4));
     }
     // Another serial, no serial, another condition.
     {
@@ -1342,9 +1367,9 @@ void PhotoCorrectionIsRefused(){
     // A hand step's position waits to be drawn (a result applied with no capture held): the press is not overridden.
     {
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         refused(machine,kCorrected,kSha,machine.Serial(),LivePhotoCorrectionAnswer::hand_waiting);
-        CHECK(machine.View().hand_wanted==Counts(3));
+        CHECK(machine.View().hand_wanted==Counts(12));
     }
     // A second record while one waits (of any level), and the same record again after it was drawn.
     {
@@ -1373,7 +1398,7 @@ void WhileTheCorrectionWaits(){
     CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     const auto job=machine.BeginJob();
     CHECK(job.has_value());
-    const auto press=machine.PrepareHandStep(Counts(3),kReady);   // made before the capture
+    const auto press=machine.PrepareHandStep(Counts(12),kReady);   // made before the capture
     CHECK(press.outcome==LiveHandOutcome::accepted);
     const auto placed=machine.View();
     CHECK(TakeCorrection(machine));
@@ -1396,9 +1421,9 @@ void WhileTheCorrectionWaits(){
     }
     // A hand press: refused as not drawn, and checked by nothing. No hand field is opened for a position that is not a hand step's.
     const auto calls=toy.calls;
-    const auto prepared=machine.PrepareHandStep(Counts(3),kReady);
+    const auto prepared=machine.PrepareHandStep(Counts(12),kReady);
     CHECK(prepared.outcome==LiveHandOutcome::refused_not_drawn);
-    CHECK(machine.HandStep(Counts(0,1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_not_drawn && toy.calls==calls);
+    CHECK(machine.HandStep(Counts(0,4,4),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_not_drawn && toy.calls==calls);
     CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_not_drawn);
     // A press that was prepared before the capture cannot be committed now.
     CHECK(machine.CommitHandStep(press.proposal,EvaluateLiveHandCheck(toy.Fn(),press.proposal)).outcome==LiveHandOutcome::refused_not_drawn);
@@ -1407,7 +1432,7 @@ void WhileTheCorrectionWaits(){
     CHECK(waits() && view.counters.hand_accepted==0);
     // Drawn: the hand press works again and builds on the corrected position, which is not by hand.
     machine.Committed();
-    CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Bits(toy.seen.back().first,kCorrected) && toy.seen.back().second==Counts(3));
+    CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Bits(toy.seen.back().first,kCorrected) && toy.seen.back().second==Counts(12));
     machine.Committed();
     CHECK(machine.Source()==LivePlacementSource::manual && machine.View().base_source==LivePlacementSource::after_capture && Bits(*machine.View().hand_base,kCorrected));
     // The window starts Live again right after it applies the capture's result: the machine is copied into the new session, which begins
@@ -1499,16 +1524,16 @@ void BackToAutomatic(){
         auto by_hand=Placed(estimate);
         const auto placed=back.View();
         for(auto* machine:{&back,&by_hand}){
-            CHECK(machine->HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
-            CHECK(machine->HandStep(Counts(0,1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
-            CHECK(machine->Source()==LivePlacementSource::manual && machine->View().hand_entered==Counts(3,1,4));
+            CHECK(machine->HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
+            CHECK(machine->HandStep(Counts(0,4,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
+            CHECK(machine->Source()==LivePlacementSource::manual && machine->View().hand_entered==Counts(12,4,4));
         }
         const auto calls=toy.calls;
         const auto result=back.ReturnToAutomatic(kReady);
         CHECK(result.outcome==LiveHandOutcome::accepted && result.returned_to_base && result.total==Counts(0,0,0) && toy.calls==calls);   // not checked
         CHECK(Bits(back.Wanted(),placed.mapping) && back.Source()==LivePlacementSource::manual);   // it waits to be drawn
         back.Committed();
-        const auto zero=by_hand.HandStep(Counts(-3,-1,-4),kReady,toy.Fn());
+        const auto zero=by_hand.HandStep(Counts(-12,-4,-4),kReady,toy.Fn());
         CHECK(zero.outcome==LiveHandOutcome::accepted && zero.returned_to_base);
         by_hand.Committed();
         const auto a=back.View(),b=by_hand.View();
@@ -1525,15 +1550,15 @@ void BackToAutomatic(){
     {
         auto machine=Placed(estimate);
         const auto placed=machine.View();
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         const auto result=machine.ReturnToAutomatic(kReady);
         CHECK(result.outcome==LiveHandOutcome::accepted && result.returned_to_base && !machine.HasPending());
         CHECK(Bits(machine.Placement(),placed.mapping) && machine.Serial()==placed.serial && machine.Source()==LivePlacementSource::auto_start && !machine.View().hand_wanted);
     }
     // P by hand with another hand position waiting: both sums are taken off; back to the position before the first press.
     {
-        auto machine=ByHand(toy,estimate,Counts(3));
-        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        auto machine=ByHand(toy,estimate,Counts(12));
+        CHECK(machine.HandStep(Counts(4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
         CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::accepted);
         machine.Committed();
         CHECK(machine.Source()==LivePlacementSource::auto_start && !machine.View().hand_entered && Bits(machine.Placement(),Placed(estimate).Placement()));
@@ -1547,14 +1572,14 @@ void BackToAutomatic(){
     }
     // Refused as a hand press is: Live stopped, the screen not drawn with P, a capture holding P. Nothing changes.
     {
-        auto machine=ByHand(toy,estimate,Counts(3,1,4));
+        auto machine=ByHand(toy,estimate,Counts(12,4,4));
         const auto before=machine.View();
         const auto wanted=machine.WantedSerial();
         CHECK(machine.ReturnToAutomatic(LiveHandContext{false,true}).outcome==LiveHandOutcome::refused_stopped);
         CHECK(machine.ReturnToAutomatic(LiveHandContext{true,false}).outcome==LiveHandOutcome::refused_not_drawn);
         CHECK(Unchanged(machine,before,wanted) && machine.Source()==LivePlacementSource::manual);
         (void)machine.BeginCapture(true);
-        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_capturing && machine.View().hand_entered==Counts(3,1,4));
+        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_capturing && machine.View().hand_entered==Counts(12,4,4));
         CHECK(LivePlacementMachine().ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_not_configured);
     }
 }
@@ -1622,10 +1647,10 @@ void ResultClosedMark(){
         auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
         machine.MarkResultClosed();
         toy.unsolvable=true;
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_unsolvable && machine.View().result_closed);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_unsolvable && machine.View().result_closed);
         CHECK(machine.HandStep(Counts(0),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_zero && machine.View().result_closed);
         toy.unsolvable=false;
-        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && !machine.View().result_closed);
+        CHECK(machine.HandStep(Counts(12),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && !machine.View().result_closed);
         machine.Committed();
         CHECK(!machine.View().result_closed);
         machine.MarkResultClosed();

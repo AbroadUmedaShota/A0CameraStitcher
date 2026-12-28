@@ -134,7 +134,9 @@ public:
     // judgements of its presses and its sentences from it; nothing here opens or sends anything.
     [[nodiscard]] std::vector<std::string> AbsentAliases(){return base_.AbsentAliases();}
     std::vector<WpdAgentV2StepSizeText> StepSizes(){
-        return {{WpdAgentV2StepSize::Fine,AgentStepSizeText(true)},{WpdAgentV2StepSize::Coarse,AgentStepSizeText(false)}};
+        std::vector<WpdAgentV2StepSizeText> sizes;
+        for(const auto size:kWpdAgentV2StepSizes)sizes.push_back({size,AgentStepSizeText(HandStepSizeOf(size))});
+        return sizes;
     }
 
     WpdAgentV2Answer<WpdAgentV2StatePayload> State(){
@@ -211,7 +213,7 @@ public:
             if(StepRefusal()!=nullptr)return false;
             NoteEstimatedPlacement();
             // What the lane does with it (waits, adds up, checks, refuses with a sentence) is said in the band; the press is taken in.
-            (void)AgentHandPress(*hand_,HandButtonOf(request.direction),request.size==WpdAgentV2StepSize::Fine,request.seen_serial);
+            (void)AgentHandPress(*hand_,HandButtonOf(request.direction),HandStepSizeOf(request.size),request.seen_serial);
             return true;
         }
         return false;
@@ -1069,6 +1071,14 @@ private:
         case WpdAgentV2Direction::RotateCw:return LiveHandButton::turn_clockwise;
         }
         throw std::invalid_argument("unknown direction");
+    }
+    static LiveHandStepSize HandStepSizeOf(WpdAgentV2StepSize size){
+        switch(size){
+        case WpdAgentV2StepSize::Fine:return LiveHandStepSize::fine;
+        case WpdAgentV2StepSize::Coarse:return LiveHandStepSize::coarse;
+        case WpdAgentV2StepSize::Pixel:return LiveHandStepSize::pixel;
+        }
+        throw std::invalid_argument("unknown step size");
     }
 
     void EnsureRigRecord(){

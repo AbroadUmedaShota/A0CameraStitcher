@@ -46,16 +46,18 @@ inline constexpr std::string_view kConfirmedReferenceCamera="CAM-A",kConfirmedTa
 
 // ---- The entered amounts of a hand step ----
 // A person moves the position along and across the seam and about the optical axis. The amounts are counted in the smallest step
-// (4 output px along or across the seam, 0.05 degrees about the axis) as whole numbers, so that a sum that comes back to exactly 0 is
+// (1 output px along or across the seam, 0.05 degrees about the axis) as whole numbers, so that a sum that comes back to exactly 0 is
 // exactly 0 whatever the order of the presses. A value for the equations is made from the numbers once, here: pixels are the number
-// times 4, degrees are the number divided by 20 (the nearest double of the decimal, e.g. 4 / 20 is the double 0.2).
-inline constexpr double kHandSeamPixelsPerCount=4.0;
+// itself, degrees are the number divided by 20 (the nearest double of the decimal, e.g. 4 / 20 is the double 0.2).
+inline constexpr double kHandSeamPixelsPerCount=1.0;
 inline constexpr double kHandRotationCountsPerDegree=20.0;
-// The steps of the buttons, in counts: 12 px and 4 px, 0.2 and 0.05 degrees (the owner's decision recorded in ADR-0046).
-inline constexpr std::int32_t kHandCoarseSeamCounts=3;
-inline constexpr std::int32_t kHandFineSeamCounts=1;
+// The steps of the buttons, in counts: 12 px, 4 px and 1 px, 0.2, 0.05 and 0.05 degrees (the owner's decisions recorded in ADR-0046).
+inline constexpr std::int32_t kHandCoarseSeamCounts=12;
+inline constexpr std::int32_t kHandFineSeamCounts=4;
+inline constexpr std::int32_t kHandPixelSeamCounts=1;
 inline constexpr std::int32_t kHandCoarseRotationCounts=4;
 inline constexpr std::int32_t kHandFineRotationCounts=1;
+inline constexpr std::int32_t kHandPixelRotationCounts=1;
 
 struct HandCounts {
     std::int32_t seam_dx{};      // along the seam's baseline, to the right in the output

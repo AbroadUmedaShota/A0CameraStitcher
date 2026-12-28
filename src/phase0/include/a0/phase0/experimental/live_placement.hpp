@@ -579,7 +579,7 @@ public:
     }
 
     // ---- Hand steps (#437 stage 2) ----
-    // A press of a hand button: `delta` is the counts of its step (12 px is 3 counts, 4 px is 1, 0.2 degrees is 4, 0.05 is 1; the sign is the
+    // A press of a hand button: `delta` is the counts of its step (12 px is 12 counts, 4 px is 4, 1 px is 1, 0.2 degrees is 4, 0.05 is 1; the sign is the
     // direction). The sum of the counts entered since the position before the first press (hand_base) is solved once from that position by the
     // caller's check; a press never builds on the position that the press before it gave. The result is a position that waits to be drawn
     // (Wanted()), and P becomes it when it has been drawn (Committed), as for an estimate.

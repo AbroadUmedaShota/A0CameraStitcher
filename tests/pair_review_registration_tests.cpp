@@ -161,7 +161,7 @@ void SentencesAndMachine() {
         p.source = source;
         p.serial = 0;
         p.condition_sha256 = position_sha;
-        if (source == m2e::ConfirmedPositionSource::manual) { p.base_source = m2e::ConfirmedPositionSource::auto_start; p.manual_entered = m2e::HandCounts{3, 0, 0}; }
+        if (source == m2e::ConfirmedPositionSource::manual) { p.base_source = m2e::ConfirmedPositionSource::auto_start; p.manual_entered = m2e::HandCounts{12, 0, 0}; }
         r.registration.confirmed_position = p;
         r.registration.confirmed_check = m2e::ConfirmedPositionCheck{used, std::nullopt};
         r.registration.level.level = level;
@@ -188,7 +188,7 @@ void SentencesAndMachine() {
         outcome.pose = estimate.pose;
         machine.Accept(*job, outcome);
         machine.Committed();
-        if (by_hand) { CHECK(machine.HandStep(m2e::HandCounts{3, 0, 0}, LiveHandContext{true, true}, check).outcome == LiveHandOutcome::accepted); machine.Committed(); }
+        if (by_hand) { CHECK(machine.HandStep(m2e::HandCounts{12, 0, 0}, LiveHandContext{true, true}, check).outcome == LiveHandOutcome::accepted); machine.Committed(); }
         return machine;
     };
     const auto apply = [&](LivePlacementMachine& machine, const m2e::SavedFixedCompositeRegistration& r) {
@@ -271,7 +271,7 @@ void SentencesAndMachine() {
         const auto r = record(m2e::ConfirmedPositionSource::manual, m2e::GeometryLevel::g4, false, machine.Placement(), sha, {"seam-outside-overlap-at-level"}, condition);
         CHECK(Contains(ConfirmedPositionText(r), "ライブは手で直した位置のままです"));
         CHECK(apply(machine, r) && machine.Source() == LivePlacementSource::manual && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Serial() == before.serial &&
-              machine.View().hand_entered == (m2e::HandCounts{3, 0, 0}));
+              machine.View().hand_entered == (m2e::HandCounts{12, 0, 0}));
     }
     // The live position was refused by the cheap check: the JPEG has the condition's position, and the live view stays at the live position (#437), as a
     // hand position does; a result at a level the live view did not draw is refused.
@@ -421,7 +421,7 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
                     (static_cast<double>(in.raster.height_pixels) - 1) / 2);
                 return out;
             };
-            if (machine.HandStep(m2e::HandCounts{3, 0, 0}, LiveHandContext{true, true}, check).outcome != LiveHandOutcome::accepted) throw std::logic_error("the hand step was refused");
+            if (machine.HandStep(m2e::HandCounts{12, 0, 0}, LiveHandContext{true, true}, check).outcome != LiveHandOutcome::accepted) throw std::logic_error("the hand step was refused");
             machine.Committed();
         }
         const auto begin = machine.BeginCapture(true);
@@ -535,7 +535,7 @@ int main(int argc, char** argv) {
             given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
             given.source = m2e::ConfirmedPositionSource::manual;
             given.base_source = m2e::ConfirmedPositionSource::auto_button;
-            given.manual_entered = m2e::HandCounts{3, 0, -1};
+            given.manual_entered = m2e::HandCounts{12, 0, -1};
             given.serial = 12;
             given.condition_sha256 = settings.loaded.file_sha256;
             auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-hand", m2e::MountOrientation::normal, std::chrono::seconds(900)), std::nullopt, given);
@@ -830,7 +830,7 @@ int main(int argc, char** argv) {
             given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
             given.source = m2e::ConfirmedPositionSource::manual;
             given.base_source = m2e::ConfirmedPositionSource::auto_button;
-            given.manual_entered = m2e::HandCounts{3, 0, -1};
+            given.manual_entered = m2e::HandCounts{12, 0, -1};
             given.serial = 12;
             given.condition_sha256 = settings.loaded.file_sha256;
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);

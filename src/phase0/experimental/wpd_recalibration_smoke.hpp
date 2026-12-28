@@ -489,9 +489,9 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                         "decided position: a position of the condition in force is given as it was");
                     held.position->source=m2e::ConfirmedPositionSource::manual;
                     held.position->base_source=m2e::ConfirmedPositionSource::fixed_condition;
-                    held.position->manual_entered=m2e::HandCounts{1,0,0};
+                    held.position->manual_entered=m2e::HandCounts{m2e::kHandFineSeamCounts,0,0};
                     const auto by_hand=RecalibrationDecidedPosition(held,in_force);
-                    check(by_hand && by_hand->source==m2e::ConfirmedPositionSource::manual && by_hand->manual_entered && *by_hand->manual_entered==m2e::HandCounts{1,0,0},
+                    check(by_hand && by_hand->source==m2e::ConfirmedPositionSource::manual && by_hand->manual_entered && *by_hand->manual_entered==m2e::HandCounts{m2e::kHandFineSeamCounts,0,0},
                         "decided position: a position set by hand is given as it was while the condition is the same");
                     held.position->condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
                     const auto by_replaced=RecalibrationDecidedPosition(held,in_force);

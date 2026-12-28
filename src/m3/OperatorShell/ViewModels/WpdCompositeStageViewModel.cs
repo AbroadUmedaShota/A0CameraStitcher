@@ -313,11 +313,14 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// The size of the next hand step: the picked one while the camera program offers it, and the coarse one when it does not.
+    /// </summary>
     public LiveHandStepSize SelectedStepSize
     {
         get => StepSizes.Any(option => option.Size == _selectedStepSize)
             ? _selectedStepSize
-            : StepSizes.Count > 0 ? StepSizes[^1].Size : _selectedStepSize;
+            : LiveHandStepSize.Coarse;
         set
         {
             _selectedStepSize = value;

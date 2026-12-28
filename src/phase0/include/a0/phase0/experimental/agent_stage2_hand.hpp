@@ -25,8 +25,8 @@
 namespace a0::phase0::experimental {
 
 // The Agent's one entrance into the hand lane. `seen_serial` is not optional.
-inline LiveHandPressResult AgentHandPress(LiveHandLane& lane, LiveHandButton button, bool fine, std::uint64_t seen_serial) {
-    return lane.Press(button, fine, std::optional<std::uint64_t>(seen_serial));
+inline LiveHandPressResult AgentHandPress(LiveHandLane& lane, LiveHandButton button, LiveHandStepSize size, std::uint64_t seen_serial) {
+    return lane.Press(button, std::optional<LiveHandStepSize>(size), std::optional<std::uint64_t>(seen_serial));
 }
 
 // The Agent's entrance for the button "back to automatic" (#437). The press carries the serial of the picture the person saw and is judged as a hand step

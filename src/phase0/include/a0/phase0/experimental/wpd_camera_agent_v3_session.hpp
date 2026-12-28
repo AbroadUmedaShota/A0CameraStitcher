@@ -333,6 +333,14 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
     }
     throw std::logic_error("unknown direction of a hand step");
 }
+[[nodiscard]] inline LiveHandStepSize ResultHandStepSizeOf(WpdAgentV2StepSize size) {
+    switch (size) {
+    case WpdAgentV2StepSize::Fine: return LiveHandStepSize::fine;
+    case WpdAgentV2StepSize::Coarse: return LiveHandStepSize::coarse;
+    case WpdAgentV2StepSize::Pixel: return LiveHandStepSize::pixel;
+    }
+    throw std::logic_error("unknown size of a hand step");
+}
 
 // What the check of a hand step on the result screen said, in the words of a refused live hand step (for StepRefusedText). `total` is the sum
 // that was tried.
@@ -3841,7 +3849,7 @@ private:
         adjust.step_refusal.reset();
         adjust.steps_dropped = 0;
         const auto step = LiveHandCountsOf(wpd_agent_v3_session_detail::ResultHandButtonOf(press.direction),
-            press.size == WpdAgentV2StepSize::Fine);
+            wpd_agent_v3_session_detail::ResultHandStepSizeOf(press.size));
         m2::HandCounts delta, total;
         try {
             delta = m2::AddHandCounts(adjust.delta, step);

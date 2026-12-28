@@ -52,7 +52,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
   "stage": 3,
   "cameras": ["CAM-A", "CAM-B"],
   "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar", "AutoAdjust"],
-  "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }] },
+  "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }, { "size": "pixel", "text": "1 px・0.05°" }] },
   "pressRefusals": [{ "code": "liveNotRunning", "text": "ライブは動いていません" }, "…"]
 }
 ```
@@ -761,7 +761,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 | `action` | `step`（矢印 1 刻み）・`reset`（入れた量を 0 に戻す）・`remake`（保存した 2 枚から作り直す） |
 | `runId` | 押した時に画面に出ていた結果の run（`resultAdjust` の `runId`） |
 | `seenAdjustSerial` | 押した時に画面に出ていた `resultAdjust` の `adjustSerial`（0〜2,147,483,647） |
-| `direction`・`size` | `step` の時だけ。`StepPosition` と同じ 6 方向（`left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw`）と 2 つの大きさ（`fine`・`coarse`）。手の数への写し方もライブの `StepPosition` と同じ |
+| `direction`・`size` | `step` の時だけ。`StepPosition` と同じ 6 方向（`left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw`）と 3 つの大きさ（`fine`・`coarse`・`pixel`。`pixel` は 1 px・0.05° の最小の刻み。表は v2 と共有、#471）。手の数への写し方もライブの `StepPosition` と同じ |
 
 - 欄の組: `step` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`・`direction`・`size`、`reset`・`remake` は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`（この順）。量（px・度）は線に載せない
 - 読む順: (1) 押下の名前が表と任意の押下に無い（部品を持たない Agent）→ `UnknownPress`。(2) `action` が無い → `UnexpectedField`、文字でない → `InvalidFieldType`、3 つのどれでもない → `UnknownPress`。(3) 欄の組が `action` に合わない → `UnexpectedField`。(4) `pressId` が文字でない、`runId` が文字でないか run の形でない、`seenAdjustSerial` が範囲の外 → `InvalidFieldType`。`step` の `direction`・`size` が文字でない → `InvalidFieldType`、知らない値 → `UnknownDirection`・`UnknownStepSize`。(5) `pressId` の形 → `InvalidPressId`

@@ -4,8 +4,8 @@
 // while a check runs, the check again, what is dropped and what it says) is live_hand_lane.hpp, which holds no window. This file keeps the buttons,
 // the layout, the capture's own rows, and the names under which the window's smokes read the lane's state.
 //
-// Buttons: along the seam (left, right), across it (up, down), about the optical axis (counter-clockwise, clockwise) and a switch between the
-// coarse step (12 px, 0.2 degrees) and the fine one (4 px, 0.05 degrees). They exist only for a condition v3 (a live runtime); then the four
+// Buttons: along the seam (left, right), across it (up, down), about the optical axis (counter-clockwise, clockwise) and a switch that goes
+// round the coarse step (12 px, 0.2 degrees), the fine one (4 px, 0.05 degrees) and the smallest one (1 px, 0.05 degrees). They exist only for a condition v3 (a live runtime); then the four
 // position buttons of the uncalibrated C stand aside and the button of the automatic estimate is "自動調整".
 //
 // The button of the automatic estimate is not accepted while a check runs, presses wait, or the position that a check of the window was given is not on the
@@ -39,7 +39,7 @@ LiveHandHost MakeWindowHandHost(){
     return host;
 }
 LiveHandLane live_hand{MakeWindowHandHost()};
-bool& hand_fine=live_hand.fine;                                             // the step switch: false is the coarse step
+LiveHandStepSize& hand_step=live_hand.step;                                 // the step switch
 std::string& live_notice=live_hand.notice;                                  // what the last press or capture said that the state row keeps saying (UTF-8)
 std::string& live_notice_after_hand=live_hand.notice_after_hand;
 std::future<LiveHandResult>& hand_future=live_hand.future;                 // a check in flight
@@ -161,10 +161,17 @@ const wchar_t* HandButtonLabel(int index){
     if(index==kPreviewHandReturnToAutomatic)return HandReturnLabel();
     return labels[index];
 }
-const wchar_t* HandStepLabel(bool fine){return fine?L"刻み: 細かい（4 px・0.05°）":L"刻み: 粗い（12 px・0.2°）";}
+const wchar_t* HandStepLabel(LiveHandStepSize size){
+    switch(size){
+    case LiveHandStepSize::coarse:return L"刻み: 粗い（12 px・0.2°）";
+    case LiveHandStepSize::fine:return L"刻み: 細かい（4 px・0.05°）";
+    case LiveHandStepSize::pixel:return L"刻み: 最小（1 px・0.05°）";
+    }
+    return L"";
+}
 void CreateHandButtons(HWND window,HINSTANCE instance){
     for(int i=0;i<kPreviewHandButtonCount;++i){
-        const wchar_t* text=i==kPreviewHandStep?HandStepLabel(hand_fine):HandButtonLabel(i);
+        const wchar_t* text=i==kPreviewHandStep?HandStepLabel(hand_step):HandButtonLabel(i);
         hand_buttons[i]=CreateWindowExW(0,L"BUTTON",text,WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(kHandButtonFirstId+i)),instance,nullptr);
         if(!hand_buttons[i])throw std::runtime_error("create hand button failed");
         EnableWindow(hand_buttons[i],FALSE);
@@ -175,8 +182,8 @@ bool HandleLiveHandCommand(int id,int notify,HWND from){
     if(id<kHandButtonFirstId || id>=kHandButtonFirstId+kPreviewHandButtonCount || notify!=BN_CLICKED || from!=hand_buttons[id-kHandButtonFirstId])return false;
     const int index=id-kHandButtonFirstId;
     if(index==kPreviewHandStep){
-        hand_fine=!hand_fine;SetWindowTextW(hand_buttons[index],HandStepLabel(hand_fine));
-        Log(std::string("C ui_live_hand_step_size=")+(hand_fine?"fine":"coarse"));
+        hand_step=NextLiveHandStepSize(hand_step);SetWindowTextW(hand_buttons[index],HandStepLabel(hand_step));
+        Log(std::string("C ui_live_hand_step_size=")+LiveHandStepSizeCode(hand_step));
         return true;
     }
     if(index==kPreviewHandReturnToAutomatic){PressReturnToAutomatic();return true;}

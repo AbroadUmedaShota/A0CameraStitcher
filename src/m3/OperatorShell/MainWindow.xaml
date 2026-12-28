@@ -1413,7 +1413,19 @@
                                                                      DisplayMemberPath="Text" SelectedValuePath="Size"
                                                                      SelectedValue="{Binding WpdCompositeStage.SelectedStepSize, Mode=TwoWay}"
                                                                      IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
-                                                                     AutomationProperties.Name="刻みの選択" />
+                                                                     AutomationProperties.Name="刻みの選択">
+                                                                <!-- 量の文が付く刻みは 3 つあり、横に並べるとこの枠（幅 300）に入らないので、縦に並べる。 -->
+                                                                <ListBox.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <StackPanel Orientation="Vertical" />
+                                                                    </ItemsPanelTemplate>
+                                                                </ListBox.ItemsPanel>
+                                                                <ListBox.ItemContainerStyle>
+                                                                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource MonoSegmentItemStyle}">
+                                                                        <Setter Property="Margin" Value="0,0,0,1" />
+                                                                    </Style>
+                                                                </ListBox.ItemContainerStyle>
+                                                            </ListBox>
                                                         </DockPanel>
                                                         <TextBlock Text="{Binding LiveCompositeControls.PositionStepDisabledReason}" TextWrapping="Wrap"
                                                                    Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}"

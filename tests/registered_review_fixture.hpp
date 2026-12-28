@@ -177,7 +177,7 @@ inline ConfirmedPosition HandPosition(const Settings& s){
     ConfirmedPosition p;
     p.mapping=RegisteredMapping{content_registration::PoseParameters{0.1,0,0.05,0.5,0.25,0},SurfacePlane{0.5,0.0,0},std::nullopt};
     p.source=ConfirmedPositionSource::manual;p.serial=4;p.condition_sha256=s.loaded.file_sha256;
-    p.base_source=ConfirmedPositionSource::auto_start;p.manual_entered=HandCounts{-3,1,-1};
+    p.base_source=ConfirmedPositionSource::auto_start;p.manual_entered=HandCounts{-12,4,-1};
     return p;
 }
 // A position of this condition that a person set by hand and that the JPEG cannot use: the mapping it draws fails the cheap cover check (the

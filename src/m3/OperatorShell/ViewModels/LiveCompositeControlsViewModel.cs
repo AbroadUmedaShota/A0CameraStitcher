@@ -59,7 +59,7 @@ public sealed class LiveCompositeControlsViewModel : ObservableObject
     public string SeamLineDisabledReason => OperatorIntegrationSlots.SeamLineDisabledReason;
 
     public IReadOnlyList<string> StepOptions { get; } =
-        [OperatorIntegrationSlots.StepFineLabel, OperatorIntegrationSlots.StepCoarseLabel];
+        [OperatorIntegrationSlots.StepFineLabel, OperatorIntegrationSlots.StepCoarseLabel, OperatorIntegrationSlots.StepPixelLabel];
 
     /// <summary>One line per camera, built from the camera list (never a fixed pair of fields).</summary>
     public IReadOnlyList<LevelIndicatorSlotRow> LevelRows => _levelRows;

@@ -1411,7 +1411,7 @@ class ModelStage2 final {
 public:
     explicit ModelStage2(LiveModel& live) : live_(live) {}
     std::vector<std::string> RegisteredAliases() { return kHostAliases; }
-    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}}; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         const bool running = live_.Running();
         const bool stopped = live_.Stopped();

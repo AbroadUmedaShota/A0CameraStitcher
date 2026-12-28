@@ -1,6 +1,6 @@
 # WPD dual Camera Agent v3 共通試験ベクトル（案）（#351）
 
-`a0.camera-agent.wpd-dual.v3` の頼みと答えの見本。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`（案）。v1・v2 の見本（`tests/fixtures/wpd-camera-agent-v1/`・`tests/fixtures/wpd-camera-agent-v2/`）は変えない。v3 の C++ の codec の試験と C# の codec の試験が、この見本を同じ index から読み、同じ符号で判断する（その codec はまだ無い。この見本と文書が先に決める形）。
+`a0.camera-agent.wpd-dual.v3` の頼みと答えの見本。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`（案）。v1・v2 の見本（`tests/fixtures/wpd-camera-agent-v1/`・`tests/fixtures/wpd-camera-agent-v2/`）は変えない（例外は 1 つ: 手で動かす刻みの 3 つ目 `pixel` は v2 と v3 で共有の表なので、#471 で両方の見本に足した）。v3 の C++ の codec の試験と C# の codec の試験が、この見本を同じ index から読み、同じ符号で判断する（その codec はまだ無い。この見本と文書が先に決める形）。
 
 すべて合成データ。実機の値・機器の識別子・パス・PC 名・日付を含まない。数（水準器の `1.0°`・`-2.0°`、撮影の設定の `ISO 100`・`1/125`・`f/8`、継ぎ目のずれの `0.4 px` など）は切りのよい作り物の値で、測った値ではない。止めの札（`holdSerial`）と設定の札（`settingsSerial`）は意味を持たない作り物の数。run の ID は `run-111-1`（本物の形は作った時刻の数を含むので、見本は時刻に見えない作り物にしてある）。
 
@@ -12,6 +12,7 @@
 | --- | --- |
 | `compositeFrameReader` | ライブ合成の列は正常例で左から数えて 16（左端は 0）。項目を欠く見本と、幅と同じ列を指定した見本は、どちらも読み手が拒む |
 | `presses` | `hello` の押下の表（順も固定。11 個）。v2 の 3 つに `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`、フォーカスの `AutoFocus`・`FocusNear`・`FocusFar`、自動調整の `AutoAdjust` が増える。足した物は表の後ろに足し、前の押下の順は変えない |
+| `sizes` | 手で動かす刻みの表（順も固定）。`fine`・`coarse`・`pixel` の 3 つで、v2 と同じ表。量の文の見本は `4 px・0.05°`・`12 px・0.2°`・`1 px・0.05°` |
 | `pressNotAllowedCodes`・`pressCodes` | `PressNotAllowed` の答えが運ぶ `code` の一覧（`hello` の `pressRefusals` と同じ順）と、押下ごとに断れる `code`。見本は全部の `code` に 1 つずつある |
 | `holdKinds`・`groupHoldKinds`・`holdCauses` | `state.holds[]` の `kind`、全部の台の止め（`alias` が `null`）の `kind`、台の止めの `cause` |
 | `placementSources` | `state.placement.source` の値（`after-capture` と、映像から合わせた位置の `auto-start`・`auto-button` を含む。綴りは確認記録の報告の位置の出どころと同じ） |

@@ -182,7 +182,7 @@ public:
     // so that the session judges them as it does with a stage 2 that has no such word.
     [[nodiscard]] std::vector<std::string> AbsentAliases() const { return view_.absent; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() {
-        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}};
     }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return view_.state; }
     bool Press(const WpdAgentV2Request& request) {

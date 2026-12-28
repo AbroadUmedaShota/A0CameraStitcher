@@ -5784,7 +5784,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(refusal(RecalPressRequest("AdjustResult", id, AdjustFields("step", true, "\"run-111-1\"", "3", "\"right\"", "\"medium\""))) ==
               Rejection::UnknownStepSize, "a size that is not in the table");
     for (const std::string_view direction : {"left", "right", "up", "down", "rotateCcw", "rotateCw"}) {
-        for (const std::string_view size : {"fine", "coarse"}) {
+        for (const std::string_view size : {"fine", "coarse", "pixel"}) {
             const std::string text = RecalPressRequest("AdjustResult", id,
                 AdjustFields("step", true, "\"run-111-1\"", "3", "\"" + std::string(direction) + "\"", "\"" + std::string(size) + "\""));
             const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kAdjustParts);

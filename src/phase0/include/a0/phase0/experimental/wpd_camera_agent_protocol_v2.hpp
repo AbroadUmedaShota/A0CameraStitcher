@@ -86,7 +86,7 @@ enum class WpdAgentV2Press { StartLive, StopLive, StepPosition };
 // The order is the order of the direction table of `hello`.
 enum class WpdAgentV2Direction { Left, Right, Up, Down, RotateCcw, RotateCw };
 // The order is the order of the size table of `hello`.
-enum class WpdAgentV2StepSize { Fine, Coarse };
+enum class WpdAgentV2StepSize { Fine, Coarse, Pixel };
 enum class WpdAgentV2CompositeStatus { Unavailable, Drawn, NotBuilt };
 enum class WpdAgentV2PlacementSource { None, FixedCondition, Manual };
 enum class WpdAgentV2LevelMark { None, Collecting, BodyUnverified };
@@ -94,8 +94,8 @@ enum class WpdAgentV2LevelMark { None, Collecting, BodyUnverified };
 inline constexpr std::array<WpdAgentV2Direction, 6> kWpdAgentV2Directions{
     WpdAgentV2Direction::Left, WpdAgentV2Direction::Right, WpdAgentV2Direction::Up,
     WpdAgentV2Direction::Down, WpdAgentV2Direction::RotateCcw, WpdAgentV2Direction::RotateCw};
-inline constexpr std::array<WpdAgentV2StepSize, 2> kWpdAgentV2StepSizes{
-    WpdAgentV2StepSize::Fine, WpdAgentV2StepSize::Coarse};
+inline constexpr std::array<WpdAgentV2StepSize, 3> kWpdAgentV2StepSizes{
+    WpdAgentV2StepSize::Fine, WpdAgentV2StepSize::Coarse, WpdAgentV2StepSize::Pixel};
 inline constexpr std::array<WpdAgentV2Press, 3> kWpdAgentV2Presses{
     WpdAgentV2Press::StartLive, WpdAgentV2Press::StopLive, WpdAgentV2Press::StepPosition};
 
@@ -288,6 +288,7 @@ inline constexpr std::array<WpdAgentV2RejectionInfo, 21> kWpdAgentV2Rejections{{
     switch (size) {
     case WpdAgentV2StepSize::Fine: return "fine";
     case WpdAgentV2StepSize::Coarse: return "coarse";
+    case WpdAgentV2StepSize::Pixel: return "pixel";
     }
     return {};
 }

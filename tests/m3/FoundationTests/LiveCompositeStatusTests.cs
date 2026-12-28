@@ -115,6 +115,7 @@ static class LiveCompositeStatusTests
     {
         "fine" => LiveHandStepSize.Fine,
         "coarse" => LiveHandStepSize.Coarse,
+        "pixel" => LiveHandStepSize.Pixel,
         _ => throw new InvalidOperationException($"The sample has an unknown step size '{name}'."),
     };
 

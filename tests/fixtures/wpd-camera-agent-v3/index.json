@@ -36,7 +36,8 @@
   ],
   "sizes": [
     "fine",
-    "coarse"
+    "coarse",
+    "pixel"
   ],
   "presses": [
     "StartLive",

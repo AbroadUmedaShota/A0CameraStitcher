@@ -213,17 +213,30 @@ void Numbers(){
 
 // ---- 2. The entered amounts ----
 void Counts(){
-    // The owner's steps: 12 px and 4 px, 0.2 and 0.05 degrees. The doubles are the ones the decimals give.
+    // The owner's steps: 12 px, 4 px and 1 px, 0.2 and 0.05 degrees. The doubles are the ones the decimals give.
     const auto coarse_dx=m2::HandValuesOf({m2::kHandCoarseSeamCounts,0,0});
     CHECK(SameBits(coarse_dx.seam_dx_px,12.0) && coarse_dx.seam_dy_px==0 && coarse_dx.rotation_deg==0);
     const auto fine_dy=m2::HandValuesOf({0,m2::kHandFineSeamCounts,0});
     CHECK(fine_dy.seam_dx_px==0 && SameBits(fine_dy.seam_dy_px,4.0));
+    const auto pixel=m2::HandValuesOf({m2::kHandPixelSeamCounts,-m2::kHandPixelSeamCounts,m2::kHandPixelRotationCounts});
+    CHECK(SameBits(pixel.seam_dx_px,1.0) && SameBits(pixel.seam_dy_px,-1.0) && SameBits(pixel.rotation_deg,0.05));
     CHECK(SameBits(m2::HandValuesOf({0,0,m2::kHandCoarseRotationCounts}).rotation_deg,0.2));
     CHECK(SameBits(m2::HandValuesOf({0,0,m2::kHandFineRotationCounts}).rotation_deg,0.05));
     CHECK(SameBits(m2::HandValuesOf({0,0,-3}).rotation_deg,-0.15));
-    CHECK(SameBits(m2::HandValuesOf({-5,7,0}).seam_dx_px,-20.0) && SameBits(m2::HandValuesOf({-5,7,0}).seam_dy_px,28.0));
-    // One press moves one count along the axes it names and no more than the counts the four steps name.
-    CHECK(m2::kHandCoarseSeamCounts==3 && m2::kHandFineSeamCounts==1 && m2::kHandCoarseRotationCounts==4 && m2::kHandFineRotationCounts==1);
+    CHECK(SameBits(m2::HandValuesOf({-20,28,0}).seam_dx_px,-20.0) && SameBits(m2::HandValuesOf({-20,28,0}).seam_dy_px,28.0));
+    // A count is 1 px along the seam and across it and 0.05 degrees. The smallest step is one count on every axis; its rotation is the fine step's.
+    CHECK(m2::kHandSeamPixelsPerCount==1.0);
+    CHECK(m2::kHandCoarseSeamCounts==12 && m2::kHandFineSeamCounts==4 && m2::kHandPixelSeamCounts==1);
+    CHECK(m2::kHandCoarseRotationCounts==4 && m2::kHandFineRotationCounts==1 && m2::kHandPixelRotationCounts==1);
+    // Four smallest steps are one fine step, to the bit, and the way there and back is exactly 0.
+    {
+        m2::HandCounts four,back;
+        for(int i=0;i<4;++i)four=m2::AddHandCounts(four,{m2::kHandPixelSeamCounts,0,0});
+        CHECK((four==m2::HandCounts{m2::kHandFineSeamCounts,0,0}) && SameBits(m2::HandValuesOf(four).seam_dx_px,4.0));
+        back=four;
+        for(int i=0;i<4;++i){CHECK(!back.IsZero());back=m2::AddHandCounts(back,{-m2::kHandPixelSeamCounts,0,0});}
+        CHECK(back.IsZero());
+    }
 
     // A sum that comes back to exactly 0 is exactly 0 whatever the order of the presses: 12, 4 px and 0.2, 0.05 degrees up and down, in every order.
     std::vector<m2::HandCounts> presses{
@@ -250,7 +263,7 @@ void Counts(){
 }
 
 // ---- 3. The expression ----
-const std::array<m2::HandCounts,7> kEntries{{{3,0,0},{0,3,0},{1,-1,1},{-3,3,-4},{9,-6,12},{-1,0,0},{0,0,-4}}};
+const std::array<m2::HandCounts,9> kEntries{{{1,0,0},{0,-1,1},{12,0,0},{0,12,0},{4,-4,1},{-12,12,-4},{36,-24,12},{-4,0,0},{0,0,-4}}};
 
 void ExpressionOnTheTablePlane(const Rig& rig){
     const Geometry g(rig);
@@ -276,7 +289,7 @@ void ExpressionOnTheTablePlane(const Rig& rig){
         REJECT(m2::SolveHandChange(g.model_b,g.centre_a,g.origin,g.frame,from,{std::nan(""),0,0},g.seam,g.middle));
         m2::RegisteredMapping with_layer_two=from;with_layer_two.parallax=m2::ParallaxProfile{};
         REJECT(m2::SolveHandChange(g.model_b,g.centre_a,g.origin,g.frame,with_layer_two,{4,0,0},g.seam,g.middle));
-        REJECT(m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,with_layer_two,{1,0,0},g.seam,g.middle));
+        REJECT(m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,with_layer_two,{4,0,0},g.seam,g.middle));
         REJECT(m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,with_layer_two,{0,0,0},g.seam,g.middle));
     }
 }
@@ -308,16 +321,23 @@ void ExpressionWithAPaperSurface(const Rig& rig){
     // The paper surface changes the answer: the same amounts from the same pose give another pose with a surface than without one.
     {
         const m2::RegisteredMapping flat{bases[0].pose,{},std::nullopt};
-        const auto a=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,flat,{3,0,0},g.seam,g.middle);
-        const auto b=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,bases[0],{3,0,0},g.seam,g.middle);
+        const auto a=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,flat,{12,0,0},g.seam,g.middle);
+        const auto b=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,bases[0],{12,0,0},g.seam,g.middle);
         CHECK(!SamePoseBits(a.pose,b.pose));
+    }
+    // Four smallest steps give the position one fine step gives, bit for bit.
+    {
+        m2::HandCounts four;
+        for(int i=0;i<4;++i)four=m2::AddHandCounts(four,{0,m2::kHandPixelSeamCounts,0});
+        CHECK(SameMappingBits(m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,bases[0],four,g.seam,g.middle),
+            m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,bases[0],{0,m2::kHandFineSeamCounts,0},g.seam,g.middle)));
     }
     // The sum is solved once from the base: the same sum gives the same bits whatever the order of the presses that made it, and the sum of
     // presses is what one solve of the sum gives.
     {
         const auto& base=bases[0];
-        std::vector<m2::HandCounts> presses{{3,0,0},{1,0,0},{0,3,0},{0,0,4},{0,0,1},{-1,0,0},{0,-1,0},{0,0,-1}};
-        const auto expected_total=m2::HandCounts{3,2,4};
+        std::vector<m2::HandCounts> presses{{12,0,0},{4,0,0},{0,12,0},{0,0,4},{0,0,1},{-4,0,0},{0,-4,0},{0,0,-1}};
+        const auto expected_total=m2::HandCounts{12,8,4};
         const auto once=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,expected_total,g.seam,g.middle);
         std::sort(presses.begin(),presses.end(),PressLess);
         int orders=0;
@@ -328,10 +348,10 @@ void ExpressionWithAPaperSurface(const Rig& rig){
             if(++orders%97==1)CHECK(SameMappingBits(m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,total,g.seam,g.middle),once));
         }while(std::next_permutation(presses.begin(),presses.end(),PressLess));
         CHECK(orders>1000);
-        // Not a chain of earlier results: stepping by +3 from the result of +3 is not the position of +6 from the base (the expression is not linear).
-        const auto first=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,{3,0,0},g.seam,g.middle);
-        const auto chained=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,first,{3,0,0},g.seam,g.middle);
-        const auto direct=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,{6,0,0},g.seam,g.middle);
+        // Not a chain of earlier results: stepping by +12 from the result of +12 is not the position of +24 from the base (the expression is not linear).
+        const auto first=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,{12,0,0},g.seam,g.middle);
+        const auto chained=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,first,{12,0,0},g.seam,g.middle);
+        const auto direct=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,{24,0,0},g.seam,g.middle);
         CHECK(!SamePoseBits(chained.pose,direct.pose));
         CHECK(std::abs(chained.pose.tx_mm-direct.pose.tx_mm)<1e-3);   // close, which is why a chain would not be noticed on the screen
     }
@@ -341,7 +361,7 @@ void ExpressionWithAPaperSurface(const Rig& rig){
         const auto result=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,base,{0,0,0},g.seam,g.middle);
         CHECK(SameMappingBits(result,base));
         // Every combination of the owner's steps, there and back.
-        const std::array<m2::HandCounts,6> steps{{{3,0,0},{1,0,0},{0,3,0},{0,1,0},{0,0,4},{0,0,1}}};
+        const std::array<m2::HandCounts,8> steps{{{12,0,0},{4,0,0},{1,0,0},{0,12,0},{0,4,0},{0,1,0},{0,0,4},{0,0,1}}};
         for(const auto& up:steps)for(const auto& more:steps){
             const auto total=m2::AddHandCounts(m2::AddHandCounts(up,more),m2::AddHandCounts(m2::HandCounts{-up.seam_dx,-up.seam_dy,-up.rotation},
                 m2::HandCounts{-more.seam_dx,-more.seam_dy,-more.rotation}));
@@ -387,7 +407,7 @@ void SeamDifference(const Rig& rig){
     CHECK(m2::SeamDifferencePx(g.model_b,g.centre_a,g.origin,g.frame,a,others[1],g.seam,g.height)>3.0);
     // What the screen would say of a hand step is about what was pressed: 12 px along the seam from a position gives 12 px, to a few percent.
     {
-        const auto moved=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,a,{3,0,0},g.seam,g.middle);
+        const auto moved=m2::SolveHandStep(g.model_b,g.centre_a,g.origin,g.frame,a,{12,0,0},g.seam,g.middle);
         const auto d=m2::SeamDifferencePx(g.model_b,g.centre_a,g.origin,g.frame,a,moved,g.seam,g.height);
         CHECK(d>11.0 && d<13.0);
     }
@@ -429,7 +449,7 @@ double PositionOf(const cr::PoseParameters& pose,const cr::PoseParameters& p_b){
 void AcceptedSteps(const Rig& rig){
     const m2::RegisteredMapping bases[]{{{0,0,0,0,0,0},{},std::nullopt},{{0.2,-0.1,0.3,0.8,-0.6,0.5},{3.0,0.004,-0.002},std::nullopt}};
     for(const auto& base:bases){
-        for(const m2::HandCounts counts:{m2::HandCounts{3,0,0},m2::HandCounts{0,-3,0},m2::HandCounts{1,1,1},m2::HandCounts{0,0,4},m2::HandCounts{-1,0,-1}}){
+        for(const m2::HandCounts counts:{m2::HandCounts{12,0,0},m2::HandCounts{0,-12,0},m2::HandCounts{4,4,1},m2::HandCounts{0,0,4},m2::HandCounts{-4,0,-1}}){
             const auto verdict=m2::CheckHandStep(InputOf(rig,base,counts));
             CHECK(verdict.status==m2::HandStepStatus::accepted);
             CHECK(verdict.cover_checked && verdict.seam_covered && verdict.output_covered);
@@ -444,7 +464,7 @@ void AcceptedSteps(const Rig& rig){
     {
         CHECK(rig.condition.registration.surface_envelope && rig.condition.registration.surface_envelope->height_mm==10);
         const m2::RegisteredMapping high{{0,0,0,0.3,0,0},{15.0,0.02,-0.01},std::nullopt};
-        const auto verdict=m2::CheckHandStep(InputOf(rig,high,{1,0,0}));
+        const auto verdict=m2::CheckHandStep(InputOf(rig,high,{4,0,0}));
         CHECK(verdict.status==m2::HandStepStatus::accepted && SameSurfaceBits(verdict.mapping.surface,high.surface));
     }
     // A sum of 0 is not a step: the position goes back as it is, without a check, even when it is outside the envelope.
@@ -457,25 +477,28 @@ void AcceptedSteps(const Rig& rig){
 
 void TheEdgeOfTheEnvelope(const Rig& rig){
     const auto edge_down=[](double v){return std::nextafter(v,0.0);};
-    // Position: exactly at the limit is inside, one count further is not, a limit one ulp lower is not. Measured from p_b, not from zero.
+    // Position: exactly at the limit is inside, one fine step further is not and one smallest step further is not, a limit one ulp lower is not.
+    // Measured from p_b, not from zero.
     for(const cr::PoseParameters p_b:{cr::PoseParameters{},cr::PoseParameters{0,0,0.1,0.2,-0.1,0}}){
         const m2::RegisteredMapping base{p_b,{},std::nullopt};
-        const auto three=Solved(rig,base,{3,0,0});
-        const double at_three=PositionOf(three.pose,p_b);
-        CHECK(at_three>0.5 && at_three<5);
-        auto envelope=kEnvelope;envelope.position_mm=at_three;
-        auto verdict=m2::CheckHandStep(InputOf(rig,base,{3,0,0},p_b,envelope));
-        CHECK(verdict.status==m2::HandStepStatus::accepted && verdict.components[0].value==at_three && verdict.components[0].limit==at_three && !verdict.components[0].exceeded);
-        verdict=m2::CheckHandStep(InputOf(rig,base,{4,0,0},p_b,envelope));
+        const auto coarse_step=Solved(rig,base,{12,0,0});
+        const double at_coarse=PositionOf(coarse_step.pose,p_b);
+        CHECK(at_coarse>0.5 && at_coarse<5);
+        auto envelope=kEnvelope;envelope.position_mm=at_coarse;
+        auto verdict=m2::CheckHandStep(InputOf(rig,base,{12,0,0},p_b,envelope));
+        CHECK(verdict.status==m2::HandStepStatus::accepted && verdict.components[0].value==at_coarse && verdict.components[0].limit==at_coarse && !verdict.components[0].exceeded);
+        verdict=m2::CheckHandStep(InputOf(rig,base,{16,0,0},p_b,envelope));
         CHECK(verdict.status==m2::HandStepStatus::refused_envelope && verdict.components[0].exceeded && !verdict.components[1].exceeded && !verdict.cover_checked);
-        CHECK(SameMappingBits(verdict.mapping,Solved(rig,base,{4,0,0})));
-        envelope.position_mm=edge_down(at_three);
-        verdict=m2::CheckHandStep(InputOf(rig,base,{3,0,0},p_b,envelope));
+        CHECK(SameMappingBits(verdict.mapping,Solved(rig,base,{16,0,0})));
+        verdict=m2::CheckHandStep(InputOf(rig,base,{13,0,0},p_b,envelope));
+        CHECK(verdict.status==m2::HandStepStatus::refused_envelope && verdict.components[0].exceeded && SameMappingBits(verdict.mapping,Solved(rig,base,{13,0,0})));
+        envelope.position_mm=edge_down(at_coarse);
+        verdict=m2::CheckHandStep(InputOf(rig,base,{12,0,0},p_b,envelope));
         CHECK(verdict.status==m2::HandStepStatus::refused_envelope && verdict.components[0].exceeded);
         // Not rounded: the refused step's position is its own, not the edge.
-        CHECK(verdict.mapping.pose.tx_mm==three.pose.tx_mm && verdict.mapping.pose.ty_mm==three.pose.ty_mm);
+        CHECK(verdict.mapping.pose.tx_mm==coarse_step.pose.tx_mm && verdict.mapping.pose.ty_mm==coarse_step.pose.ty_mm);
         // The other directions and axes: the step is measured whichever way it goes.
-        for(const m2::HandCounts counts:{m2::HandCounts{-3,0,0},m2::HandCounts{0,3,0},m2::HandCounts{0,-3,0}}){
+        for(const m2::HandCounts counts:{m2::HandCounts{-12,0,0},m2::HandCounts{0,12,0},m2::HandCounts{0,-12,0}}){
             const double v=PositionOf(Solved(rig,base,counts).pose,p_b);
             auto e=kEnvelope;e.position_mm=v;
             CHECK(m2::CheckHandStep(InputOf(rig,base,counts,p_b,e)).status==m2::HandStepStatus::accepted);
@@ -509,7 +532,7 @@ void AnOutsidePosition(const Rig& rig){
     for(const double tx:{5.2,5.9}){
         const m2::RegisteredMapping base{{0,0,0,tx,0,0},{},std::nullopt};
         // Which way is toward the envelope: a step across the seam (dy) moves tx, a step along it (dx) moves ty.
-        const int toward=Solved(rig,base,{0,1,0}).pose.tx_mm<tx?1:-1;
+        const int toward=Solved(rig,base,{0,4,0}).pose.tx_mm<tx?4:-4;
         CHECK(std::abs(Solved(rig,base,{0,toward,0}).pose.tx_mm-tx)>0.2);
         const auto reducing=m2::CheckHandStep(InputOf(rig,base,{0,toward,0},p_b));
         const auto away=m2::CheckHandStep(InputOf(rig,base,{0,-toward,0},p_b));
@@ -522,16 +545,16 @@ void AnOutsidePosition(const Rig& rig){
         }
         CHECK(away.status==m2::HandStepStatus::refused_envelope && away.components[0].exceeded);
     }
-    // The nearer position can step in; the farther one, where one count still leaves it outside, cannot.
+    // The nearer position can step in; the farther one, where one fine step still leaves it outside, cannot.
     {
         const m2::RegisteredMapping near{{0,0,0,5.2,0,0},{},std::nullopt},far{{0,0,0,5.9,0,0},{},std::nullopt};
-        const int toward=Solved(rig,near,{0,1,0}).pose.tx_mm<5.2?1:-1;
+        const int toward=Solved(rig,near,{0,4,0}).pose.tx_mm<5.2?4:-4;
         CHECK(m2::CheckHandStep(InputOf(rig,near,{0,toward,0},p_b)).status==m2::HandStepStatus::accepted);
         CHECK(m2::CheckHandStep(InputOf(rig,far,{0,toward,0},p_b)).status==m2::HandStepStatus::refused_envelope);
     }
     // A tilt or a height outside the envelope: a hand step moves neither, so no step leads inside. Every step is refused, in both directions, the
     // coarse and the fine ones; the controls (the same position with the tilt or height inside) are accepted.
-    const std::array<m2::HandCounts,8> steps{{{3,0,0},{-3,0,0},{0,3,0},{0,-3,0},{0,0,4},{0,0,-4},{1,0,0},{0,0,-1}}};
+    const std::array<m2::HandCounts,8> steps{{{12,0,0},{-12,0,0},{0,12,0},{0,-12,0},{0,0,4},{0,0,-4},{4,0,0},{0,0,-1}}};
     struct Outside {cr::PoseParameters pose;std::size_t component;};
     const std::array<Outside,4> outsides{{{{3.0,0,0,0,0,0},2},{{0,-2.6,0,0.3,0,0},2},{{0,0,0,0,0,3.5},3},{{0.5,0.5,0.2,0.4,0,-3.2},3}}};
     for(const auto& o:outsides){
@@ -541,7 +564,7 @@ void AnOutsidePosition(const Rig& rig){
             CHECK(verdict.status==m2::HandStepStatus::refused_envelope && verdict.components[o.component].exceeded);
         }
         auto inside=o.pose;inside.rx_deg=o.pose.rx_deg*0.5;inside.ry_deg=o.pose.ry_deg*0.5;inside.tz_percent=o.pose.tz_percent*0.5;
-        CHECK(m2::CheckHandStep(InputOf(rig,m2::RegisteredMapping{inside,{},std::nullopt},{3,0,0},p_b)).status==m2::HandStepStatus::accepted);
+        CHECK(m2::CheckHandStep(InputOf(rig,m2::RegisteredMapping{inside,{},std::nullopt},{12,0,0},p_b)).status==m2::HandStepStatus::accepted);
     }
 }
 
@@ -550,7 +573,7 @@ void RefusedByTheCoverCheck(const Rig& rig){
     // overlap or the output; what is refused carries which of the two it was, and the same answer as the check itself gives for that mapping.
     const cr::RegistrationEnvelope huge{1e9,1e9,1e9,1e9};
     const m2::RegisteredMapping base{{},{},std::nullopt};
-    const m2::HandCounts directions[]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0}};
+    const m2::HandCounts directions[]{{4,0,0},{-4,0,0},{0,4,0},{0,-4,0}};
     bool saw_seam=false,saw_refusal=false;
     for(const auto& d:directions){
         for(std::int32_t k=8;k<=(1<<17);k*=2){
@@ -562,7 +585,7 @@ void RefusedByTheCoverCheck(const Rig& rig){
             const auto direct=m2::CheckRegisteredMappingCover(rig.binding.parameters,verdict.mapping,rig.condition.seam.column,m2::kSeamBlendDesign);
             CHECK(direct.seam_covered==verdict.seam_covered && direct.output_covered==verdict.output_covered);
             saw_refusal=true;saw_seam=saw_seam || !verdict.seam_covered;
-            std::cerr<<"  cover refusal at "<<k<<" counts (dx "<<d.seam_dx<<", dy "<<d.seam_dy<<"): seam_covered="<<verdict.seam_covered<<" output_covered="<<verdict.output_covered<<'\n';
+            std::cerr<<"  cover refusal at "<<k<<" times (dx "<<d.seam_dx<<", dy "<<d.seam_dy<<") counts: seam_covered="<<verdict.seam_covered<<" output_covered="<<verdict.output_covered<<'\n';
             break;
         }
     }
@@ -574,28 +597,28 @@ void StepsThatCannotBeTaken(const Rig& rig){
     // A position whose camera would be at the table cannot be turned into a homography: unsolvable, not an exception and not an acceptance.
     {
         const m2::RegisteredMapping base{{0,0,0,0,0,-100.0},{},std::nullopt};
-        const auto verdict=m2::CheckHandStep(InputOf(rig,base,{1,0,0}));
+        const auto verdict=m2::CheckHandStep(InputOf(rig,base,{4,0,0}));
         CHECK(verdict.status==m2::HandStepStatus::refused_unsolvable && !verdict.cover_checked && verdict.components.empty() && SameMappingBits(verdict.mapping,base));
     }
     // A surface that is not below the cameras cannot be drawn either.
     {
         const m2::RegisteredMapping base{{0,0,0,0,0,0},{5000.0,0,0},std::nullopt};
-        const auto verdict=m2::CheckHandStep(InputOf(rig,base,{1,0,0}));
+        const auto verdict=m2::CheckHandStep(InputOf(rig,base,{4,0,0}));
         CHECK(verdict.status==m2::HandStepStatus::refused_unsolvable && SameMappingBits(verdict.mapping,base));
     }
     // Not a request: no profile, a seam column outside the raster, layer 2, a position that is not finite, an envelope that is not set.
     {
         const m2::RegisteredMapping base{{},{},std::nullopt};
-        auto in=InputOf(rig,base,{1,0,0});in.parameters=nullptr;
+        auto in=InputOf(rig,base,{4,0,0});in.parameters=nullptr;
         REJECT(m2::CheckHandStep(in));
-        in=InputOf(rig,base,{1,0,0});in.seam_column=rig.binding.parameters.raster.width_pixels;
+        in=InputOf(rig,base,{4,0,0});in.seam_column=rig.binding.parameters.raster.width_pixels;
         REJECT(m2::CheckHandStep(in));
         m2::RegisteredMapping with_layer_two=base;with_layer_two.parallax=m2::ParallaxProfile{};
-        REJECT(m2::CheckHandStep(InputOf(rig,with_layer_two,{1,0,0})));
+        REJECT(m2::CheckHandStep(InputOf(rig,with_layer_two,{4,0,0})));
         REJECT(m2::CheckHandStep(InputOf(rig,with_layer_two,{0,0,0})));
         m2::RegisteredMapping not_finite=base;not_finite.pose.tx_mm=std::numeric_limits<double>::infinity();
-        REJECT(m2::CheckHandStep(InputOf(rig,not_finite,{1,0,0})));
-        REJECT(m2::CheckHandStep(InputOf(rig,base,{1,0,0},{},cr::RegistrationEnvelope{})));
+        REJECT(m2::CheckHandStep(InputOf(rig,not_finite,{4,0,0})));
+        REJECT(m2::CheckHandStep(InputOf(rig,base,{4,0,0},{},cr::RegistrationEnvelope{})));
     }
 }
 }

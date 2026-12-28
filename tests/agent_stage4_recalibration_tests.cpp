@@ -1714,7 +1714,7 @@ m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3
     position.serial = 7;
     position.condition_sha256 = loaded.file_sha256;
     position.base_source = m2e::ConfirmedPositionSource::fixed_condition;
-    position.manual_entered = m2e::HandCounts{1, 0, 0};
+    position.manual_entered = m2e::HandCounts{4, 0, 0};
     return position;
 }
 

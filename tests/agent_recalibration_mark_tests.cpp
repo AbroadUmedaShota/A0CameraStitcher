@@ -1562,7 +1562,7 @@ public:
     explicit FakeStage2(FakeLive& live) : live_(live) {}
     std::vector<std::string> RegisteredAliases() { return kAliases; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() {
-        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}};
     }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         WpdAgentV2StatePayload state;

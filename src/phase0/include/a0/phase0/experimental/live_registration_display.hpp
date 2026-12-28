@@ -305,11 +305,44 @@ enum class LiveHandButton { left, right, up, down, turn_counter_clockwise, turn_
 inline constexpr int kLiveHandSeamDxScreenSign = -1;     // screen right = sign * counts along the seam
 inline constexpr int kLiveHandSeamDyScreenSign = -1;     // screen down = sign * counts across it
 inline constexpr int kLiveHandRotationScreenSign = -1;   // screen clockwise = sign * counts about the axis
-// The counts of one press: 12 px and 4 px along and across the seam, 0.2 and 0.05 degrees about the axis (`fine` picks the small step).
-[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, bool fine) {
+// The size of one press: 12 px, 4 px or 1 px along and across the seam, 0.2, 0.05 or 0.05 degrees about the axis.
+enum class LiveHandStepSize { coarse, fine, pixel };
+// The name of a size in the log ("step=").
+[[nodiscard]] inline const char* LiveHandStepSizeCode(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return "coarse";
+    case LiveHandStepSize::fine: return "fine";
+    case LiveHandStepSize::pixel: return "pixel";
+    }
+    return "unknown";
+}
+// The word of a size on the screen (UTF-8), without its amounts.
+[[nodiscard]] inline std::string LiveHandStepSizeWord(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return "粗い";
+    case LiveHandStepSize::fine: return "細かい";
+    case LiveHandStepSize::pixel: return "最小";
+    }
+    return {};
+}
+// What one press of a switch that goes round the sizes picks next: coarse, fine, pixel and coarse again.
+[[nodiscard]] inline LiveHandStepSize NextLiveHandStepSize(LiveHandStepSize size) {
+    switch (size) {
+    case LiveHandStepSize::coarse: return LiveHandStepSize::fine;
+    case LiveHandStepSize::fine: return LiveHandStepSize::pixel;
+    case LiveHandStepSize::pixel: return LiveHandStepSize::coarse;
+    }
+    return LiveHandStepSize::coarse;
+}
+// The counts of one press. A size that is not one of the three gives no counts (never the counts of another size).
+[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, LiveHandStepSize size) {
     namespace ex = a0::m2::experimental;
-    const std::int32_t seam = fine ? ex::kHandFineSeamCounts : ex::kHandCoarseSeamCounts;
-    const std::int32_t turn = fine ? ex::kHandFineRotationCounts : ex::kHandCoarseRotationCounts;
+    std::int32_t seam = 0, turn = 0;
+    switch (size) {
+    case LiveHandStepSize::coarse: seam = ex::kHandCoarseSeamCounts; turn = ex::kHandCoarseRotationCounts; break;
+    case LiveHandStepSize::fine: seam = ex::kHandFineSeamCounts; turn = ex::kHandFineRotationCounts; break;
+    case LiveHandStepSize::pixel: seam = ex::kHandPixelSeamCounts; turn = ex::kHandPixelRotationCounts; break;
+    }
     switch (button) {
     case LiveHandButton::right: return {seam * kLiveHandSeamDxScreenSign, 0, 0};
     case LiveHandButton::left: return {-seam * kLiveHandSeamDxScreenSign, 0, 0};
@@ -319,6 +352,10 @@ inline constexpr int kLiveHandRotationScreenSign = -1;   // screen clockwise = s
     case LiveHandButton::turn_counter_clockwise: return {0, 0, -turn * kLiveHandRotationScreenSign};
     }
     return {};
+}
+// The same for a caller that chooses between the fine step and the coarse one only.
+[[nodiscard]] inline a0::m2::experimental::HandCounts LiveHandCountsOf(LiveHandButton button, bool fine) {
+    return LiveHandCountsOf(button, fine ? LiveHandStepSize::fine : LiveHandStepSize::coarse);
 }
 // The amounts entered so far as the picture of B moves on C: to the right, downward, clockwise. Pixels are the JPEG's, degrees are degrees.
 struct LiveHandScreenMove { double right_px{}, down_px{}, clockwise_deg{}; };

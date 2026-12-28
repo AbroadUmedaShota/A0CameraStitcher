@@ -32,7 +32,8 @@
   ],
   "sizes": [
     "fine",
-    "coarse"
+    "coarse",
+    "pixel"
   ],
   "preconditions": {
     "initial": "Agent just started; the condition has not been read; no camera live; StartLive allowed, StopLive and StepPosition not allowed; placement source none, serial 0",

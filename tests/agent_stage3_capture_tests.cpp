@@ -126,7 +126,7 @@ class RestartStage final {
 public:
     explicit RestartStage(RestartCounts& counts) : counts_(counts) {}
     std::vector<std::string> RegisteredAliases() { return {"CAM-A", "CAM-B"}; }
-    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}, {WpdAgentV2StepSize::Pixel, "1 px"}}; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         WpdAgentV2StatePayload state;
         for (const auto* alias : {"CAM-A", "CAM-B"}) {
@@ -317,7 +317,7 @@ void PhotoCorrectedCaptureRestartsLive() {
         auto pose = loaded.condition.base_pose;
         pose.ty_mm += 0.25;
         const m2::RegisteredMapping stepped{pose, m2::SurfacePlane{}, std::nullopt};
-        const auto step = machine.HandStep(m2::HandCounts{0, 3, 0}, LiveHandContext{true, true},
+        const auto step = machine.HandStep(m2::HandCounts{0, 12, 0}, LiveHandContext{true, true},
             [&](const m2::RegisteredMapping&, const m2::HandCounts&) {
                 LiveHandCheck check;
                 check.status = LiveHandCheck::Status::accepted;
@@ -1217,7 +1217,7 @@ void RegistrationRowsFollowTheEstimateButton() {
         position.condition_sha256 = position_condition;
         if (source == m2::ConfirmedPositionSource::manual) {
             position.base_source = m2::ConfirmedPositionSource::auto_start;
-            position.manual_entered = m2::HandCounts{3, 0, 0};
+            position.manual_entered = m2::HandCounts{12, 0, 0};
         }
         return position;
     };
@@ -3289,13 +3289,13 @@ void ResultRootFollowsTheCapturesPosition() {
     hand.mapping = given_mapping;
     hand.source = Source::manual;
     hand.base_source = Source::auto_start;
-    hand.manual_entered = m2::HandCounts{2, -1, 3};
+    hand.manual_entered = m2::HandCounts{8, -4, 3};
     hand.serial = 9;
     manual.registration.confirmed_position = hand;
     Check(!capture_detail::ResultRootOf(manual, setup), "a position set by hand without the hand base has no root");
     setup.hand_base = hand_base;
     root = capture_detail::ResultRootOf(manual, setup);
-    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{2, -1, 3} &&
+    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{8, -4, 3} &&
         root->base_source == Source::auto_start, "row 2: the hand base, the capture's count and the base's source");
     manual.registration.confirmed_position->base_source = Source::manual;
     Check(!capture_detail::ResultRootOf(manual, setup), "a hand base whose own source is manual has no root");
@@ -3341,31 +3341,31 @@ void ResultRootFollowsTheCapturesPosition() {
     basis.condition_sha256 = std::string(64, 'b');
     basis.prior_report_sha256 = std::string(64, 'e');
     basis.given = hand;
-    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, -1, 3}, Source::auto_start};
-    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-2, 1, -3}, given_mapping);
+    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{8, -4, 3}, Source::auto_start};
+    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-8, 4, -3}, given_mapping);
     Check(position.source == Source::auto_start && same(position.mapping, hand_base) && !position.manual_entered && !position.base_source &&
         position.serial == 9U && position.condition_sha256 == basis.condition_sha256, "a total of 0 is the base with its own source");
     position = WpdAgentRemakePositionOf(basis, hand_root, {}, given_mapping);
     Check(position.source == Source::manual && position.base_source == Source::auto_start &&
-        position.manual_entered == m2::HandCounts{2, -1, 3} && same(position.mapping, given_mapping),
+        position.manual_entered == m2::HandCounts{8, -4, 3} && same(position.mapping, given_mapping),
         "a delta of 0 on a hand root is the capture's own hand position");
     bool refused = false;
     try {
         const WpdAgentResultRoot edge{WpdAgentResultRootKind::hand, hand_base,
             m2::HandCounts{std::numeric_limits<std::int32_t>::max(), 0, 0}, Source::auto_start};
-        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{1, 0, 0}, given_mapping);
+        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{4, 0, 0}, given_mapping);
     } catch (const std::out_of_range&) {
         refused = true;
     }
     Check(refused, "a total out of the range of the counts is refused, never rounded to the end");
 
     // The intent record: one line, the fields in order, the counts of the root, the delta and the total.
-    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{1, 0, 0});
-    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
+    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{4, 0, 0});
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
         intent.find("\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" + basis.prior_report_sha256 + "\"}") != std::string::npos &&
         intent.find("\"kind\":\"hand\",\"baseSource\":\"auto-start\"") != std::string::npos &&
-        intent.find("\"delta\":{\"seamDx\":1,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
-        intent.find("\"total\":{\"seamDx\":3,\"seamDy\":-1,\"rotation\":3}") != std::string::npos &&
+        intent.find("\"delta\":{\"seamDx\":4,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
+        intent.find("\"total\":{\"seamDx\":12,\"seamDy\":-4,\"rotation\":3}") != std::string::npos &&
         intent.back() == '}' && intent.find('\n') == std::string::npos, "the intent record says the version, its root and its amounts");
 
     // The log lines of #445 name no run, no path and no measured position.
@@ -3446,7 +3446,7 @@ std::vector<std::string> NamesIn(const fs::path& folder) {
     return names;
 }
 
-// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.25 mm and 0.05 degree a count),
+// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.0625 mm and 0.05 degree a count),
 // a larger one is outside the envelope.
 LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base, const m2::HandCounts& total) {
     LiveHandCheck check;
@@ -3457,11 +3457,11 @@ LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base,
     }
     check.status = LiveHandCheck::Status::accepted;
     check.mapping = m2::RegisteredMapping{base.pose, base.surface, std::nullopt};
-    check.mapping.pose.tx_mm += 0.25 * total.seam_dx;
+    check.mapping.pose.tx_mm += 0.0625 * total.seam_dx;
     check.mapping.pose.rz_deg += 0.05 * total.rotation;
     return check;
 }
-LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(3, base, total); }
+LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(12, base, total); }
 
 // The shade a fake preview draws for a position (#446): 1 for the root's own position, 2 + the total along the seam otherwise, so that the
 // picture of a crop tells which Δ it was drawn for.
@@ -3524,7 +3524,7 @@ struct AdjustRig {
     std::optional<WpdAgentV3Result> before_composite;          // the result of the last capture before its composite was added
     RowList made_rows;                                        // the rows of the result the last capture made
     // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
-    std::int32_t step_limit{3};
+    std::int32_t step_limit{12};
     bool check_hold{false};                                   // a check waits while this is set
     bool checking{false};                                     // a check waits now
     std::vector<m2::HandCounts> checked;
@@ -3572,7 +3572,7 @@ struct AdjustRig {
             boundaries.result_hand_checker = [this](const m2::LoadedFixedCompositeConditionV3&) {
                 ++checkers;
                 return LiveHandChecker{[this](const m2::RegisteredMapping& base, const m2::HandCounts& total) {
-                    std::int32_t limit = 3;
+                    std::int32_t limit = 12;
                     {
                         std::unique_lock lock(mutex);
                         checked.push_back(total);
@@ -4055,7 +4055,7 @@ void ResultRemakeWritesOnlyItsOwnVersion() {
     Check(shown && shown->revision == 3U && std::ranges::any_of(shown->rows, [](const auto& row) { return row.kind == "revision"; }),
         "the state's result is version 3 and says so");
     const auto intent3 = synthetic::ReadText(run / "state" / "revision-0003.json");
-    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + run_id +
+    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",\"runId\":\"" + run_id +
         "\",\"revision\":3,\"shownRevision\":1,") &&
         intent3.find("\"delta\":{\"seamDx\":" + std::to_string(coarse.seam_dx) + ",\"seamDy\":0,\"rotation\":0}") != std::string::npos,
         "the intent record of version 3 is written before it is made");
@@ -4075,7 +4075,7 @@ void ResultRemakeWritesOnlyItsOwnVersion() {
         const auto& hand = rig.positions[0];
         const auto& back = rig.positions[1];
         Check(hand.source == Source::manual && hand.base_source == Source::auto_button && hand.manual_entered == coarse &&
-            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.25 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
+            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.0625 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
             "version 3 was made with the solved hand position, its total and the root's source");
         Check(back.source == Source::auto_button && !back.manual_entered && LivePlacementSameMapping(back.mapping, rig.base),
             "version 4 was made with the root's base and source");
@@ -4214,12 +4214,12 @@ void NextCaptureReplacesTheHandAdjustment() {
     // The next capture was given a position set by hand: its root is that position's base and count.
     m2::RegisteredMapping hand_base = rig.base;
     hand_base.pose.ty_mm += 0.25;
-    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, 0, 0}, Source::fixed_condition};
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{8, 0, 0}, Source::fixed_condition};
     m2::ConfirmedPosition given;
-    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{2, 0, 0}).mapping;
+    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{8, 0, 0}).mapping;
     given.source = Source::manual;
     given.base_source = Source::fixed_condition;
-    given.manual_entered = m2::HandCounts{2, 0, 0};
+    given.manual_entered = m2::HandCounts{8, 0, 0};
     given.serial = 6;
     given.condition_sha256 = rig.condition.sha256;
     rig.next_given = given;
@@ -4241,7 +4241,7 @@ void NextCaptureReplacesTheHandAdjustment() {
         const std::lock_guard lock(rig.mutex);
         const auto& position = rig.positions.back();
         Check(position.source == Source::manual && position.base_source == Source::fixed_condition &&
-            position.manual_entered == m2::AddHandCounts(m2::HandCounts{2, 0, 0}, fine) && position.serial == 6U &&
+            position.manual_entered == m2::AddHandCounts(m2::HandCounts{8, 0, 0}, fine) && position.serial == 6U &&
             position.condition_sha256 == rig.condition.sha256, "the hand amount is counted from the capture's own count");
     }
 
@@ -4410,6 +4410,59 @@ void ResultStepsPressedQuicklyAllEnter() {
     m2::HandCounts eleven = two;
     for (int i = 0; i < 11; ++i) eleven = m2::AddHandCounts(eleven, right);
     Check(answer.entered == say::EnteredText(eleven), "the eleven steps that were taken are entered, the refused one is not");
+}
+
+// The three sizes of a step on the result screen: each enters its own amount (12 px, 4 px and 1 px to the right), and a turn of the smallest size is the
+// fine one's. Four smallest steps are one fine step, the way back is nothing entered, and a remake is made with the pixels that were entered and
+// writes them in its intent record.
+void ResultStepSizesEnterTheirOwnAmounts() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Direction = WpdAgentV2Direction;
+    using Size = WpdAgentV2StepSize;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto step = [&](Direction direction, Size size) {
+        Check(!rig.Adjust(Action::Step, direction, size), "a step is taken");
+        return rig.Settle().entered;
+    };
+    const auto reset = [&] {
+        Check(!rig.Adjust(Action::Reset), "reset is taken");
+        Check(rig.Settle().entered == say::EnteredText({}), "nothing is entered after the reset");
+    };
+    const std::array sizes{std::pair{Size::Coarse, LiveHandStepSize::coarse}, std::pair{Size::Fine, LiveHandStepSize::fine},
+        std::pair{Size::Pixel, LiveHandStepSize::pixel}};
+    for (const auto& [size, counted] : sizes) {
+        Check(step(Direction::Right, size) == say::EnteredText(LiveHandCountsOf(LiveHandButton::right, counted)), "a step to the right enters its size");
+        reset();
+        Check(step(Direction::RotateCw, size) == say::EnteredText(LiveHandCountsOf(LiveHandButton::turn_clockwise, counted)), "a turn enters its size");
+        reset();
+    }
+    Check(step(Direction::Right, Size::Pixel) == "手直し: 左右 右へ 1 px・上下 0 px・回り 0°", "the smallest step is 1 px");
+    for (int i = 0; i < 2; ++i) (void)step(Direction::Right, Size::Pixel);
+    const auto four = step(Direction::Right, Size::Pixel);
+    Check(four == say::EnteredText(LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::fine)), "four smallest steps are one fine step");
+    for (int i = 0; i < 3; ++i) (void)step(Direction::Left, Size::Pixel);
+    Check(step(Direction::Left, Size::Pixel) == say::EnteredText({}), "the way back is nothing entered");
+
+    // 4 px and 1 px to the right: the remake is given 5 px, and its intent record says it in counts of 1 px.
+    (void)step(Direction::Right, Size::Fine);
+    (void)step(Direction::Right, Size::Pixel);
+    Check(!rig.Adjust(Action::Remake), "the remake starts");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+    const auto five = m2::AddHandCounts(LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::fine),
+        LiveHandCountsOf(LiveHandButton::right, LiveHandStepSize::pixel));
+    Check(five == m2::HandCounts{-5, 0, 0}, "5 px to the right are five counts");
+    const auto intent = synthetic::ReadText(rig.RunPath() / "state" / "revision-0002.json");
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v2\",") &&
+        intent.find("\"delta\":{\"seamDx\":-5,\"seamDy\":0,\"rotation\":0}") != std::string::npos, "the intent record has the amount in pixels");
+    const std::lock_guard lock(rig.mutex);
+    Check(rig.positions.size() == 1U && rig.positions.back().manual_entered == five, "version 2 is made with 5 px");
 }
 
 // T-P6 2: a step that the check refuses, or whose sum leaves the range of the counts, drops every step that waits behind it, says how many,
@@ -5573,7 +5626,7 @@ void DrawingSwapRowFollowsAClosedResult() {
     rig.counts.view->source = Source::manual;
     Check(swap().empty(), "a position set by hand gets no row: the button would replace it");
     rig.counts.view->source = Source::auto_button;
-    rig.counts.view->hand_wanted = m2::HandCounts{1, 0, 0};
+    rig.counts.view->hand_wanted = m2::HandCounts{4, 0, 0};
     Check(swap().empty(), "a hand position that waits to be drawn gets no row");
     rig.counts.view->hand_wanted.reset();
     Check(swap().size() == 1U, "the row is back when nothing waits");
@@ -8161,6 +8214,7 @@ int main() {
         NextCaptureReplacesTheHandAdjustment();
         ResultAdjustIsAnOptionalPart();
         ResultStepsPressedQuicklyAllEnter();
+        ResultStepSizesEnterTheirOwnAmounts();
         ResultStepRefusedDropsTheStepsBehindIt();
         ResultStepsPressedBeforeTheRefusalWasSeenAreCounted();
         ResultPreviewDrawsTheNewestDelta();

@@ -302,7 +302,7 @@ v8 との差はこれだけで、ほかの欄は名前・型・単位・並び�
 - `baseSource`: `source` が `manual` の時だけ符号（手で直す前の出どころ。`manual` 以外の 4 つのどれか）、ほかは null
 - `conditionSha256`: 位置が属する条件のファイルの SHA-256（64 桁の小文字 16 進）
 - `pose`: 条件の `basePose` と同じ 6 値（CAM-A に対する CAM-B の姿勢）。`surface`: `{h0Mm, slopeX, slopeY}`（紙面。層 2 は無い）
-- `manualEntered`: `source` が `manual` の時だけ `{seamDxPx, seamDyPx, rotationDeg}`（手で入れた量の合計。継ぎ目の列に沿って出力 px、継ぎ目を横切る向きに出力 px、光軸まわりの度）、ほかは null。値は最小の刻み（左右・上下は 4 px、回りは 0.05°）の整数の数から 1 回で作った値で、読み手は値から整数の数を戻し、同じ値になる事を確かめる（その数が 3 つとも 0 の記録は書かない: 合計が 0 に戻った位置は手で直した位置ではない）
+- `manualEntered`: `source` が `manual` の時だけ `{seamDxPx, seamDyPx, rotationDeg}`（手で入れた量の合計。継ぎ目の列に沿って出力 px、継ぎ目を横切る向きに出力 px、光軸まわりの度）、ほかは null。値は最小の刻み（左右・上下は 1 px、回りは 0.05°）の整数の数から 1 回で作った値で、読み手は値から整数の数を戻し、同じ値になる事を確かめる（その数が 3 つとも 0 の記録は書かない: 合計が 0 に戻った位置は手で直した位置ではない）。左右・上下の最小の刻みは #471 で 4 px から 1 px になった。書く値（px と度）と報告の版は変わらず、前の版の報告はそのまま読める。逆に、この版より前の読み手は、4 px の倍数でない `seamDxPx`・`seamDyPx` を持つ報告を断る
 - 数は 2 節の書き方（`FormatRecordNumber`）。ライブのログと撮影の側のログ（`LivePlacementFields`）の 9 数も同じ関数で書くので、報告の文字列とログの文字列が一致する
 
 #### 4.13.2 `confirmedPositionCheck`
@@ -584,21 +584,21 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - 警告と文は 4.13〜4.15 の導き方のまま（作り直しのための符号は足さない）
 - `timeBudget`（4.11）の意味は作り直した版で変わる。段 1〜3 の 4 つ（`coarse`・`fine-and-fit`・`parallax`・`fold-refit`）の `plannedStages`／`skipped` は、親の報告から写した物（最初の撮影でその段が走ったか、落とされたか）。残りの 3 つ（`wide-search-diagnostic`・`band-measurement`・`gate`）は、作り直しの時に、［作り直す］を押した時刻から 180 秒の残りで計画し直した物。7 つの段が 1 回ずつ 5.4 の順に入る事は v11 と同じ
 
-#### 4.16.2 意図の記録（`state/revision-NNNN.json`、`a0.wpd-result-revision.v1`）
+#### 4.16.2 意図の記録（`state/revision-NNNN.json`、`a0.wpd-result-revision.v2`）
 
 版のフォルダと一緒に、合成を作る前に排他で書く（`WpdAgentRevisionIntentText`）。Agent はこの記録を読まない（何を作り直そうとしたかを後から人と道具が見るための記録）。書けなかった時は作り直さず、結果の画面は失敗を出す。
 
 UTF-8、改行なし、欄はこの順。
 
 ```json
-{"schema":"a0.wpd-result-revision.v1","runId":"<runId>","revision":2,"shownRevision":1,"prior":{"path":"review/uncalibrated-review.json","sha256":"<64 桁>"},"conditionSha256":"<64 桁>","root":{"kind":"confirmed","baseSource":"auto-button","pose":{"rxDeg":0,"ryDeg":0,"rzDeg":0,"txMm":0,"tyMm":0,"tzPercent":0},"surface":{"h0Mm":0,"slopeX":0,"slopeY":0}},"counts":{"root":{"seamDx":0,"seamDy":0,"rotation":0},"delta":{"seamDx":1,"seamDy":0,"rotation":0},"total":{"seamDx":1,"seamDy":0,"rotation":0}}}
+{"schema":"a0.wpd-result-revision.v2","runId":"<runId>","revision":2,"shownRevision":1,"prior":{"path":"review/uncalibrated-review.json","sha256":"<64 桁>"},"conditionSha256":"<64 桁>","root":{"kind":"confirmed","baseSource":"auto-button","pose":{"rxDeg":0,"ryDeg":0,"rzDeg":0,"txMm":0,"tyMm":0,"tzPercent":0},"surface":{"h0Mm":0,"slopeX":0,"slopeY":0}},"counts":{"root":{"seamDx":0,"seamDy":0,"rotation":0},"delta":{"seamDx":4,"seamDy":0,"rotation":0},"total":{"seamDx":4,"seamDy":0,"rotation":0}}}
 ```
 
 （数は例の値）
 
 | 欄 | 型 | 中身 |
 |---|---|---|
-| `schema` | 文字列 | `a0.wpd-result-revision.v1` |
+| `schema` | 文字列 | `a0.wpd-result-revision.v2` |
 | `runId` | 文字列 | 撮影の run ID |
 | `revision` | 整数 | この版の番号（2〜999） |
 | `shownRevision` | 整数 | ［作り直す］を押した時に画面に出ていた版（版 1 なら 1） |
@@ -608,7 +608,9 @@ UTF-8、改行なし、欄はこの順。
 | `root.baseSource` | 符号 | 起点の出どころ。`fixed-condition`／`auto-start`／`auto-button`／`after-capture`（4.13.1 の `source` の語。`manual` は入らない） |
 | `root.pose` | `{rxDeg, ryDeg, rzDeg, txMm, tyMm, tzPercent}` | 起点の姿勢。数は 2 節の書き方（`FormatRecordNumber`） |
 | `root.surface` | `{h0Mm, slopeX, slopeY}` | 起点の紙面（層 2 は無い）。数は同上 |
-| `counts.root`・`counts.delta`・`counts.total` | `{seamDx, seamDy, rotation}` の整数 | 起点が持っていた手の量、結果の画面で入れた量、その和。単位は最小の刻みの数（4.13.1 の `manualEntered` と同じ刻み） |
+| `counts.root`・`counts.delta`・`counts.total` | `{seamDx, seamDy, rotation}` の整数 | 起点が持っていた手の量、結果の画面で入れた量、その和。単位は最小の刻みの数（4.13.1 の `manualEntered` と同じ刻み。`seamDx`・`seamDy` は 1 が 1 px、`rotation` は 1 が 0.05°） |
+
+v1 との差は `counts` の `seamDx`・`seamDy` の単位だけ。`a0.wpd-result-revision.v1` の記録では 1 が 4 px（v2 では 1 が 1 px、#471）。欄の名前・型・並びは同じなので、2 つの記録の数を比べる時は `schema` を見る。
 
 ### 4.17 報告 v12（`a0.uncalibrated-still-review.v12`、#456）
 

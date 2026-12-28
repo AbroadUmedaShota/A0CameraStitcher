@@ -60,7 +60,8 @@ void BeforeLive(const fs::path& folder) {
         CHECK(hello->stage == 2);
         CHECK(hello->cameras == kAliases);
         CHECK(hello->movable_cameras == std::vector<std::string>{"CAM-B"});
-        CHECK(hello->sizes.size() == 2 && hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）");
+        CHECK(hello->sizes.size() == 3 && hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）" &&
+            hello->sizes[2].text == "最小（1 px・0.05°）");
     }
     const auto state = State(agent);
     CHECK(state.composite.status == WpdAgentV2CompositeStatus::Unavailable && state.composite.frame_number == 0);
@@ -534,6 +535,16 @@ void HandSteps(const fs::path& folder) {
         return entered && entered->seam_dy == 3 * LiveHandCountsOf(LiveHandButton::up, true).seam_dy && picture &&
             picture->placement_serial == State(agent).placement.serial;
     }));
+    // The smallest step adds one pixel to what was entered.
+    CHECK(Step(agent, WpdAgentV2Direction::Up, State(agent).placement.serial, WpdAgentV2StepSize::Pixel) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        const auto r = agent.session.PositionRuntime();
+        const auto entered = r ? r->Status().placement.hand_entered : std::nullopt;
+        const auto picture = CompositeFrame(agent);
+        return entered && entered->seam_dy == 3 * LiveHandCountsOf(LiveHandButton::up, true).seam_dy + LiveHandCountsOf(LiveHandButton::up, LiveHandStepSize::pixel).seam_dy &&
+            picture && picture->placement_serial == State(agent).placement.serial;
+    }));
+    CHECK(LogHas("button=up step=pixel"));
     const auto after_burst = State(agent).placement.serial;
     CHECK(after_burst > 2);
     // The edge: pressing on to one side ends at the edge of the range (or where the seam would leave the overlap), which is said in the
@@ -1010,11 +1021,11 @@ void HandLaneDropsWhatWaitsWhenASessionBegins(const fs::path& folder) {
     host.redact = [](std::string_view) { return std::string("redacted"); };
     auto lane = std::make_unique<LiveHandLane>(std::move(host));
     const auto serial = runtime->Status().placement.serial;
-    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, serial) == LiveHandPressResult::started);
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, LiveHandStepSize::coarse, serial) == LiveHandPressResult::started);
     const auto limit = Clock::now() + std::chrono::seconds(10);
     while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(entered == 1);
-    for (int press = 0; press < 2; ++press) CHECK(AgentHandPress(*lane, LiveHandButton::up, false, serial) == LiveHandPressResult::queued);
+    for (int press = 0; press < 2; ++press) CHECK(AgentHandPress(*lane, LiveHandButton::up, LiveHandStepSize::coarse, serial) == LiveHandPressResult::queued);
     CHECK(lane->Busy() && lane->queued_presses == 2);
     std::atomic<bool> ended{false};
     unsigned dropped = 0;
@@ -1301,7 +1312,7 @@ void LaneWaitsForItsCheck(const fs::path& folder) {
     };
     host.redact = [](std::string_view) { return std::string("redacted"); };
     auto lane = std::make_unique<LiveHandLane>(std::move(host));
-    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, runtime->Status().placement.serial) == LiveHandPressResult::started);
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, LiveHandStepSize::coarse, runtime->Status().placement.serial) == LiveHandPressResult::started);
     const auto limit = Clock::now() + std::chrono::seconds(10);
     while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(entered == 1);

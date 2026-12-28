@@ -251,9 +251,10 @@ static class WpdCameraAgentProtocolV2Tests
                     Check.SequenceEqual(registered, hello.Cameras);
                     Check.SequenceEqual(WpdCameraAgentProtocolV2.PressNames.Required, hello.Presses);
                     Check.SequenceEqual(movable, hello.MovableCameras);
-                    Check.Equal(2, hello.Sizes.Count);
+                    Check.Equal(3, hello.Sizes.Count);
                     Check.Equal(WpdV2StepSize.Fine, hello.Sizes[0].Size);
                     Check.Equal(WpdV2StepSize.Coarse, hello.Sizes[1].Size);
+                    Check.Equal(WpdV2StepSize.Pixel, hello.Sizes[2].Size);
                     var expected = Node(sample.Response)["payload"]!["stepPosition"]!["sizes"]!.AsArray();
                     for (var index = 0; index < expected.Count; index++)
                     {
@@ -908,6 +909,8 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["sizes"]!.AsArray()[0]!["size"] = "coarse")));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["sizes"]!.AsArray()[0]!["text"] = string.Empty)));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["sizes"]!.AsArray().RemoveAt(1))));
+        // The table of an Agent without the smallest size is another table.
+        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["sizes"]!.AsArray().RemoveAt(2))));
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["sizes"]!.AsArray()[0]!.AsObject()["extra"] = 1)));
         // A larger rig is not a violation: up to 8 cameras are accepted, so the rig is not fixed at 2.
         var eight = new[] { "CAM-A", "CAM-B", "CAM-C", "CAM-D", "CAM-E", "CAM-F", "CAM-G", "CAM-H" };

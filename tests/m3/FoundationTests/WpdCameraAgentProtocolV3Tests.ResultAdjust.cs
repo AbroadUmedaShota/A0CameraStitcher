@@ -142,6 +142,14 @@ static partial class WpdCameraAgentProtocolV3Tests
             new[] { "press", "pressId", "action", "runId", "seenAdjustSerial", "direction", "size" },
             JsonNode.Parse(step)!["payload"]!.AsObject().Select(pair => pair.Key));
 
+        // Every size of the table is written by its own name.
+        Check.SequenceEqual(new[] { "fine", "coarse", "pixel" }, WpdCameraAgentProtocolV3.StepSizeNames);
+        foreach (var size in Enum.GetValues<WpdV3StepSize>())
+        {
+            var sized = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8511", ResultAdjustStepPressId, ResultAdjustStepPress() with { Size = size });
+            Check.Equal(WpdCameraAgentProtocolV3.StepSizeNames[(int)size], JsonNode.Parse(sized)!["payload"]!["size"]!.GetValue<string>());
+        }
+
         var reset = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest("wd-8512", ResultAdjustResetPressId, ResultAdjustResetPress());
         Check.Equal(Compact(Read("result-adjust-press-reset.request.json")), reset);
         Check.SequenceEqual(
@@ -567,6 +575,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         {
             "fine" => WpdV3StepSize.Fine,
             "coarse" => WpdV3StepSize.Coarse,
+            "pixel" => WpdV3StepSize.Pixel,
             _ => null,
         };
         if (direction is null || size is null)

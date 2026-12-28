@@ -60,7 +60,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | 名前 | 形 |
 | --- | --- |
 | `direction` | `left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw` のどれか。この順に固定。大文字小文字を区別する |
-| `size` | `fine`・`coarse` のどれか。この順に固定。大文字小文字を区別する |
+| `size` | `fine`・`coarse`・`pixel` のどれか。この順に固定（`pixel` は #471 で後ろに足した最小の刻み）。大文字小文字を区別する |
 | `seenSerial` | 0 から 2,147,483,647 までの整数（先頭に 0 を付けない・符号・小数・指数なし）。範囲の外と整数でない値は `InvalidFieldType`。codec が見るのは型と範囲だけで、今の `serial` との大小は Agent の手の係が見る（下の `press`） |
 | `kind`（帯の行の種類） | 英字 1〜32 文字。列挙ではない。client は知らない `kind` の行も、受けた順にそのまま出す。同じ `kind` の行は 1 つだけ |
 | `composite.status` | `unavailable`・`drawn`・`notBuilt` のどれか |
@@ -87,7 +87,8 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
     "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"],
     "sizes": [
       { "size": "fine", "text": "4 px・0.05°" },
-      { "size": "coarse", "text": "12 px・0.2°" }
+      { "size": "coarse", "text": "12 px・0.2°" },
+      { "size": "pixel", "text": "1 px・0.05°" }
     ]
   }
 }
@@ -100,7 +101,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | `presses` | `["StartLive", "StopLive", "StepPosition"]` の順に固定 |
 | `stepPosition.cameras` | 動かせるカメラの alias。`cameras` から先頭を除いた物と同じ（順も同じ）。0〜7 個。client が頼みに入れる alias はこれ。画面に出す位置の言葉は条件で変わるので `hello` に置かず、`state` の `stepPosition.cameras` に置く |
 | `stepPosition.directions` | 6 つの向きを上の順に |
-| `stepPosition.sizes` | 刻みの表。`size` は `fine`・`coarse` の順、`text` はその刻みの量を表す文（空でない）。量は開発用の画面と同じ Agent の定数で、client は量を送らない |
+| `stepPosition.sizes` | 刻みの表。`size` は `fine`・`coarse`・`pixel` の順、`text` はその刻みの量を表す文（空でない）。量は開発用の画面と同じ Agent の定数で、client は量を送らない。Agent が作る文は「細かい（4 px・0.05°）」「粗い（12 px・0.20°）」「最小（1 px・0.05°）」。表は 3 つで固定なので、表が 2 つだった版（#471 より前）の Agent と client を混ぜると `hello` で合わない。Agent と撮影用アプリは同じ版で入れる |
 
 ### `state`
 
