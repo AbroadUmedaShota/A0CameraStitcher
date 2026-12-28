@@ -118,6 +118,10 @@ struct WpdAgentRecalibrationAdvance {
     std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
     // With `composed` (#471): what the hand adjustment of that result needs (empty: it is not offered for it).
     std::optional<WpdAgentRemakeBasis> remake;
+    // With `composed` (#471): the SHA-256 of the condition that the calibration read from the settings folder as the one in force when it
+    // began to compose (empty: none was read). The live session still holds the condition of its last start then, so the session cannot ask
+    // it whether the composite's condition is the one in force.
+    std::string condition_in_force_sha256;
     // A revision of the condition was written in this tick, or may have been placed by a commit that stopped after its write began (#304).
     // The session has the view of the placement read the condition again exactly then; a flow that ends without it (abandoned, refused, a
     // pair that could not be composed) leaves the condition that was read as it is.

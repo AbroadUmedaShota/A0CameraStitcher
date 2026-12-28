@@ -105,6 +105,7 @@ struct WpdAgentRecalibrationTick {
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;   // to ShowCalibrationResult
     std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
     std::optional<WpdAgentRemakeBasis> remake;                           // with `composed` (#471): the basis of its hand adjustment, as the compose gave it
+    std::string condition_in_force_sha256;                               // with `composed` (#471): the condition read when the composing began (empty: none)
     // No verified report: a calibration composite never moves the live view (ShouldApplyVerifiedReview is true for a pair capture only).
     bool condition_written{};                                            // a revision was written: the mark was read again
     // A revision was written, or the commit stopped where one may have been placed all the same (#304): a stop after the write of the
@@ -689,6 +690,7 @@ public:
                 tick.composed.emplace(std::move(result), compose_purpose_);
                 tick.seam_view = std::move(work.seam_view);
                 tick.remake = std::move(work.remake);
+                tick.condition_in_force_sha256 = std::move(work.condition_in_force_sha256);
             }
             if (!work.condition_reread) Log("recalibration_decided_composite condition_reread=0");
             else if (!work.revision_matches) Log("recalibration_decided_composite condition_revision_matches=0");
@@ -818,6 +820,7 @@ private:
         std::optional<WpdAgentV3Result> composed;
         std::optional<WpdAgentV3SeamView> seam_view;
         std::optional<WpdAgentRemakeBasis> remake;   // (#471) of `composed`, handed on to the session and not read here
+        std::string condition_in_force_sha256;       // (#471) of the condition read for the compose (empty: none was read)
         bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
         // The composite's mark, judged on the worker by the condition it was made with (DecidedComposeMarkOf), and what was found.
         RecalibrationMarkState mark{RecalibrationMarkState::unknown};
@@ -1076,6 +1079,7 @@ private:
             work.revision_matches = decided.revision_matches;
             // The compose gives no verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
             if (!compose_pair) throw std::logic_error("the desk has no compose of the drawing's pair");
+            if (used) work.condition_in_force_sha256 = used->file_sha256;
             work.composed = compose_pair(shot, used, deadline, work.seam_view, work.remake);
             // The revision that the flow went by: the one it wrote, or the one the drawing's shot was taken under. A composite that was made with
             // another revision says which (the development window says it too). A composite that kept the shot's own condition (a provisional

@@ -1127,6 +1127,7 @@ struct RemakePreviewCall {
         basis.run_id = request.id.Str();
         basis.root = ResultRootOf(record, request.setup);
         basis.condition_sha256 = record.condition_sha256;
+        basis.provisional = request.setup.composite_placement && request.setup.composite_placement->provisional;
         basis.prior_report_sha256 = saved.report_sha256;
         basis.given = record.registration.confirmed_position;
         basis.condition = std::shared_ptr<const m2::LoadedFixedCompositeConditionV3>(first,

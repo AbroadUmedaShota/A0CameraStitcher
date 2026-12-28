@@ -3556,6 +3556,28 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         CHECK(outcome(x)=="corrected" && c.level.level==ex::GeometryLevel::photo_corrected && c.photo_correction && c.photo_correction->minimum_difference_px==std::optional<double>(kMadeUpLowerLimit));
         recorded(x,r,__LINE__);
     }
+    // #471: the condition's own position was kept by a person as the calibration, and the capture is given exactly that position: no lower
+    // limit is taken, so the position is not corrected from the photos (the record carries no limit and no corrected mapping), also for a
+    // caller that takes a corrected position. Any other position, a position of another condition and a condition that was not kept by hand
+    // take the limit as before.
+    {
+        auto own=given(ex::ConfirmedPositionSource::fixed_condition,truth);own.live_takes_photo_correction=true;
+        own.confirmed_position->condition_sha256=own.condition_sha256;
+        CHECK(ex::IsConditionPosition(*own.confirmed_position,own.base_pose));
+        CHECK(ex::PhotoCorrectionLowerLimitOf(own)==std::optional<double>(kMadeUpLowerLimit));
+        own.condition_position_kept_by_hand=true;
+        CHECK(!ex::PhotoCorrectionLowerLimitOf(own).has_value());
+        const auto x=run(own);
+        const auto& p=x.prepared.capture.photo_correction;
+        CHECK(p && !p->minimum_difference_px && !p->corrected_mapping && !p->remade_gate && x.prepared.capture.level.level!=ex::GeometryLevel::photo_corrected);
+        recorded(x,own,__LINE__);
+        auto moved=given(ex::ConfirmedPositionSource::after_capture,far);moved.live_takes_photo_correction=true;moved.condition_position_kept_by_hand=true;
+        CHECK(ex::PhotoCorrectionLowerLimitOf(moved)==std::optional<double>(kMadeUpLowerLimit));
+        auto foreign=own;foreign.confirmed_position->condition_sha256=fx::Hex64('9');
+        CHECK(ex::PhotoCorrectionLowerLimitOf(foreign)==std::optional<double>(kMadeUpLowerLimit));
+        auto none=request;none.live_takes_photo_correction=true;none.condition_position_kept_by_hand=true;
+        CHECK(ex::PhotoCorrectionLowerLimitOf(none)==std::optional<double>(kMadeUpLowerLimit));
+    }
     CHECK(range_compared>0);
 }
 

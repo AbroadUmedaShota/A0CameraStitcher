@@ -3539,10 +3539,15 @@ struct AdjustRig {
     std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
     // The clock of the session (#453): a test moves it by hand.
     WpdAgentStillClock::time_point clock_now{WpdAgentStillClock::now()};
+    // The keep of a position as the calibration (#471): a stand-in for the host that reads and writes nothing. The requests it was given, in
+    // order, and what it answers next.
+    std::vector<WpdAgentHandKeepRequest> keeps;
+    WpdAgentHandKeepOutcome keep_answer;
     std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
 
     // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449; WpdAgentStage3Boundaries::hold_live_for_result).
-    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false) {
+    // `with_keep`: the Agent was given the keep of a position as the calibration (#471).
+    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false, bool with_keep = false) {
         const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
         const auto profile = synthetic::ReadText(fixture);
         Check(!profile.empty(), "the synthetic rig profile fixture is available");
@@ -3587,6 +3592,13 @@ struct AdjustRig {
             };
         }
         if (with_preview) boundaries.result_preview_encoder = ShadeJpeg;
+        if (with_keep) {
+            boundaries.recalibration.keep_hand = [this](const WpdAgentHandKeepRequest& request) {
+                const std::lock_guard lock(mutex);
+                keeps.push_back(request);
+                return keep_answer;
+            };
+        }
         boundaries.freeze_capture = [this](AdjustStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
             WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
             WpdAgentStillCaptureJob job;
@@ -3848,7 +3860,8 @@ struct AdjustRig {
             const bool checking = std::ranges::any_of(answer.rows, [](const std::string& row) {
                 return row.starts_with(result_adjust_text::CheckingText());
             });
-            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking) return answer;
+            const bool keeping = std::ranges::find(answer.rows, result_adjust_text::KeepingText()) != answer.rows.end();
+            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking && !keeping) return answer;
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
         throw std::runtime_error("the result screen did not settle");
@@ -3946,6 +3959,20 @@ struct AdjustRig {
     }
 
     [[nodiscard]] fs::path RunPath() const { return last_run.value().Path(); }
+
+    // The requests the stand-in of the keep was given so far (#471).
+    std::vector<WpdAgentHandKeepRequest> Keeps() {
+        const std::lock_guard lock(mutex);
+        return keeps;
+    }
+    void AnswerKeep(WpdAgentHandKeepEnd end, std::string revision_sha256 = {}, bool may_be_written = false) {
+        const std::lock_guard lock(mutex);
+        keep_answer = {};
+        keep_answer.end = end;
+        keep_answer.sequence = end == WpdAgentHandKeepEnd::kept ? 2U : 0U;
+        keep_answer.revision_sha256 = std::move(revision_sha256);
+        keep_answer.may_be_written = may_be_written;
+    }
 };
 
 bool HasRow(const WpdAgentV3ResultAdjust& answer, const std::string& row) {
@@ -4199,6 +4226,179 @@ void ResultRemakeRefusesAnotherCondition() {
 }
 
 // The next capture's result replaces the hand adjustment: its own root, nothing entered, version 1. A capture with no root is not offered.
+bool SamePose(const m2::content_registration::PoseParameters& left, const m2::content_registration::PoseParameters& right) {
+    return left.rx_deg == right.rx_deg && left.ry_deg == right.ry_deg && left.rz_deg == right.rz_deg && left.tx_mm == right.tx_mm &&
+        left.ty_mm == right.ty_mm && left.tz_percent == right.tz_percent;
+}
+
+// #471: the position that the hand amount gives is kept as the calibration. The host is asked on the condition of the result with the pose
+// that a remake composes with, the screen says what came of it, and the adjustment goes on from the revision that was placed.
+void ResultKeepMakesThePositionTheCalibration() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    AdjustRig rig(true, true, false, true);
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    Check(answer.available && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText(true)} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false, false},
+        "with nothing entered nothing can be kept, and the scope row names the keep");
+    Check(rig.Adjust(Action::Keep) == Code::CompositeNotReady && rig.Keeps().empty(), "a keep with nothing entered is refused and the host is not asked");
+
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    answer = rig.Settle();
+    Check(answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true, true}, "the position that was entered can be kept");
+    Check(rig.StepOn(answer.adjust_serial - 1U, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine, Action::Keep) == Code::SeenSerialChanged &&
+        rig.Keeps().empty(), "a keep pressed on an older answer is refused");
+
+    const std::string kept_sha(64, 'c');
+    rig.AnswerKeep(End::kept, kept_sha);
+    Check(!rig.Adjust(Action::Keep), "a keep is taken");
+    answer = rig.Settle();
+    auto keeps = rig.Keeps();
+    Require(keeps.size() == 1U, "the host is asked once for one keep", "");
+    Check(keeps[0].condition_sha256 == rig.condition.sha256 && keeps[0].threads >= 1U && keeps[0].threads <= 256U,
+        "the host is asked on the condition that the composite was made with");
+    Check(HasRow(answer, say::KeptText()) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true, false} && answer.revision == 1U &&
+        rig.Logged("stage=keep outcome=kept"), "the screen says that the position was kept; the result and the amount stay");
+
+    // The live session still draws with the condition of the capture (Live View reads the new revision at its next start): the revision
+    // that was placed is known to be in force, so the composite is still made again, with the pose that was kept.
+    Check(!rig.Adjust(Action::Remake), "a remake is taken after the keep");
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(answer.revision == 2U && rig.positions.size() == 1U && SamePose(rig.positions.back().mapping.pose, keeps[0].pose),
+            "the remake composes with the pose that was kept");
+    }
+    Check(HasRow(answer, say::KeptText()) && !answer.allowed.keep, "the amount on the screen is still the one that was kept");
+
+    // A further step is kept on the revision that the first keep placed. A keep that places nothing says why and can be pressed again.
+    // (A turn: the rig's check takes at most one coarse step along the seam.)
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a further step is taken");
+    answer = rig.Settle();
+    Check(answer.allowed.keep && !HasRow(answer, say::KeptText()), "another amount can be kept");
+    rig.AnswerKeep(End::outside_range);
+    Check(!rig.Adjust(Action::Keep), "the second keep is taken");
+    answer = rig.Settle();
+    keeps = rig.Keeps();
+    Require(keeps.size() == 2U, "the host is asked for the second keep", "");
+    Check(keeps[1].condition_sha256 == kept_sha && !SamePose(keeps[1].pose, keeps[0].pose), "the second keep goes on the revision of the first, with the new pose");
+    Check(HasRow(answer, say::KeepFailedText(say::KeepFailure::outside_range)) && answer.allowed.keep && answer.available,
+        "a pose outside the range is said and the adjustment goes on");
+    rig.AnswerKeep(End::write_failed, {}, true);
+    Check(!rig.Adjust(Action::Keep), "the third keep is taken");
+    answer = rig.Settle();
+    Check(HasRow(answer, say::KeepFailedText(say::KeepFailure::may_be_written)), "a write that stopped half way says that the calibration may have changed");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCcw, WpdAgentV2StepSize::Fine), "a step back is taken");
+    answer = rig.Settle();
+    Check(!HasRow(answer, say::KeepFailedText(say::KeepFailure::may_be_written)) && HasRow(answer, say::KeptText()) && !answer.allowed.keep,
+        "the next press takes the failure off; back on the amount that was kept there is nothing to keep");
+
+    // The host finds another revision in force: the adjustment of this result is over, as after a remake that found it.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a step is taken");
+    (void)rig.Settle();
+    rig.AnswerKeep(End::condition_changed);
+    Check(!rig.Adjust(Action::Keep), "the keep is taken");
+    answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{},
+        "a keep that found another calibration in force ends the adjustment of this result");
+}
+
+// #471: after a keep the adjustment follows the condition that the live session reads at its next start: the kept revision goes on, any
+// other revision ends it. Without the keep nothing of the screen changes.
+void ResultKeepFollowsTheConditionThatIsDrawn() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    {
+        AdjustRig plain;
+        (void)plain.Capture();
+        Check(!plain.Adjust(Action::Step), "a step is taken");
+        const auto answer = plain.Settle();
+        Check(answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()} && !answer.allowed.keep &&
+            plain.Adjust(Action::Keep) == Code::CompositeNotReady, "an Agent without the keep offers none and refuses its press");
+    }
+    AdjustRig rig(true, true, false, true);
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    const std::string kept_sha(64, 'c');
+    rig.AnswerKeep(End::kept, kept_sha);
+    Check(!rig.Adjust(Action::Keep), "a keep is taken");
+    (void)rig.Settle();
+
+    auto kept = rig.condition;
+    kept.sha256 = kept_sha;
+    if (kept.source.loaded_v3) kept.source.loaded_v3->file_sha256 = kept_sha;
+    rig.in_force = kept;
+    Check(!rig.Adjust(Action::Remake), "with the kept revision drawn a remake is taken");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::RotateCw, WpdAgentV2StepSize::Fine), "a further step is taken");
+    Check(rig.Settle().allowed.keep, "another amount can be kept on the kept revision");
+
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    if (other.source.loaded_v3) other.source.loaded_v3->file_sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(rig.Adjust(Action::Keep) == Code::CompositeNotReady && rig.Keeps().size() == 1U && rig.Logged("stage=keep outcome=refused reason=condition_changed"),
+        "with another revision drawn a keep is refused and the host is not asked");
+    const auto answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()}, "the screen says the calibration changed");
+}
+
+// #471: the composite of a decided calibration is offered for the hand adjustment with the basis that came with it. The live session still
+// draws with the condition of before the calibration; the condition that the calibration read when it composed says which one is in force.
+void CalibrationResultIsOfferedForTheHandAdjustment() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using End = WpdAgentHandKeepEnd;
+    namespace say = result_adjust_text;
+    const std::string written(64, 'b');
+    const auto shown = [&](AdjustRig& rig, std::string_view run, WpdAgentCapturePurpose purpose, std::string in_force) {
+        auto made = rig.Captured(records::RunId::Check(run).value());
+        made.remake->condition_sha256 = written;   // the composite was made with the revision that the calibration wrote
+        rig.session->ShowCalibrationResult(std::move(made.result), purpose, std::move(made.seam_view), std::move(made.remake), std::move(in_force));
+    };
+    {
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-1", WpdAgentCapturePurpose::calibration_decided, written);
+        auto answer = rig.Settle();
+        Check(answer.available && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText(true)} && answer.allowed.step,
+            "the composite of a decided calibration is offered");
+        Check(!rig.Adjust(Action::Step), "a step is taken on it");
+        answer = rig.Settle();
+        Check(answer.allowed.remake && answer.allowed.keep, "its position can be made again and kept");
+        Check(!rig.Adjust(Action::Remake), "a remake is taken while the live session still holds the condition of before");
+        Check(rig.Settle().revision == 2U, "version 2 of the calibration's composite is shown");
+        rig.AnswerKeep(End::kept, std::string(64, 'c'));
+        Check(!rig.Adjust(Action::Keep), "a keep is taken");
+        answer = rig.Settle();
+        const auto keeps = rig.Keeps();
+        Check(keeps.size() == 1U && keeps[0].condition_sha256 == written && HasRow(answer, say::KeptText()),
+            "the keep goes on the revision that the calibration wrote");
+    }
+    {
+        // A composite that was not made with the condition read as the one in force (the shot's own condition was kept): the live session
+        // is asked as for a pair capture, and it draws with another condition.
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-2", WpdAgentCapturePurpose::calibration_decided, std::string(64, 'd'));
+        Check(rig.Settle().available && !rig.Adjust(Action::Step), "it is offered and a step is taken");
+        (void)rig.Settle();
+        Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && !rig.Settle().available, "a remake finds another condition drawn");
+    }
+    {
+        // A drawing pair that only a deadline or a hold stopped is not a decided calibration: nothing is offered and nothing is said.
+        AdjustRig rig(true, true, false, true);
+        shown(rig, "run-300-3", WpdAgentCapturePurpose::calibration_drawing, written);
+        const auto answer = rig.Settle();
+        Check(!answer.available && answer.rows.empty() && rig.Adjust(Action::Step) == Code::CompositeNotReady,
+            "the result of a calibration shot is not offered");
+    }
+}
+
 void NextCaptureReplacesTheHandAdjustment() {
     using Action = WpdAgentV3ResultAdjustAction;
     using Code = WpdAgentV3PressCode;
@@ -8211,6 +8411,9 @@ int main() {
         ResultRemakeWritesOnlyItsOwnVersion();
         ResultRemakeHoldsOnlyWhatItMust();
         ResultRemakeRefusesAnotherCondition();
+        ResultKeepMakesThePositionTheCalibration();
+        ResultKeepFollowsTheConditionThatIsDrawn();
+        CalibrationResultIsOfferedForTheHandAdjustment();
         NextCaptureReplacesTheHandAdjustment();
         ResultAdjustIsAnOptionalPart();
         ResultStepsPressedQuicklyAllEnter();

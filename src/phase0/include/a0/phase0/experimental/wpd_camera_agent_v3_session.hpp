@@ -806,6 +806,8 @@ public:
         // folder only, and never use a camera: they are waited for after the cameras are closed, with no budget of a camera (#445).
         if (adjust_check_ && adjust_check_->worker.valid()) adjust_check_->worker.wait();
         if (remake_ && remake_->worker.valid()) remake_->worker.wait();
+        // The keep of a position as the calibration (#471) reads and writes the settings folder only: waited for the same way.
+        if (keep_ && keep_->worker.valid()) keep_->worker.wait();
         // The load and the drawing of the preview of a remake (#446) read the saved photos only and write nothing: waited for the same way.
         preview_stopping_ = true;
         if (preview_job_ && preview_job_->worker.valid()) preview_job_->worker.wait();
@@ -1220,8 +1222,8 @@ public:
         if (sends_ended_) return true;
         const bool latched = capture_close_unconfirmed_ || settings_close_unconfirmed_ || preparation_close_unconfirmed_ || Stage1LiveBlocked();
         if (!latched) return false;
-        const bool nothing_running = !capture_ && !preparation_worker_.valid() && !SettingsBusy() && !RemakeRunning() && !FocusBusy() &&
-            !CalibrationWorking() && Stage1WorkersIdle();
+        const bool nothing_running = !capture_ && !preparation_worker_.valid() && !SettingsBusy() && !RemakeRunning() && !KeepRunning() &&
+            !FocusBusy() && !CalibrationWorking() && Stage1WorkersIdle();
         if (!nothing_running) return false;
         sends_ended_ = true;
         return true;
@@ -1251,9 +1253,14 @@ public:
         answer.available = true;
         answer.status = adjust.status;
         answer.entered = say::EnteredText(adjust.delta);
+        const bool keep_connected = KeepConnected();
         answer.rows.push_back(say::HeadingText());
-        answer.rows.push_back(say::OnlyThisSheetText());
-        if (remake_) {
+        answer.rows.push_back(say::OnlyThisSheetText(keep_connected));
+        // #471: a result of a placement that has no calibration of its own says why its position cannot be kept.
+        if (keep_connected && adjust.basis.provisional) answer.rows.push_back(say::KeepNeedsCalibrationText());
+        if (keep_ && keep_->run_id == adjust.run_id) {
+            answer.rows.push_back(say::KeepingText());
+        } else if (remake_) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(WpdAgentStillClock::now() - remake_->started).count();
             answer.rows.push_back(say::RemakingText(static_cast<std::uint32_t>(std::clamp<long long>(elapsed, 0, 999999))));
         } else if (ResultStepChecking()) {
@@ -1263,6 +1270,12 @@ public:
             answer.rows.push_back(say::RemakeFailedText(*adjust.failure));
         } else if (adjust.step_refusal) {
             answer.rows.push_back(say::StepsDroppedText(*adjust.step_refusal, adjust.steps_dropped));
+        } else if (adjust.keep_failure) {
+            answer.rows.push_back(say::KeepFailedText(*adjust.keep_failure));
+        } else if (adjust.kept_delta && adjust.delta == *adjust.kept_delta) {
+            // The amount on the screen is the amount that was kept as the calibration.
+            answer.rows.push_back(say::KeptText());
+            if (adjust.kept_position_only) answer.rows.push_back(say::KeepPositionOnlyText());
         }
         answer.allowed = AdjustAllowed();
         return answer;
@@ -1707,14 +1720,25 @@ public:
     // The composite the desk made (purpose calibration_decided, or calibration_drawing for a shot that only a deadline or a hold stopped),
     // shown as the capture's result (status Ended). The calibration shot that is accepted clears the result before it (ClearCaptureResult).
     // `seam_view`: the answer to seamView of that composite (the desk's tick gives it with the result), as FinishCapture keeps a pair's.
+    // `remake` and `condition_in_force_sha256` (#471): the composite of a decided calibration is offered for the hand adjustment as a pair
+    // capture's is, from the basis that the same Compose made of it. The live session still holds the condition of its last start (Live View
+    // is started after the result), so the condition that the calibration read as the one in force when it composed is what says that the
+    // composite's condition is in force (VouchResultCondition).
     void ShowCalibrationResult(WpdAgentV3Result result, WpdAgentCapturePurpose purpose,
-        std::optional<WpdAgentV3SeamView> seam_view = std::nullopt) {
+        std::optional<WpdAgentV3SeamView> seam_view = std::nullopt, std::optional<WpdAgentRemakeBasis> remake = std::nullopt,
+        std::string condition_in_force_sha256 = {}) {
         // Another result takes the screen: the start that was kept for the one before is not for this one (#449).
         DropLiveOwed("result_replaced");
         capture_result_ = std::move(result);
         result_purpose_ = purpose;
         seam_view_ = std::move(seam_view);
-        ReplaceResultAdjust(std::nullopt);
+        std::optional<ResultAdjustState> adjust;
+        if (purpose == WpdAgentCapturePurpose::calibration_decided && SupportsResultAdjust()) {
+            adjust = ResultAdjustOf(std::move(remake), *capture_result_);
+            if (adjust && !condition_in_force_sha256.empty() && adjust->basis.condition_sha256 == condition_in_force_sha256)
+                VouchResultCondition(*adjust, condition_in_force_sha256);
+        }
+        ReplaceResultAdjust(std::move(adjust));
     }
     void ClearCaptureResult() {
         DropLiveOwed("result_cleared");
@@ -2675,7 +2699,9 @@ private:
         // keeps the condition that was read. A write comes to the session in this tick only (a press never writes), and before Live View is
         // resumed or kept, so that a start that follows reads the condition anyway.
         if (tick.condition_written) ForgetRigCondition();
-        if (tick.composed) ShowCalibrationResult(std::move(*tick.composed), tick.composed_purpose, std::move(tick.seam_view));
+        if (tick.composed)
+            ShowCalibrationResult(std::move(*tick.composed), tick.composed_purpose, std::move(tick.seam_view), std::move(tick.remake),
+                std::move(tick.condition_in_force_sha256));
         if (tick.resume_live) {
             // A composite that is shown as a result keeps the start of Live View for when that result is put away (#449). A resume that comes
             // with no composite (an abort, a pair that could not be composed) starts Live View now, as before.
@@ -3667,6 +3693,22 @@ private:
         std::uint32_t refused_serial{0};                  // adjustSerial of the answer that first carries `step_refusal` (meaningful only while it is set)
         bool condition_changed{false};                    // the condition in force was found not to be the capture's
         LiveHandChecker checker;                          // made on the first step
+        // ---- The keeping of the position as the calibration (#471) ----
+        std::optional<a0::m2::experimental::HandCounts> kept_delta;   // the Δ whose position the last keep placed (empty: none was kept)
+        std::string kept_revision_sha256;                 // the revision that keep placed: the condition this result goes by from then on
+        bool kept_position_only{false};                   // the kept position had a surface that the revision does not carry
+        std::optional<result_adjust_text::KeepFailure> keep_failure;   // the last keep that placed nothing, until the next press is taken
+        // A condition known to be in force although the live session does not draw with it yet: the one the calibration read when it
+        // composed this result, or the revision a keep of this result placed. It holds while the live session still says what it said then
+        // (`drawn_at_vouch`): a start of Live reads the condition again and is asked from then on.
+        std::string vouched_sha256;
+        std::string drawn_at_vouch;
+    };
+    struct ResultKeep {
+        std::future<WpdAgentHandKeepOutcome> worker;
+        std::string run_id;
+        a0::m2::experimental::HandCounts delta;
+        bool position_only{false};
     };
     struct ResultStepCheck {
         std::future<LiveHandCheck> worker;
@@ -3683,6 +3725,30 @@ private:
     enum class AdjustOffered { no_composite, not_offered, condition_changed, offered };
 
     bool RemakeRunning() const noexcept { return remake_.has_value(); }
+    bool KeepRunning() const noexcept { return keep_.has_value(); }
+    // #471: the Agent was given the keeping of a position as the calibration (the calibration's product boundaries make it).
+    bool KeepConnected() const noexcept { return static_cast<bool>(boundaries_.recalibration.keep_hand); }
+
+    // The condition that the hand adjustment of the result goes by: the revision that a keep of this result placed last, else the condition
+    // the composite was made with. A remake still composes with the composite's own condition (the basis holds it); the revision that was
+    // kept is that condition with the kept position as its base pose.
+    static const std::string& ResultConditionOf(const ResultAdjustState& adjust) noexcept {
+        return adjust.kept_revision_sha256.empty() ? adjust.basis.condition_sha256 : adjust.kept_revision_sha256;
+    }
+    void VouchResultCondition(ResultAdjustState& adjust, std::string sha256) {
+        adjust.vouched_sha256 = std::move(sha256);
+        adjust.drawn_at_vouch = DrawnConditionSha256();
+    }
+    // Whether the condition in force is the one the result goes by. in_force: the live session draws with it, or it was vouched for and the
+    // live session has not read a condition since. unknown: the live session has read no condition v3 (nothing is refused for good).
+    enum class ResultConditionNow { in_force, changed, unknown };
+    ResultConditionNow ResultConditionState(const ResultAdjustState& adjust) {
+        const auto& expected = ResultConditionOf(adjust);
+        const auto drawn = DrawnConditionSha256();
+        if (!drawn.empty() && drawn == expected) return ResultConditionNow::in_force;
+        if (!expected.empty() && adjust.vouched_sha256 == expected && drawn == adjust.drawn_at_vouch) return ResultConditionNow::in_force;
+        return drawn.empty() ? ResultConditionNow::unknown : ResultConditionNow::changed;
+    }
 
     // Bumps adjustSerial (Δ, the version, the status, whether it is offered, or the result changed; a check ended; a step waits). It stays at
     // the largest value the pipe carries once there, as the placement serial does.
@@ -3748,10 +3814,13 @@ private:
 
     // Whether the shown result's composite is offered for the hand adjustment.
     AdjustOffered AdjustOffer() const {
-        // Only a pair capture's composite: a calibration shot's and a one-camera capture's result are never offered.
+        // A pair capture's composite, and the composite of a decided calibration that came with its basis (#471). A one-camera capture's
+        // result and every other result of a calibration are never offered, and say nothing about it.
         const auto purpose = result_purpose_.value_or(WpdAgentCapturePurpose::pair);
-        if (!capture_result_ || capture_result_->kind != WpdAgentV3ResultKind::Composite ||
-            IsCalibrationCapture(purpose) || IsOneCameraCapture(purpose))
+        if (!capture_result_ || capture_result_->kind != WpdAgentV3ResultKind::Composite || IsOneCameraCapture(purpose))
+            return AdjustOffered::no_composite;
+        if (IsCalibrationCapture(purpose) && (purpose != WpdAgentCapturePurpose::calibration_decided || !result_adjust_ ||
+            result_adjust_->run_id != capture_result_->run_id || !result_adjust_->basis.root))
             return AdjustOffered::no_composite;
         if (!result_adjust_ || result_adjust_->run_id != capture_result_->run_id || !result_adjust_->basis.root)
             return AdjustOffered::not_offered;
@@ -3767,8 +3836,16 @@ private:
         if (sends_ended_ || PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) ||
             SettingsBusy())
             return Code::CaptureRunning;
-        if (remake_) return Code::CaptureRunning;
+        if (remake_ || keep_) return Code::CaptureRunning;
         return std::nullopt;
+    }
+
+    // Whether the position on the screen can be kept as the calibration (#471), apart from what runs: the Agent has the keep, the result's
+    // condition has a revision of its own, and the amount entered is not the one already kept (before a keep: not zero, since the position
+    // of no hand amount is the one the calibration gave).
+    bool KeepOffered(const ResultAdjustState& adjust) const noexcept {
+        if (!KeepConnected() || adjust.basis.provisional) return false;
+        return adjust.kept_delta ? adjust.delta != *adjust.kept_delta : !adjust.delta.IsZero();
     }
 
     // The buttons of the result screen, by the rules of the press (one function for the answer and the press). A step can be pressed while
@@ -3781,13 +3858,16 @@ private:
         allowed.step = pending_steps_.size() < kResultStepQueueMax;
         allowed.reset = !checking && !adjust.delta.IsZero();
         allowed.remake = !checking && adjust.delta != adjust.delta_shown && adjust.next_revision <= kWpdAgentV3MaxResultRevision;
+        allowed.keep = !checking && KeepOffered(adjust);
         return allowed;
     }
 
     // Whether the screen's answer is new enough for the press (#446): a step and a reset take any answer from the basis on (the screen
-    // presses on before it has read the answer of its last press), a remake only the newest answer (it makes the Δ the screen showed).
+    // presses on before it has read the answer of its last press), a remake and a keep only the newest answer (they take the Δ the screen
+    // showed).
     bool SeenAdjustSerialTaken(const WpdAgentV3AdjustResultPress& press) const noexcept {
-        if (press.action == WpdAgentV3ResultAdjustAction::Remake) return press.seen_adjust_serial == adjust_serial_;
+        if (press.action == WpdAgentV3ResultAdjustAction::Remake || press.action == WpdAgentV3ResultAdjustAction::Keep)
+            return press.seen_adjust_serial == adjust_serial_;
         return press.seen_adjust_serial >= adjust_basis_serial_ && press.seen_adjust_serial <= adjust_serial_;
     }
 
@@ -3829,11 +3909,13 @@ private:
             adjust.steps_dropped = 0;
             adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
             adjust.failure.reset();
+            adjust.keep_failure.reset();
             preview_wanted_ = true;
             MoveAdjustBasis();
             return std::nullopt;
         }
         case WpdAgentV3ResultAdjustAction::Remake: return BeginRemake();
+        case WpdAgentV3ResultAdjustAction::Keep: return BeginKeep();
         }
         throw std::logic_error("unknown action of an AdjustResult press");
     }
@@ -3846,6 +3928,7 @@ private:
         const auto& root = *adjust.basis.root;
         adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
         adjust.failure.reset();
+        adjust.keep_failure.reset();
         adjust.step_refusal.reset();
         adjust.steps_dropped = 0;
         const auto step = LiveHandCountsOf(wpd_agent_v3_session_detail::ResultHandButtonOf(press.direction),
@@ -3902,12 +3985,12 @@ private:
         if (adjust.delta == adjust.delta_shown) return std::nullopt;
         const auto revision = record_store::ReviewRevisionNumber::Check(adjust.next_revision);
         if (!revision) return Code::CompositeNotReady;
-        const auto drawn = DrawnConditionSha256();
-        if (drawn.empty() || drawn != adjust.basis.condition_sha256) {
-            if (!drawn.empty()) NoteResultConditionChanged();
+        if (const auto now = ResultConditionState(adjust); now != ResultConditionNow::in_force) {
+            if (now == ResultConditionNow::changed) NoteResultConditionChanged();
             LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
             return Code::CompositeNotReady;
         }
+        adjust.keep_failure.reset();
         const auto& root = *adjust.basis.root;
         a0::m2::experimental::ConfirmedPosition position;
         std::vector<unsigned char> intent;
@@ -3953,6 +4036,74 @@ private:
         }
         MoveAdjustBasis();
         return std::nullopt;
+    }
+
+    // The keep of the position on the screen as the calibration (#471): the pose that the check of the last step gave (the one the preview
+    // draws and a remake composes with) becomes the base pose of the next revision of the result's condition. A worker asks the host for
+    // it (the read of the revision in force and of its profile, the cover check at the pose, the write through the calibration's entrance,
+    // which asks again whether the parent is still in force); Tick takes its answer. Nothing of a camera is touched, and the result, its
+    // versions and the amount entered stay as they are.
+    std::optional<Code> BeginKeep() {
+        auto& adjust = *result_adjust_;
+        if (!KeepOffered(adjust)) return Code::CompositeNotReady;
+        // A condition that is known to have changed is not written on. One that the live session has not read yet is left to the host,
+        // which reads the revision in force itself and refuses when it is not the result's.
+        if (ResultConditionState(adjust) == ResultConditionNow::changed) {
+            NoteResultConditionChanged();
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
+            return Code::CompositeNotReady;
+        }
+        WpdAgentHandKeepRequest request;
+        request.condition_sha256 = ResultConditionOf(adjust);
+        request.pose = adjust.solved.pose;
+        request.threads = ResultPreviewThreads();
+        adjust.keep_failure.reset();
+        adjust.step_refusal.reset();
+        adjust.steps_dropped = 0;
+        try {
+            keep_ = ResultKeep{std::async(std::launch::async, [keep = boundaries_.recalibration.keep_hand, request] {
+                try { return keep(request); }
+                catch (...) { return WpdAgentHandKeepOutcome{}; }
+            }), adjust.run_id, adjust.delta, !adjust.solved.surface.IsZero()};
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", "started"}});
+        } catch (...) {
+            keep_.reset();
+            adjust.keep_failure = result_adjust_text::KeepFailure::write_failed;
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", "failed"}, {"reason", "not_started"}});
+        }
+        MoveAdjustBasis();
+        return std::nullopt;
+    }
+
+    // The words of a keep that placed no revision. A revision that may stand all the same is said as such.
+    static std::optional<result_adjust_text::KeepFailure> KeepFailureOf(const WpdAgentHandKeepOutcome& outcome) noexcept {
+        using F = result_adjust_text::KeepFailure;
+        switch (outcome.end) {
+        case WpdAgentHandKeepEnd::kept:
+        case WpdAgentHandKeepEnd::condition_changed: return std::nullopt;
+        case WpdAgentHandKeepEnd::no_revision:
+        case WpdAgentHandKeepEnd::profile_unreadable: return F::unreadable;
+        case WpdAgentHandKeepEnd::nothing_to_keep: return F::same_position;
+        case WpdAgentHandKeepEnd::outside_range: return F::outside_range;
+        case WpdAgentHandKeepEnd::not_covered: return F::not_covered;
+        case WpdAgentHandKeepEnd::record_refused:
+        case WpdAgentHandKeepEnd::write_failed: return outcome.may_be_written ? F::may_be_written : F::write_failed;
+        }
+        return F::write_failed;
+    }
+    static constexpr std::string_view KeepEndCode(WpdAgentHandKeepEnd end) noexcept {
+        switch (end) {
+        case WpdAgentHandKeepEnd::kept: return "kept";
+        case WpdAgentHandKeepEnd::no_revision: return "no_revision";
+        case WpdAgentHandKeepEnd::condition_changed: return "condition_changed";
+        case WpdAgentHandKeepEnd::profile_unreadable: return "profile_unreadable";
+        case WpdAgentHandKeepEnd::nothing_to_keep: return "nothing_to_keep";
+        case WpdAgentHandKeepEnd::outside_range: return "outside_range";
+        case WpdAgentHandKeepEnd::not_covered: return "not_covered";
+        case WpdAgentHandKeepEnd::record_refused: return "record_refused";
+        case WpdAgentHandKeepEnd::write_failed: return "write_failed";
+        }
+        return "unknown";
     }
 
     // The condition in force is not the capture's (found by a remake or before a preview): the hand adjustment of this result is no longer
@@ -4023,6 +4174,34 @@ private:
                     // of those amounts is asked for again without waiting for a press: it reads the photos again and draws, and sends nothing
                     // to a camera and writes nothing.
                     if (adjust.delta != adjust.delta_shown) preview_wanted_ = true;
+                }
+            }
+            MoveAdjustBasis();
+        }
+        // The end of a keep (#471). A revision that was placed, or that may have been, is read again by the view of the placement (as after a
+        // calibration that wrote one); the lanes draw with it from the next start of Live View, and so does the next capture.
+        if (keep_ && ready(keep_->worker)) {
+            auto ended = std::move(*keep_);
+            keep_.reset();
+            WpdAgentHandKeepOutcome outcome;
+            try { outcome = ended.worker.get(); }
+            catch (...) { outcome = {}; }
+            const bool kept = outcome.end == WpdAgentHandKeepEnd::kept && !outcome.revision_sha256.empty();
+            if (kept || outcome.may_be_written) ForgetRigCondition();
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "keep"}, {"outcome", kept ? "kept" : "failed"},
+                {"reason", KeepEndCode(outcome.end)}});
+            if (result_adjust_ && result_adjust_->run_id == ended.run_id) {
+                auto& adjust = *result_adjust_;
+                if (kept) {
+                    adjust.kept_delta = ended.delta;
+                    adjust.kept_revision_sha256 = outcome.revision_sha256;
+                    adjust.kept_position_only = ended.position_only;
+                    adjust.keep_failure.reset();
+                    VouchResultCondition(adjust, outcome.revision_sha256);
+                } else if (outcome.end == WpdAgentHandKeepEnd::condition_changed) {
+                    NoteResultConditionChanged();
+                } else {
+                    adjust.keep_failure = KeepFailureOf(outcome).value_or(result_adjust_text::KeepFailure::write_failed);
                 }
             }
             MoveAdjustBasis();
@@ -4200,13 +4379,14 @@ private:
     // Starts the load of the photos (none held) or the drawing of `delta`, after the check that the condition in force is the capture's.
     void StartResultPreviewJob(const a0::m2::experimental::HandCounts& delta) {
         auto& adjust = *result_adjust_;
-        const auto drawn = DrawnConditionSha256();
-        if (!drawn.empty() && drawn != adjust.basis.condition_sha256) {
+        const auto condition_now = ResultConditionState(adjust);
+        if (condition_now == ResultConditionNow::changed) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "result_preview"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
             NoteResultConditionChanged();
             return;
         }
-        if (drawn.empty() || !adjust.basis.load_preview || !adjust.basis.draw_preview || !boundaries_.result_preview_encoder) {
+        if (condition_now != ResultConditionNow::in_force || !adjust.basis.load_preview || !adjust.basis.draw_preview ||
+            !boundaries_.result_preview_encoder) {
             FailResultPreview(result_preview_text::Failure::internal);
             return;
         }
@@ -4427,6 +4607,7 @@ private:
     std::optional<ResultAdjustState> result_adjust_;
     std::optional<ResultStepCheck> adjust_check_;
     std::optional<ResultRemake> remake_;
+    std::optional<ResultKeep> keep_;                      // #471: the keep of the position as the calibration that runs
     std::uint32_t adjust_serial_{0};
     // The steps pressed while a check runs, in their order (#446), and the oldest adjustSerial that a step or a reset may be pressed on.
     std::deque<WpdAgentV3AdjustResultPress> pending_steps_;

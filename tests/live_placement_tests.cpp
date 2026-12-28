@@ -352,6 +352,38 @@ void NextSession(){
     CHECK(lost.Activity()==LivePlacementActivity::idle && !lost.BeginJob());
 }
 
+// #471: a condition whose own position a person kept as the calibration asks for no estimate by itself, at the start of a session or when
+// it replaces another condition. The button asks as for any condition, and a condition that was not kept asks as before.
+void KeptByHandAsksNoEstimateByItself(){
+    LivePlacementMachine machine;
+    machine.BeginSession(kSha,kBase,true,true);
+    auto view=machine.View();
+    CHECK(view.condition_kept_by_hand && view.source==LivePlacementSource::fixed_condition && Same(view.mapping,ex::RegisteredMapping{kBase,{},std::nullopt}));
+    CHECK(view.activity==LivePlacementActivity::idle && !machine.BeginJob());
+    // The same condition again (Live View stopped and started): still nothing is asked.
+    machine.BeginSession(kSha,kBase,true,true);
+    CHECK(machine.Activity()==LivePlacementActivity::idle && !machine.BeginJob());
+    // The button.
+    CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+    const auto job=machine.BeginJob();
+    CHECK(job.has_value());
+    if(job){
+        machine.Accept(*job,Usable(Pose{0.2,0,0,1.0,0,0}));
+        machine.Committed();
+    }
+    CHECK(machine.Source()==LivePlacementSource::auto_button && machine.View().condition_kept_by_hand);
+    // The kept condition replaces another one, whose estimate was still asked for: the request goes with the old condition.
+    auto replaced=Started();
+    replaced.BeginSession(kOtherSha,Pose{0.9,0,0,0,0,0},true,true);
+    view=replaced.View();
+    CHECK(view.condition_kept_by_hand && view.source==LivePlacementSource::fixed_condition && view.mapping.pose.rx_deg==0.9);
+    CHECK(view.activity==LivePlacementActivity::idle && !replaced.BeginJob());
+    // A condition that was not kept replaces the kept one: asked as before.
+    machine.BeginSession(kOtherSha,kBase,true);
+    view=machine.View();
+    CHECK(!view.condition_kept_by_hand && view.activity==LivePlacementActivity::requested && view.ask==LiveEstimateAsk::condition_changed);
+}
+
 // 11. The machine is a value: a copy carries P to the next session, and the two copies go their own ways.
 void ValueSemantics(){
     auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
@@ -1706,6 +1738,7 @@ int main(){
         CaptureRefused();
         CaptureEndsWhatWasAsked();
         NextSession();
+        KeptByHandAsksNoEstimateByItself();
         ValueSemantics();
         NoDrift();
         Fields();

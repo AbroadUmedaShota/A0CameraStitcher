@@ -210,6 +210,7 @@ public:
             advance.composed_purpose = tick.composed->second;
             advance.seam_view = std::move(tick.seam_view);
             advance.remake = std::move(tick.remake);
+            advance.condition_in_force_sha256 = std::move(tick.condition_in_force_sha256);
         }
         return advance;
     }

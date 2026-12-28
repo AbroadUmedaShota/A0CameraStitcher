@@ -358,6 +358,9 @@ struct WpdAgentRemakeBasis {
     // its hand base, a position corrected from the photos without its record).
     std::optional<WpdAgentResultRoot> root;
     std::string condition_sha256;                      // the condition of the capture's report: a remake needs the same one in force
+    // #471: the composite was made with the condition of a placement that has no calibration of its own (CompositePlacement::provisional).
+    // No revision of that condition stands in the settings folder, so a position cannot be kept on it.
+    bool provisional{false};
     std::string prior_report_sha256;                   // the SHA-256 of the capture's report (review/uncalibrated-review.json)
     std::optional<a0::m2::experimental::ConfirmedPosition> given;   // the position the capture was given (empty: none)
     // The condition the capture composed with: the check of a hand step runs on it.
